@@ -53,8 +53,7 @@ BUCKETS = {
     # emit_py.rvl was split (issue #3622): the entry is under the bound again
     # and is examined like the other emitters, so its record moved from
     # frontier-declined to refuse-out-of-slice/BAD; the new sibling records the
-    # same. emit_ts.rvl crossed the bound on main without a census re-run; its
-    # record now says frontier-declined (it still needs its own split).
+    # same.
     "emit_py.rvl": ["refuse-out-of-slice/BAD"],
     "emit_py_core.rvl": ["refuse-out-of-slice/BAD"],
     # emit_rust.rvl was split (issue #3621): the entry is under the bound

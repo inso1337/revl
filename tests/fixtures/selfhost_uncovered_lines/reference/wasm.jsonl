@@ -66,17 +66,17 @@
 
 ["function", "refuse-ui-transaction-units-fail-closed-frontend-absent", "_refuse_ui_transaction_units", 2, 2]
 
-["reason", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "Remaining arms cover invalid/void operand refusals and legacy List +. Float numeric operations are covered by float_scalar.rvl and Str ordering by readers.rvl; the frontend rejects a Str ordered against a non-Str, so that refusal is reached only by a retyped IR in tests/test_selfhost_emit_wasm.py, and equality over a record by emit_wasm_refusals/operand_type_sites.rvl. The frontend rejects List + (only numeric or Str +). Item 458 short-circuit lowering is reached by shortcircuit.rvl and arith.rvl; its void-operand refusal stays unrun."]
+["reason", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "Remaining arms cover invalid/void operand refusals and legacy List +. Float numeric operations are covered by float_scalar.rvl and Str ordering by readers.rvl; an order over an operand of unknown type is refused by emit_wasm_refusals/order_undeclared_operand.rvl, and equality over a record by emit_wasm_refusals/operand_type_sites.rvl. The frontend rejects List + (only numeric or Str +). Item 458 short-circuit lowering is reached by shortcircuit.rvl and arith.rvl; its void-operand refusal stays unrun."]
 
-["function", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "_V3Emitter._bin_expr", 13, 13]
+["function", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "_V3Emitter._bin_expr", 12, 12]
 
 ["reason", "remaining-assembly-paths-detect-in-file-test-name", "Remaining assembly paths detect in-file test name collisions and emit the test and `@wasm` extern function blocks, both deferred by the oracle. Every demand-driven helper is now appended by a corpus document: Float formatting, k-ary concatenation, and the readers (readers.rvl)."]
 
 ["function", "remaining-assembly-paths-detect-in-file-test-name", "_V3Emitter.emit", 7, 7]
 
-["reason", "remaining-branches-are-checked-division-indexof-split-join", "Remaining branches are refusals only: a receiver type the frontend already rejects for the method (length/push/concat/slice/charAt/charCodeAt/codepoint_at/to_str/to_char/startsWith/split/join/the classifiers, and a start index on a Bytes indexOf), the Map operations this backend rejects, a total form whose expected type is not a tagged union, and the unknown-method fallback of the lowering (the inference one is reached by emit_wasm_refusals/total_form_*.rvl). The lowering arms are all reached: checked division by checked_div.rvl, indexOf/split/join/to_char and the classifiers by readers.rvl, and the frontend-accepted indexOf refusals by emit_wasm_refusals/index_of_*.rvl. An indexOf needle of another width is rejected by the frontend, so that refusal is reached only by a retyped IR in tests/test_selfhost_emit_wasm.py."]
+["reason", "remaining-branches-are-checked-division-indexof-split-join", "Remaining branches are refusals only: a receiver type the frontend already rejects for the method (length/push/concat/slice/charAt/charCodeAt/codepoint_at/to_str/to_char/startsWith/split/join/the classifiers, and a start index on a Bytes indexOf), the Map operations this backend rejects, a total form whose expected type is not a tagged union, and the unknown-method fallback of the lowering (the inference one is reached by emit_wasm_refusals/total_form_*.rvl). The lowering arms are all reached: checked division by checked_div.rvl, indexOf/split/join/to_char and the classifiers by readers.rvl, and the frontend-accepted indexOf refusals by emit_wasm_refusals/index_of_*.rvl."]
 
-["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_expr", 18, 18]
+["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_expr", 17, 17]
 
 ["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_type", 13, 13]
 
@@ -296,7 +296,7 @@
 
 ["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._statement", 2, 2]
 
-["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._tail", 10, 10]
+["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._tail", 11, 11]
 
 ["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._teardown_section", 4, 4]
 
@@ -321,3 +321,7 @@
 ["reason", "the-remaining-call-paths-inline-a-deferred-arrow", "The remaining call paths inline a deferred arrow or raise for an indirect callee, wrong Some arity, unknown named function, wrong declared-function arity, or void argument. Expected-free Some payload inference is covered by the bare expression statement. Item 459 F6 adds one statement here: before raising the generic unknown-callee error, the arm asks `_refuse_bodyless_extern` whether the name is a DECLARED extern with no `@wasm` body, so a portability limit is no longer spelled as a typo. It is on the same refusal path as the rest of this entry and is uncovered for the same reason."]
 
 ["function", "the-remaining-call-paths-inline-a-deferred-arrow", "_V3Emitter._call_expr", 7, 7]
+
+["reason", "wasm-bracket-under-if-arm-in-method-body", "#3339 slice 1 lets a provide method register a bracket under an `if` arm, and `_method_body_steps` walks both arms for it. No wasm corpus document puts a bracket under an `if` in a method body."]
+
+["function", "wasm-bracket-under-if-arm-in-method-body", "_method_body_steps", 2, 2]

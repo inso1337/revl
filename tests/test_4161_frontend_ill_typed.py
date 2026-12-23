@@ -108,7 +108,7 @@ VALUES = [
     ("argument", "fn f(n: Int) -> Int { return take(note(n)) }",
      "T1", "argument 1 of `take(...)` expects `Int`, got `Unit`"),
     ("generic_argument", "fn f(n: Int) { let u = id(note(n)) }",
-     "T1", f"argument 1 of `id(...)` expects a value, got `Unit`: {NO_RESULT}"),
+     "T1", f"`let u` expects a value, got `Unit`: {NO_RESULT}"),
     ("if_condition", "fn f(n: Int) { if (note(n)) { } }",
      "T1", "`if` condition expects `Bool`, got `Unit`"),
     ("while_condition", "fn f(n: Int) { while (note(n)) { } }",
@@ -165,6 +165,18 @@ METHODS = [
      "T1", "a list literal does not mix `Int` and `Int32`"),
 ]
 
+# A branch with no result leaves the type of the whole unknown, so each of these
+# reads has to ask for a value itself.
+MIXED = ["(true ? n : note(n))", "(true ? Some(note(n)) : None)",
+         "(match Some(n) { Some(v) => note(v), None => \"a\" })"]
+READS = ["let u = @", "var x = 1\n x = @", "if (@) { }", "while (@) { }", "for (x of @) { }",
+         "let u = take(@)", "let u = id(@)", "let u = @ ? 1 : 2", "let u = @ + 1",
+         "let u = 1 == @", "let u = !@", "let u = -@", "let u = [1][@]", "let u = `${@}`",
+         "let u = [1].push(@)", "let u = Full(@)", "let u: Opt[Int] = Some(@)",
+         "let u = { x: @ }", "let u = match @ { Some(k) => 1, None => 0 }",
+         "var z = []\n z = [@]", "let u = (@ ? n : n) + 1",
+         "let u = match Some(n) { Some(k) => take(@), None => 0 }"]
+
 REFUSED = [(n, HEAD + s + "\n", t, m) for n, s, t, m in OPERANDS + VALUES]
 REFUSED += [(n, _method(s), t, m) for n, s, t, m in METHODS]
 
@@ -176,6 +188,17 @@ def test_both_checkers_refuse(gate, source, tag, message):
         compile_source(source, "case.rvl")
     assert (excinfo.value.code or "TYPE", excinfo.value.message) == (tag, message)
     assert gate(source) == f"{tag}|{message}"
+
+
+def test_a_branch_with_no_result_is_no_value(gate):
+    for read in READS:
+        for value in MIXED:
+            body = read.replace("@", value)
+            for source in (HEAD + "fn f(n: Int) { %s }\n" % body,
+                           _method(body + "\n return 1")):
+                with pytest.raises(RevlError):
+                    compile_source(source, "case.rvl")
+                assert gate(source) != "", source
 
 
 ADMITTED = [
@@ -190,6 +213,9 @@ ADMITTED = [
     ("payload_unit", "fn f(n: Int) -> Result[Unit, Str] { return Ok(note(n)) }"),
     ("elements_unit", "fn f(n: Int) -> List[Unit] { return [note(n)] }"),
     ("field_unit", "fn f(n: Int) -> U { return { u: note(n) } }"),
+    ("generic_unit", "fn f(n: Int) -> Unit { return id(note(n)) }"),
+    ("generic_field_unit", "type G[T] = { g: T }\n"
+                           "fn f(n: Int) -> G[Unit] { return { g: note(n) } }"),
     ("parameter_unit", "fn w(u: Unit) { }\nfn f(n: Int) { w(note(n)) }"),
     # a result the declaration does not state has an unknown type, not none
     ("undeclared_result", "fn d(n: Int) { return n * 2 }\n"
@@ -208,6 +234,8 @@ ADMITTED = [
 ADMITTED_METHODS = [
     ("method_heads", "var i = 0\n while (i < n) { i = i + 1 }\n"
                      " for (x of [1, 2]) { if (x > 1) { i = i + x } }\n return i"),
+    ("method_unit", "let _: Unit = note(n)\n var o: Opt[Unit] = None\n"
+                    " o = Some(note(n))\n return 1"),
     # the loop's `x` is not the `x` of the block above it
     ("method_scopes", "if (n > 1) { let x = 1\n return x }\n"
                       " for (x of [\"a\"]) { if (x == \"a\") { return 3 } }\n return 2"),

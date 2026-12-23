@@ -509,6 +509,10 @@ def test_a_reader_helper_is_pulled_alone(emitted, reference, tmp_path, source, h
      "<<UNSUPPORTED-BUILTIN:indexOf>>"),
     ("field_read_on_int.rvl", "field access on non-record type 'Int'",
      "<<UNSUPPORTED-FIELD:Int.x>>"),
+    ("index_of_undeclared_needle.rvl", "indexOf needle is None but the List carries 'Int'",
+     "<<UNSUPPORTED-BUILTIN:indexOf>>"),
+    ("order_undeclared_operand.rvl", "relational operator '<' is only lowerable",
+     "<<UNSUPPORTED-RELATIONAL:Int:>>"),
     ("total_form_record_field.rvl", "unsupported builtin method 'checked_div_trunc'",
      "<<UNSUPPORTED-BUILTIN-TYPE:checked_div_trunc>>"),
     ("total_form_inferred_nested.rvl", "unsupported builtin method 'checked_div_trunc'",
@@ -518,8 +522,10 @@ def test_reader_and_total_division_refusals_are_named(emitted, reference, name, 
     """What the reference REFUSES in the reader and total-form families has no
     bytes to agree with; the port names each one and pulls in no index helper:
     `indexOf` over a List whose element has no equality on this tier (lowered,
-    and inferred at a `let`), a field read on a scalar, and a total form where lowering the value around
-    it infers a type (a record literal field, and the nested sites)."""
+    and inferred at a `let`) or whose needle has no type, a field read on a
+    scalar, an order over an operand of unknown type, and a total form where
+    lowering the value around it infers a type (a record literal field, and the
+    nested sites)."""
     ir = compile_files([str(ROOT / "tests" / "fixtures" / "emit_wasm_refusals" / name)])
     with pytest.raises(reference.EmitError, match=reason):
         reference.emit(ir)

@@ -660,10 +660,32 @@ pub struct CshBs {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CshSp {
+    lo: i64,
+    hi: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CshU {
     all: Vec<String>,
     exts: Vec<String>,
     heads: Vec<i64>,
+    comps: Vec<CshSp>,
+    tests: Vec<CshSp>,
+    props: Vec<CshSp>,
+    open: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CshD {
+    v: Verd,
+    stop: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CshBodies {
+    sps: Vec<CshSp>,
+    ok: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -6637,6 +6659,14 @@ fn p_stmt_run(ts: Vec<Token>, lo: i64, hi: i64) -> SRun {
         }
         let e = Expr::Bin(Box::new(BinN { op: String::from("="), l: Expr::Var(t.text.clone()), r: r.e.clone(), paren: false }));
         return mk_srun(vec![mkstmt(String::from("expr"), e)], r.i);
+    }
+    if (((t.kind == "ident") && is_compound_op(&ts, &tkc(&ts, (lo).checked_add(1i64).expect("revl: Int overflow")).kind)) && atk(&ts, (lo).checked_add(2i64).expect("revl: Int overflow"), "=")) {
+        let r = expr_at(ts.clone(), (lo).checked_add(3i64).expect("revl: Int overflow"));
+        if is_bad(r.e.clone()) {
+            return mk_srun(vec![mkstmt(String::from("skip"), r.e.clone())], hi);
+        }
+        let v = Expr::Bin(Box::new(BinN { op: tkc(&ts, (lo).checked_add(1i64).expect("revl: Int overflow")).kind, l: Expr::Var(t.text.clone()), r: r.e.clone(), paren: false }));
+        return mk_srun(vec![mkstmt(String::from("expr"), Expr::Bin(Box::new(BinN { op: String::from("="), l: Expr::Var(t.text.clone()), r: v, paren: false })))], r.i);
     }
     if ((t.kind == "kw") && (t.text == "return")) {
         if ((lo).checked_add(1i64).expect("revl: Int overflow") >= hi) {
@@ -12615,7 +12645,7 @@ fn mth_head_verdict(s: Stmt, env: Vec<Bind>) -> String {
         return String::from("");
     }
     if ((s.edge == "head:if") || (s.edge == "head:while")) {
-        return tk_check(s.e.clone(), String::from("Bool"), env, &(if (s.edge == "head:if") { String::from("`if` condition") } else { String::from("`while` condition") })).v;
+        return tk_cond(s.e.clone(), env, &(if (s.edge == "head:if") { String::from("if") } else { String::from("while") })).v;
     }
     if (s.edge == "head:for") {
         let it = tk_infer(s.e.clone(), env.clone());
@@ -12635,21 +12665,21 @@ fn mth_head_verdict(s: Stmt, env: Vec<Bind>) -> String {
         return String::from("");
     }
     return match s.e.clone() {
-    Expr::Bin(b) => { let b = *b; if (b.op == "=") { mth_assign_verdict(b.clone(), env) } else { String::from("") } },
+    Expr::Bin(b) => { let b = *b; if (b.op == "=") { mth_assign_verdict(b.l.clone(), b.r.clone(), env) } else { String::from("") } },
     _ => String::from(""),
 };
 }
 
-fn mth_assign_verdict(b: BinN, env: Vec<Bind>) -> String {
-    let name = match b.l.clone() {
-    Expr::Var(v) => v,
+fn mth_assign_verdict(l: Expr, v: Expr, env: Vec<Bind>) -> String {
+    let name = match l {
+    Expr::Var(n) => n,
     _ => String::from(""),
 };
-    let r = tk_infer(b.r.clone(), env.clone());
+    let r = tk_infer(v.clone(), env.clone());
     if (r.v != "") {
         return r.v;
     }
-    return tk_need_value(b.r.clone(), r.ty.clone(), env, &((String::from("assignment to `").revl_concat(&name)).revl_concat("`")), String::from("")).v;
+    return tk_need_value(v, r.ty.clone(), env.clone(), &((String::from("assignment to `").revl_concat(&name)).revl_concat("`")), tenv_get(&env, &name)).v;
 }
 
 fn mth_type_verdict(body: &[Stmt], i: i64, env: Vec<Bind>, cx: Ctx, ret: String, mname: &str, fallback: i64) -> Verd {
@@ -18494,46 +18524,120 @@ fn tk_mismatch(where__: &str, expected: String, actual: String) -> TInf {
 }
 
 fn ty_mentions_unit(t: &str) -> bool {
+    return contains__m2(&ty_words(t), "Unit");
+}
+
+fn ty_words(t: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
     let mut word = String::from("");
     let mut i = 0i64;
-    while (i < t.revl_length()) {
-        let c = { t.chars().nth((i) as usize).unwrap().to_string() };
-        if ty_word_char(&c) {
+    while (i <= t.revl_length()) {
+        let c = if (i < t.revl_length()) { { t.chars().nth((i) as usize).unwrap().to_string() } } else { String::from(",") };
+        if ((c == "?") || ty_word_char(&c)) {
             word.push_str(&c);
         } else {
-            if (word == "Unit") {
-                return true;
+            if (word != "") {
+                out.push(word.clone());
             }
             word = String::from("");
         }
         i = (i).checked_add(1i64).expect("revl: Int overflow");
     }
-    return (word == "Unit");
+    return out;
+}
+
+fn tk_carries(param: &str, ret: &str) -> bool {
+    let rs = ty_words(ret);
+    let ps = ty_words(param);
+    let mut i = 0i64;
+    while (i < ps.revl_length()) {
+        if ((ps)[(i) as usize].revl_starts_with("?") && contains__m2(&rs, &(ps)[(i) as usize])) {
+            return true;
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return false;
 }
 
 fn tk_no_result(e: Expr, t: &str, env: Vec<Bind>, want: String) -> String {
-    if ty_mentions_unit(&want) {
+    if (ty_mentions_unit(&want) || (!tk_hands_on(e.clone(), &env))) {
         return String::from("");
     }
-    let lit = match e.clone() {
-    Expr::Lst(_) => true,
-    Expr::Rec(_) => true,
+    let plain = match e.clone() {
+    Expr::Call(c) => { let c = *c; (tk_ctor_name(c.clone(), &env) == "") },
     _ => false,
 };
-    if (((!lit) && (t != "")) && (!ty_mentions_unit(t))) {
+    if ((plain && (t != "")) && (!ty_mentions_unit(t))) {
         return String::from("");
     }
     return match e.clone() {
     Expr::Lst(l) => tk_no_result_items(&l.items, 0i64, env.clone(), if (parse_head(want.clone()) == "List") { type_arg1(&want) } else { String::from("") }),
     Expr::Rec(r) => tk_no_result_fields(&r.fields, 0i64, env.clone(), want.clone()),
-    Expr::Call(c) => { let c = *c; tk_no_result_call(c, t, env.clone()) },
+    Expr::Call(c) => { let c = *c; tk_no_result_call(c.clone(), t, env.clone()) },
     Expr::If(f) => { let f = *f; tk_no_result_if(f.then_.clone(), f.els.clone(), env.clone()) },
     Expr::Match(m) => { let m = *m; tk_no_result_arms(&m.arms, 0i64, env.clone()) },
     _ => String::from(""),
 };
 }
 
+fn tk_hands_on(e: Expr, env: &[Bind]) -> bool {
+    return match e {
+    Expr::Lst(l) => tk_any_hands_on(&l.items, 0i64, env),
+    Expr::Rec(r) => tk_field_hands_on(&r.fields, 0i64, env),
+    Expr::Call(c) => { let c = *c; tk_call_hands_on(c, env) },
+    Expr::If(f) => { let f = *f; (tk_hands_on(f.then_.clone(), env) || tk_hands_on(f.els.clone(), env)) },
+    Expr::Match(m) => { let m = *m; tk_arm_hands_on(&m.arms, 0i64, env) },
+    _ => false,
+};
+}
+
+fn tk_any_hands_on(xs: &[Expr], i: i64, env: &[Bind]) -> bool {
+    if (i >= xs.revl_length()) {
+        return false;
+    }
+    return (tk_hands_on((xs)[(i) as usize].clone(), env) || tk_any_hands_on(xs, (i).checked_add(1i64).expect("revl: Int overflow"), env));
+}
+
+fn tk_field_hands_on(fs: &[InitN], i: i64, env: &[Bind]) -> bool {
+    if (i >= fs.revl_length()) {
+        return false;
+    }
+    return (tk_hands_on((fs)[(i) as usize].value.clone(), env) || tk_field_hands_on(fs, (i).checked_add(1i64).expect("revl: Int overflow"), env));
+}
+
+fn tk_arm_hands_on(arms: &[ArmN], i: i64, env: &[Bind]) -> bool {
+    if (i >= arms.revl_length()) {
+        return false;
+    }
+    let a = (arms)[(i) as usize].clone();
+    return (tk_hands_on(if a.isBlk { a.blkTail.clone() } else { a.body.clone() }, env) || tk_arm_hands_on(arms, (i).checked_add(1i64).expect("revl: Int overflow"), env));
+}
+
+fn tk_call_hands_on(c: CallN, env: &[Bind]) -> bool {
+    let method = match c.target.clone() {
+    Expr::Field(_) => true,
+    _ => false,
+};
+    if method {
+        return false;
+    }
+    let n = match c.target.clone() {
+    Expr::Var(v) => v,
+    _ => String::from(""),
+};
+    if (tk_ctor_name(c.clone(), env) != "") {
+        return tk_hands_on((c.args)[(0i64) as usize].clone(), env);
+    }
+    if (((n == "") || (!sig_declared(env, &n))) || (tenv_get(env, &sig_key("sigv", &n)) != tenv_get(env, &n))) {
+        return true;
+    }
+    return (ty_mentions_unit(&sig_ret(env, &n)) || ((tenv_get(env, &sig_key("sigg", &n)) == "1") && tk_any_hands_on(&c.args, 0i64, env)));
+}
+
 fn tk_no_result_in(e: Expr, env: Vec<Bind>, want: String) -> String {
+    if (!tk_hands_on(e.clone(), &env)) {
+        return String::from("");
+    }
     return tk_no_result(e.clone(), &tk_infer(e.clone(), env.clone()).ty, env.clone(), want);
 }
 
@@ -18554,15 +18658,20 @@ fn tk_check_rec(e: Expr, r: RecN, expected: String, env: Vec<Bind>, where__: &st
     return if (nv.v != "") { nv.clone() } else { c.clone() };
 }
 
+fn tk_owner_field(owner: String, name: &str, env: &[Bind]) -> String {
+    let t = infer_field(owner.clone(), name, env);
+    return if ((t != "") || (owner == "")) { t.clone() } else { struct_field(&grec_shape(&owner, env), name) };
+}
+
 fn tk_rec_need(fs: &[InitN], i: i64, owner: String, env: Vec<Bind>) -> TInf {
     if (i >= fs.revl_length()) {
         return tk_ok(String::from(""));
     }
-    let fty = infer_field(owner.clone(), &(fs)[(i) as usize].name, &env);
+    let fty = tk_owner_field(owner.clone(), &(fs)[(i) as usize].name, &env);
     let where__ = (((String::from("field `").revl_concat(&(fs)[(i) as usize].name)).revl_concat("` of `")).revl_concat(&tk_render(owner.clone()))).revl_concat("`");
     let r = match (fs)[(i) as usize].value.clone() {
     Expr::Rec(n) => tk_rec_need(&n.fields, 0i64, fty.clone(), env.clone()),
-    _ => if (tk_no_result_in((fs)[(i) as usize].value.clone(), env.clone(), fty.clone()) == "") { tk_ok(String::from("")) } else { tk_mismatch(&where__, if (fty == "") { String::from("a value") } else { fty.clone() }, String::from("Unit")) },
+    _ => if (fty == "") { tk_ok(String::from("")) } else { if ty_mentions_unit(&fty) { tk_hold_items(&(vec![(fs)[(i) as usize].value.clone()]), 0i64, env.clone(), &where__, fty.clone()) } else { if (tk_no_result_in((fs)[(i) as usize].value.clone(), env.clone(), fty.clone()) == "") { tk_ok(String::from("")) } else { tk_mismatch(&where__, fty.clone(), String::from("Unit")) } } },
 };
     if (r.v != "") {
         return r;
@@ -18574,8 +18683,8 @@ fn tk_no_result_fields(fs: &[InitN], i: i64, env: Vec<Bind>, want: String) -> St
     if (i >= fs.revl_length()) {
         return String::from("");
     }
-    let fty = if (want == "") { String::from("") } else { infer_field(want.clone(), &(fs)[(i) as usize].name, &env) };
-    let r = tk_no_result_in((fs)[(i) as usize].value.clone(), env.clone(), fty);
+    let fty = tk_owner_field(want.clone(), &(fs)[(i) as usize].name, &env);
+    let r = tk_no_result_in((fs)[(i) as usize].value.clone(), env.clone(), fty.clone());
     return if (r != "") { r.clone() } else { tk_no_result_fields(fs, (i).checked_add(1i64).expect("revl: Int overflow"), env, want) };
 }
 
@@ -18591,14 +18700,46 @@ fn tk_no_result_call(c: CallN, t: &str, env: Vec<Bind>) -> String {
     Expr::Var(v) => v,
     _ => String::from(""),
 };
+    if (tk_ctor_name(c.clone(), &env) != "") {
+        return tk_no_result_in((c.args)[(0i64) as usize].clone(), env.clone(), tenv_get(&env, &(String::from("payload ").revl_concat(&n))));
+    }
+    if (((t != "") && (tenv_get(&env, &sig_key("sigg", &n)) == "1")) && (tenv_get(&env, &sig_key("sigv", &n)) == tenv_get(&env, &n))) {
+        let h = tk_handed_on(&c.args, 0i64, &sig_params(&env, &n), &sig_ret(&env, &n), env.clone());
+        if (h != "") {
+            return h;
+        }
+    }
     if (t == "Unit") {
         return if (n == "") { String::from("this call") } else { (String::from("`").revl_concat(&n)).revl_concat("(...)`") };
     }
-    let ctor = ((((n == "Some") || (n == "Ok")) || (n == "Err")) || (tagged_case_adt(&env, &n) != ""));
-    if ((((t != "") && ctor) && (c.args.revl_length() > 0i64)) && (tenv_get(&env, &n) == "")) {
-        return tk_no_result_in((c.args)[(0i64) as usize].clone(), env, String::from(""));
-    }
     return String::from("");
+}
+
+fn tk_ctor_name(c: CallN, env: &[Bind]) -> String {
+    let n = match c.target.clone() {
+    Expr::Var(v) => v,
+    _ => String::from(""),
+};
+    if (((n == "") || (c.args.revl_length() == 0i64)) || (tenv_get(env, &n) != "")) {
+        return String::from("");
+    }
+    return if ((((n == "Some") || (n == "Ok")) || (n == "Err")) || (tagged_case_adt(env, &n) != "")) { n.clone() } else { String::from("") };
+}
+
+fn tk_handed_on(args: &[Expr], i: i64, ps: &[String], ret: &str, env: Vec<Bind>) -> String {
+    if ((i >= args.revl_length()) || (i >= ps.revl_length())) {
+        return String::from("");
+    }
+    let r = if tk_carries(&(ps)[(i) as usize], ret) { tk_no_result_in((args)[(i) as usize].clone(), env.clone(), String::from("")) } else { String::from("") };
+    return if (r != "") { r.clone() } else { tk_handed_on(args, (i).checked_add(1i64).expect("revl: Int overflow"), ps, ret, env) };
+}
+
+fn tk_branch_no_result(e: Expr, t: &str, env: Vec<Bind>) -> bool {
+    let call = tk_no_result(e.clone(), t, env.clone(), String::from(""));
+    if ((call == "") || ir_stratum(&env)) {
+        return (call != "");
+    }
+    return (tenv_get(&env, &sig_key("sign", &(call.revl_slice(1i64, (call.revl_length()).checked_sub(6i64).expect("revl: Int overflow"))))) == "1");
 }
 
 fn tk_no_result_if(then_: Expr, els: Expr, env: Vec<Bind>) -> String {
@@ -18629,6 +18770,9 @@ fn tk_no_result_arms(arms: &[ArmN], i: i64, env: Vec<Bind>) -> String {
 }
 
 fn tk_need_value(e: Expr, t: String, env: Vec<Bind>, where__: &str, expected: String) -> TInf {
+    if ty_mentions_unit(&expected) {
+        return if (tk_no_result(e.clone(), &t, env.clone(), String::from("")) == "") { tk_ok(t.clone()) } else { tk_hold(e.clone(), t.clone(), env.clone(), where__, expected) };
+    }
     let call = tk_no_result(e.clone(), &t, env.clone(), expected.clone());
     if (call == "") {
         return tk_ok(t);
@@ -18636,15 +18780,72 @@ fn tk_need_value(e: Expr, t: String, env: Vec<Bind>, where__: &str, expected: St
     return tk_no("T1", &(((where__.revl_concat(" expects a value, got `Unit`: ")).revl_concat(&call)).revl_concat(" returns no result")));
 }
 
-fn tk_need_args(args: &[Expr], ps: &[String], argTys: &[String], i: i64, what: &str, env: Vec<Bind>) -> TInf {
-    if (((i >= args.revl_length()) || (i >= ps.revl_length())) || (i >= argTys.revl_length())) {
+fn tk_hold(e: Expr, t: String, env: Vec<Bind>, where__: &str, expected: String) -> TInf {
+    return match e {
+    Expr::If(f) => { let f = *f; tk_check_if(f.cond.clone(), f.then_.clone(), f.els.clone(), expected.clone(), env.clone(), where__) },
+    Expr::Match(m) => { let m = *m; tk_check_match(m, expected.clone(), env.clone(), where__) },
+    Expr::Lst(l) => tk_hold_items(&l.items, 0i64, env.clone(), &((String::from("element of `").revl_concat(&tk_render(expected.clone()))).revl_concat("`")), if (parse_head(expected.clone()) == "List") { type_arg1(&expected) } else { String::from("") }),
+    Expr::Rec(r) => tk_hold_fields(&r.fields, 0i64, env.clone(), expected.clone()),
+    Expr::Call(c) => { let c = *c; if (tk_ctor_name(c.clone(), &env) == "") { tk_ok(t.clone()) } else { tk_hold_items(&(vec![(c.args)[(0i64) as usize].clone()]), 0i64, env.clone(), &((String::from("`").revl_concat(&tk_ctor_name(c.clone(), &env))).revl_concat("(...)` payload")), tk_payload_ty(&tk_ctor_name(c.clone(), &env), expected.clone(), &env)) } },
+    _ => tk_ok(t.clone()),
+};
+}
+
+fn tk_hold_items(xs: &[Expr], i: i64, env: Vec<Bind>, where__: &str, want: String) -> TInf {
+    if ((want == "") || (i >= xs.revl_length())) {
         return tk_ok(String::from(""));
     }
-    let r = tk_need_value((args)[(i) as usize].clone(), (argTys)[(i) as usize].clone(), env.clone(), &(((String::from("argument ").revl_concat(&(((i).checked_add(1i64).expect("revl: Int overflow"))).to_string())).revl_concat(" of ")).revl_concat(&what)), (ps)[(i) as usize].clone());
+    let r = tk_need_value((xs)[(i) as usize].clone(), tk_infer((xs)[(i) as usize].clone(), env.clone()).ty, env.clone(), where__, want.clone());
+    return if (r.v != "") { r.clone() } else { tk_hold_items(xs, (i).checked_add(1i64).expect("revl: Int overflow"), env, where__, want) };
+}
+
+fn tk_hold_fields(fs: &[InitN], i: i64, env: Vec<Bind>, owner: String) -> TInf {
+    if (i >= fs.revl_length()) {
+        return tk_ok(String::from(""));
+    }
+    let r = tk_hold_items(&(vec![(fs)[(i) as usize].value.clone()]), 0i64, env.clone(), &((((String::from("field `").revl_concat(&(fs)[(i) as usize].name)).revl_concat("` of `")).revl_concat(&tk_render(owner.clone()))).revl_concat("`")), tk_owner_field(owner.clone(), &(fs)[(i) as usize].name, &env));
+    return if (r.v != "") { r.clone() } else { tk_hold_fields(fs, (i).checked_add(1i64).expect("revl: Int overflow"), env, owner) };
+}
+
+fn tk_payload_ty(n: &str, expected: String, env: &[Bind]) -> String {
+    let h = parse_head(expected.clone());
+    if (((n == "Some") && (h == "Opt")) || ((n == "Ok") && (h == "Result"))) {
+        return type_arg1(&expected);
+    }
+    if ((n == "Err") && (h == "Result")) {
+        return (type_args(&expected))[(1i64) as usize].clone();
+    }
+    return vcase_held(n, expected, env);
+}
+
+fn tk_need_bargs(c: CallN, i: i64, argTys: &[String], method: &str, recv: String, env: Vec<Bind>, ok: TInf) -> TInf {
+    if (((ok.v != "") || (i >= c.args.revl_length())) || (i >= argTys.revl_length())) {
+        return ok;
+    }
+    let r = tk_need_value((c.args)[(i) as usize].clone(), (argTys)[(i) as usize].clone(), env.clone(), &((String::from("builtin `").revl_concat(&method)).revl_concat("` argument")), recv.clone());
     if (r.v != "") {
         return r;
     }
-    return tk_need_args(args, ps, argTys, (i).checked_add(1i64).expect("revl: Int overflow"), what, env);
+    return tk_need_bargs(c, (i).checked_add(1i64).expect("revl: Int overflow"), argTys, method, recv, env, ok);
+}
+
+fn tk_need_operand(e: Expr, t: String, env: Vec<Bind>, where__: &str, peer: String, ok: TInf) -> TInf {
+    if (ok.v != "") {
+        return ok;
+    }
+    let r = tk_need_value(e.clone(), t.clone(), env.clone(), where__, peer.clone());
+    return if (r.v != "") { r.clone() } else { ok.clone() };
+}
+
+fn tk_need_args(args: &[Expr], ps: &[String], argTys: &[String], i: i64, what: &str, ret: &str, env: Vec<Bind>) -> TInf {
+    if (((i >= args.revl_length()) || (i >= ps.revl_length())) || (i >= argTys.revl_length())) {
+        return tk_ok(String::from(""));
+    }
+    let r = if (ty_mentions_unit(&(argTys)[(i) as usize]) && tk_carries(&(ps)[(i) as usize], ret)) { tk_ok(String::from("")) } else { tk_need_value((args)[(i) as usize].clone(), (argTys)[(i) as usize].clone(), env.clone(), &(((String::from("argument ").revl_concat(&(((i).checked_add(1i64).expect("revl: Int overflow"))).to_string())).revl_concat(" of ")).revl_concat(&what)), (ps)[(i) as usize].clone()) };
+    if (r.v != "") {
+        return r;
+    }
+    return tk_need_args(args, ps, argTys, (i).checked_add(1i64).expect("revl: Int overflow"), what, ret, env);
 }
 
 fn tk_mixed_numeric(a: &str, b: &str) -> bool {
@@ -19096,7 +19297,11 @@ fn tk_match(m: MatchN, env: Vec<Bind>) -> TInf {
     if (v != "") {
         return TInf { ty: String::from(""), v: v };
     }
-    let sty = tk_infer(m.scrut.clone(), env.clone()).ty;
+    let st = tk_infer(m.scrut.clone(), env.clone());
+    if (st.v != "") {
+        return st;
+    }
+    let sty = st.ty;
     let nv = tk_need_value(m.scrut.clone(), sty.clone(), env.clone(), "the operand of `match`", String::from(""));
     if (nv.v != "") {
         return nv;
@@ -19104,9 +19309,14 @@ fn tk_match(m: MatchN, env: Vec<Bind>) -> TInf {
     let mut i = 0i64;
     while (i < m.arms.revl_length()) {
         let a = (m.arms)[(i) as usize].clone();
-        let lv = if a.isBlk { tk_arm_lets(a.clone(), tk_arm_env(a.clone(), sty.clone(), env.clone())) } else { String::from("") };
+        let inner = tk_arm_env(a.clone(), sty.clone(), env.clone());
+        let lv = if a.isBlk { tk_arm_lets(a.clone(), inner.clone()) } else { String::from("") };
         if (lv != "") {
             return TInf { ty: String::from(""), v: lv.clone() };
+        }
+        let av = if a.isBlk { tk_infer(a.blkTail.clone(), tk_arm_lets_unknown(a.clone(), inner.clone())) } else { tk_infer(a.body.clone(), inner.clone()) };
+        if (av.v != "") {
+            return av;
         }
         i = (i).checked_add(1i64).expect("revl: Int overflow");
     }
@@ -19125,8 +19335,9 @@ fn tk_arm_lets(a: ArmN, inner: Vec<Bind>) -> String {
     let mut k = 0i64;
     while (k < a.blk.revl_length()) {
         let l = (a.blk)[(k) as usize].clone();
-        let t = if (l.ty == "") { tk_infer(l.value.clone(), env.clone()).ty } else { l.ty.clone() };
-        let v = if (l.ty == "") { tk_untyped_let(&l.name, l.value.clone(), t.clone(), env.clone()) } else { String::from("") };
+        let r = if (l.ty == "") { tk_infer(l.value.clone(), env.clone()) } else { tk_ok(l.ty.clone()) };
+        let t = r.ty;
+        let v = if ((l.ty == "") && (r.v == "")) { tk_untyped_let(&l.name, l.value.clone(), t.clone(), env.clone()) } else { r.v.clone() };
         if (v != "") {
             return v;
         }
@@ -19169,11 +19380,10 @@ fn tk_check_call(e: Expr, c: CallN, expected: String, env: Vec<Bind>, where__: &
     }
     let adt = tagged_case_adt(&env, &n);
     let params = vpar_of(&adt, &env);
-    let eargs = type_args(&expected);
-    if (((params.revl_length() == 0i64) || (adt != parse_head(expected.clone()))) || (eargs.revl_length() != params.revl_length())) {
+    if (((params.revl_length() == 0i64) || (adt != parse_head(expected.clone()))) || (type_args(&expected).revl_length() != params.revl_length())) {
         return tk_check_flat(e, expected, env, where__);
     }
-    let bound = tk_subst(vcase_mark(&adt, &params, tenv_get(&env, &(String::from("payload ").revl_concat(&n)))), &vcase_subst(&adt, &params, &eargs));
+    let bound = vcase_held(&n, expected.clone(), &env);
     let mut start = 0i64;
     if ((bound != "") && (c.args.revl_length() > 0i64)) {
         let r = tk_check((c.args)[(0i64) as usize].clone(), bound.clone(), env.clone(), &((String::from("`").revl_concat(&n)).revl_concat("(...)` payload")));
@@ -19240,7 +19450,7 @@ fn tk_check_flat(e: Expr, expected: String, env: Vec<Bind>, where__: &str) -> TI
         return r;
     }
     if (r.ty == "") {
-        return r;
+        return tk_need_operand(e, String::from(""), env, where__, expected, r);
     }
     if tk_fn_ty_mismatch(expected.clone(), r.ty.clone(), &env) {
         return tk_mismatch(where__, expected, r.ty.clone());
@@ -19256,7 +19466,11 @@ fn tk_check_flat(e: Expr, expected: String, env: Vec<Bind>, where__: &str) -> TI
     if (!tk_compat_env(expected.clone(), r.ty.clone(), &env)) {
         return tk_mismatch(where__, expected, r.ty.clone());
     }
-    return tk_ok(expected);
+    let rec = match e.clone() {
+    Expr::Rec(_) => true,
+    _ => false,
+};
+    return if rec { tk_ok(expected.clone()) } else { tk_need_operand(e, r.ty.clone(), env, where__, expected.clone(), tk_ok(expected.clone())) };
 }
 
 fn tk_check_if(cond: Expr, then_: Expr, els: Expr, expected: String, env: Vec<Bind>, where__: &str) -> TInf {
@@ -19384,7 +19598,7 @@ fn tk_cond(e: Expr, env: Vec<Bind>, where__: &str) -> TInf {
     if ((r.ty != "") && (r.ty != "Bool")) {
         return tk_mismatch(&((String::from("`").revl_concat(&where__)).revl_concat("` condition")), String::from("Bool"), r.ty.clone());
     }
-    return tk_ok(String::from("Bool"));
+    return tk_need_operand(e, r.ty.clone(), env, &((String::from("`").revl_concat(&where__)).revl_concat("` condition")), String::from(""), tk_ok(String::from("Bool")));
 }
 
 fn tk_is_hole(e: Expr) -> bool {
@@ -19404,12 +19618,17 @@ fn tk_bin(b: BinN, env: Vec<Bind>) -> TInf {
         return r;
     }
     if (b.op == "??") {
-        let nv = tk_need_value(b.r.clone(), r.ty.clone(), env.clone(), "the fallback of `??`", l.ty.clone());
+        let nv = tk_need_value(b.r.clone(), r.ty.clone(), env.clone(), "the fallback of `??`", if (parse_head(l.ty.clone()) == "Opt") { type_arg1(&l.ty) } else { String::from("") });
         if (nv.v != "") {
             return nv;
         }
     }
-    return tk_binop(&b.op, l.ty.clone(), r.ty.clone(), &env);
+    let where__ = (String::from("operand of `").revl_concat(&b.op)).revl_concat("`");
+    let dflt = (b.op == "??");
+    let lp = if (tk_no_result(b.l.clone(), &l.ty, env.clone(), String::from("")) == "") { l.ty.clone() } else { String::from("") };
+    let rp = if (dflt || (tk_no_result(b.r.clone(), &r.ty, env.clone(), String::from("")) != "")) { String::from("") } else { r.ty.clone() };
+    let o = tk_need_operand(b.l.clone(), l.ty.clone(), env.clone(), &where__, rp, tk_binop(&b.op, l.ty.clone(), r.ty.clone(), &env));
+    return if dflt { o.clone() } else { tk_need_operand(b.r.clone(), r.ty.clone(), env, &where__, lp, o.clone()) };
 }
 
 fn tk_binop(op: &str, lt: String, rt: String, env: &[Bind]) -> TInf {
@@ -19507,7 +19726,11 @@ fn tk_un(u: UnN, env: Vec<Bind>) -> TInf {
     if (o.v != "") {
         return o;
     }
-    let t = o.ty;
+    let where__ = if (u.op == "try") { String::from("the operand of `try`") } else { if (u.op == "-") { String::from("operand of unary `-`") } else { (String::from("operand of `").revl_concat(&u.op)).revl_concat("`") } };
+    return tk_need_operand(u.e.clone(), o.ty.clone(), env, &where__, String::from(""), tk_unop(u.clone(), o.ty.clone()));
+}
+
+fn tk_unop(u: UnN, t: String) -> TInf {
     if (u.op == "try") {
         if (t == "") {
             return tk_ok(String::from(""));
@@ -19555,7 +19778,8 @@ fn tk_field(f: FieldN, env: Vec<Bind>) -> TInf {
     if ((h == "Result") || (h == "Unit")) {
         return tk_no("T1", &(((((String::from("field access `.").revl_concat(&f.name)).revl_concat("` expects a record, got `")).revl_concat(&tk_render(t))).revl_concat("`")).revl_concat(&if (h == "Result") { String::from(": a `Result` has no fields") } else { String::from("") })));
     }
-    return tk_ok(infer_field(t, &f.name, &env));
+    let ft = infer_field(t.clone(), &f.name, &env);
+    return if (ft != "") { tk_ok(ft.clone()) } else { tk_need_operand(f.target.clone(), t, env, &((String::from("field access `.").revl_concat(&f.name)).revl_concat("`")), String::from(""), tk_ok(String::from(""))) };
 }
 
 fn tk_index(target: Expr, idx: Expr, env: Vec<Bind>) -> TInf {
@@ -19585,39 +19809,42 @@ fn tk_index(target: Expr, idx: Expr, env: Vec<Bind>) -> TInf {
     if (((ix.ty != "") && ((h == "List") || (h == "Str"))) && (ix.ty != "Int")) {
         return tk_mismatch("index", String::from("Int"), ix.ty.clone());
     }
-    return tk_ok(infer_index(tgt.ty.clone()));
+    return tk_need_operand(idx, ix.ty.clone(), env, "the index of `[...]`", String::from(""), tk_ok(infer_index(tgt.ty.clone())));
 }
 
-fn tk_case_payload(c: CallN, env: &[Bind], argTys: &[String]) -> TInf {
-    let n = match c.target {
+fn tk_case_payload(c: CallN, env: Vec<Bind>, argTys: &[String]) -> TInf {
+    let n = match c.target.clone() {
     Expr::Var(v) => v,
     _ => String::from(""),
 };
     if (n == "") {
         return tk_ok(String::from(""));
     }
-    if (tenv_get(env, &n) != "") {
+    if (tenv_get(&env, &n) != "") {
         return tk_ok(String::from(""));
     }
-    let adt = tagged_case_adt(env, &n);
+    let adt = tagged_case_adt(&env, &n);
     if (adt == "") {
         return tk_ok(String::from(""));
     }
-    let vc = vcase_type(&n, adt.clone(), if (argTys.revl_length() > 0i64) { (argTys)[(0i64) as usize].clone() } else { String::from("") }, env);
+    let vc = vcase_type(&n, adt.clone(), if (argTys.revl_length() > 0i64) { (argTys)[(0i64) as usize].clone() } else { String::from("") }, &env);
     if (vc.params.revl_length() > 0i64) {
         if (!vc.ok) {
             return tk_mismatch(&((String::from("`").revl_concat(&n)).revl_concat("(...)` payload")), vc.bound.clone(), (argTys)[(0i64) as usize].clone());
         }
         return tk_ok(vc.ty.clone());
     }
-    let pl = tenv_get(env, &(String::from("payload ").revl_concat(&n)));
-    if (((pl == "") || (argTys.revl_length() == 0i64)) || ((argTys)[(0i64) as usize] == "")) {
+    let pl = tenv_get(&env, &(String::from("payload ").revl_concat(&n)));
+    if (((pl != "") && (argTys.revl_length() > 0i64)) && ((argTys)[(0i64) as usize] == "")) {
+        return tk_need_value((c.args)[(0i64) as usize].clone(), String::from(""), env, &((String::from("`").revl_concat(&n)).revl_concat("(...)` payload")), pl);
+    }
+    if ((pl == "") || (argTys.revl_length() == 0i64)) {
         return tk_ok(String::from(""));
     }
-    if (tk_ty_has_tparam(&pl, env) || tk_ty_has_tparam(&(argTys)[(0i64) as usize], env)) {
+    if (tk_ty_has_tparam(&pl, &env) || tk_ty_has_tparam(&(argTys)[(0i64) as usize], &env)) {
         return tk_ok(String::from(""));
     }
-    if (!tk_compat_env(pl.clone(), (argTys)[(0i64) as usize].clone(), env)) {
+    if (!tk_compat_env(pl.clone(), (argTys)[(0i64) as usize].clone(), &env)) {
         return tk_mismatch(&((String::from("`").revl_concat(&n)).revl_concat("(...)` payload")), pl, (argTys)[(0i64) as usize].clone());
     }
     return tk_ok(String::from(""));
@@ -19659,6 +19886,17 @@ fn vcase_subst(adt: &str, params: &[String], args: &[String]) -> Vec<Bind> {
         i = (i).checked_add(1i64).expect("revl: Int overflow");
     }
     return sub;
+}
+
+fn vcase_held(n: &str, expected: String, env: &[Bind]) -> String {
+    let adt = tagged_case_adt(env, n);
+    let params = vpar_of(&adt, env);
+    let eargs = type_args(&expected);
+    let pl = tenv_get(env, &(String::from("payload ").revl_concat(&n)));
+    if (((params.revl_length() == 0i64) || (adt != parse_head(expected.clone()))) || (eargs.revl_length() != params.revl_length())) {
+        return pl;
+    }
+    return tk_subst(vcase_mark(&adt, &params, pl), &vcase_subst(&adt, &params, &eargs));
 }
 
 fn vcase_type(nm: &str, adt: String, argT: String, env: &[Bind]) -> VCase {
@@ -19785,6 +20023,25 @@ fn tk_non_function_call(c: CallN, env: &[Bind]) -> TInf {
     return tk_no("T1", &tk_non_function_call_msg(&n, local));
 }
 
+fn tk_builtin_ctor(c: CallN, env: &[Bind], tys: &[String]) -> String {
+    let n = tk_ctor_name(c.clone(), env);
+    if ((n == "") || (tys.revl_length() == 0i64)) {
+        return String::from("");
+    }
+    let t = if ((tys)[(0i64) as usize] == "") { String::from("Any") } else { (tys)[(0i64) as usize].clone() };
+    let adt = tenv_get(env, &(String::from("case ").revl_concat(&n)));
+    if ((n == "Some") && adt.revl_starts_with("Opt")) {
+        return (String::from("Opt[").revl_concat(&t)).revl_concat("]");
+    }
+    if (!adt.revl_starts_with("Result")) {
+        return String::from("");
+    }
+    if (n == "Ok") {
+        return (String::from("Result[").revl_concat(&t)).revl_concat(", Any]");
+    }
+    return if (n == "Err") { (String::from("Result[Any, ").revl_concat(&t)).revl_concat("]") } else { String::from("") };
+}
+
 fn tk_call(c: CallN, env: Vec<Bind>) -> TInf {
     let tv = tk_callee(c.target.clone(), env.clone());
     if (tv.v != "") {
@@ -19799,7 +20056,7 @@ fn tk_call(c: CallN, env: Vec<Bind>) -> TInf {
         return tk_ok(hg);
     }
     if (ir_stratum(&env) && ct_host_object_call(c.target.clone(), env.clone())) {
-        return tk_ok(String::from(""));
+        return TInf { ty: String::from(""), v: tk_unpinned_branch(c.target.clone(), &env) };
     }
     let a = tk_arg_walk(&c.args, 0i64, env.clone(), vec![]);
     if (a.v != "") {
@@ -19809,9 +20066,13 @@ fn tk_call(c: CallN, env: Vec<Bind>) -> TInf {
     if (nfc.v != "") {
         return nfc;
     }
-    let cpl = tk_case_payload(c.clone(), &env, &a.tys);
+    let cpl = tk_case_payload(c.clone(), env.clone(), &a.tys);
     if ((cpl.v != "") || (cpl.ty != "")) {
         return cpl;
+    }
+    let bc = tk_builtin_ctor(c.clone(), &env, &a.tys);
+    if (bc != "") {
+        return tk_ok(bc);
     }
     let nmd = tk_named(c.clone(), env.clone(), &a.tys);
     if nmd.hit {
@@ -19954,8 +20215,11 @@ fn tk_if(cond: Expr, then_: Expr, els: Expr, env: Vec<Bind>) -> TInf {
             return tk_ok(j);
         }
     }
-    if ((((tk_settled(&a.ty) && tk_settled(&b.ty)) && (tk_join(a.ty.clone(), b.ty.clone(), &env) == "")) && (tk_no_result(then_.clone(), &a.ty, env.clone(), String::from("")) == "")) && (tk_no_result(els.clone(), &b.ty, env.clone(), String::from("")) == "")) {
+    if ((((tk_settled(&a.ty) && tk_settled(&b.ty)) && (tk_join(a.ty.clone(), b.ty.clone(), &env) == "")) && (!tk_branch_no_result(then_.clone(), &a.ty, env.clone()))) && (!tk_branch_no_result(els.clone(), &b.ty, env.clone()))) {
         return tk_if_join(a.ty.clone(), b.ty.clone(), &env);
+    }
+    if ((a.ty == "Unit") != (b.ty == "Unit")) {
+        return tk_ok(String::from(""));
     }
     return tk_ok(join_ty(a.ty.clone(), b.ty.clone()));
 }
@@ -20803,7 +21067,7 @@ fn tk_named(c: CallN, env: Vec<Bind>, argTys: &[String]) -> TCall {
         if (m.v != "") {
             return tk_hit(m);
         }
-        let nv = tk_need_args(&c.args, &ps, argTys, 0i64, &((String::from("`").revl_concat(&n)).revl_concat("(...)`")), env.clone());
+        let nv = tk_need_args(&c.args, &ps, argTys, 0i64, &((String::from("`").revl_concat(&n)).revl_concat("(...)`")), &ret, env.clone());
         if (nv.v != "") {
             return tk_hit(nv);
         }
@@ -20813,7 +21077,7 @@ fn tk_named(c: CallN, env: Vec<Bind>, argTys: &[String]) -> TCall {
     if (g.v != "") {
         return tk_hit(g);
     }
-    let gv = tk_need_args(&c.args, &ps, argTys, 0i64, &((String::from("`").revl_concat(&n)).revl_concat("(...)`")), env.clone());
+    let gv = tk_need_args(&c.args, &ps, argTys, 0i64, &((String::from("`").revl_concat(&n)).revl_concat("(...)`")), &ret, env.clone());
     return tk_hit(if (gv.v != "") { gv.clone() } else { g.clone() });
 }
 
@@ -20867,10 +21131,16 @@ fn tk_method(c: CallN, env: Vec<Bind>, argTys: &[String], recv: String) -> TCall
         return tk_miss();
     }
     if ((recv == "") || tk_wild(&recv)) {
+        let uv = tk_need_value(f.target.clone(), recv.clone(), env.clone(), &((String::from("the receiver of `").revl_concat(&f.name)).revl_concat("`")), String::from(""));
+        if (uv.v != "") {
+            return tk_hit(uv);
+        }
         if ir_stratum(&env) {
             return tk_miss();
         }
-        return tk_unknown_recv_check(&f.name, argTys, &env);
+        let u = tk_unknown_recv_check(&f.name, argTys, &env);
+        let ur = tk_need_bargs(c.clone(), 0i64, argTys, &f.name, String::from(""), env.clone(), u.r.clone());
+        return if (ur.v != "") { tk_hit(ur.clone()) } else { u.clone() };
     }
     let mix = tk_mixed_list(f.target.clone(), env.clone());
     if (mix != "") {
@@ -20880,7 +21150,7 @@ fn tk_method(c: CallN, env: Vec<Bind>, argTys: &[String], recv: String) -> TCall
     if (nv.v != "") {
         return tk_hit(nv);
     }
-    return tk_hit(tk_builtin_check(&f.name, recv, argTys, &env));
+    return tk_hit(tk_need_bargs(c, 0i64, argTys, &f.name, recv.clone(), env.clone(), tk_builtin_check(&f.name, recv.clone(), argTys, &env)));
 }
 
 fn tk_unknown_recv_check(method: &str, argTys: &[String], env: &[Bind]) -> TCall {
@@ -21110,7 +21380,7 @@ fn tk_fn_call(fnTy: String, what: &str, args: &[Expr], argTys: &[String], env: V
     if (m.v != "") {
         return m;
     }
-    let nv = tk_need_args(args, &parts, argTys, 0i64, what, env.clone());
+    let nv = tk_need_args(args, &parts, argTys, 0i64, what, "", env.clone());
     if (nv.v != "") {
         return nv;
     }
@@ -21202,6 +21472,23 @@ fn tk_is_zero_lit(e: Expr) -> bool {
 };
 }
 
+fn tk_unpinned(m: &str) -> String {
+    return tagged("HOST-METHOD", &(((((String::from("stdlib method `").revl_concat(&m)).revl_concat("` on a value of unknown type — no constructor pins this ")).revl_concat("receiver as a Str/List/Int/Int32/Bytes/Map value, so the ")).revl_concat("checker ")).revl_concat("refuses to lower the call as the builtin")));
+}
+
+fn tk_unpinned_branch(callee: Expr, env: &[Bind]) -> String {
+    let f = match callee {
+    Expr::Field(fd) => { let fd = *fd; fd },
+    _ => tk_no_field(),
+};
+    let branches = match f.target.clone() {
+    Expr::If(_) => true,
+    Expr::Match(_) => true,
+    _ => false,
+};
+    return if ((branches && is_builtin_method(&f.name)) && tk_hands_on(f.target.clone(), env)) { tk_unpinned(&f.name) } else { String::from("") };
+}
+
 fn tk_low_method(c: CallN, env: Vec<Bind>) -> String {
     let f = match c.target.clone() {
     Expr::Field(fd) => { let fd = *fd; fd },
@@ -21236,7 +21523,7 @@ fn tk_low_method(c: CallN, env: Vec<Bind>) -> String {
         return tagged("T1", &((((String::from("no builtin method `").revl_concat(&f.name)).revl_concat("` on values — the stdlib surface is ")).revl_concat(&tk_stdlib_surface())).revl_concat(" (docs/stdlib-2.0.md)")));
     }
     if untyped {
-        return tagged("HOST-METHOD", &(((((String::from("stdlib method `").revl_concat(&f.name)).revl_concat("` on a value of unknown type — no constructor pins this ")).revl_concat("receiver as a Str/List/Int/Int32/Bytes/Map value, so the ")).revl_concat("checker ")).revl_concat("refuses to lower the call as the builtin")));
+        return tk_unpinned(&f.name);
     }
     if (!tk_low_stdlib_proven(recv.clone())) {
         return String::from("");
@@ -22906,6 +23193,10 @@ fn csh_universe(ts: Vec<Token>) -> CshU {
     let mut all: Vec<String> = vec![];
     let mut exts: Vec<String> = vec![];
     let mut heads: Vec<i64> = vec![];
+    let mut comps: Vec<CshSp> = vec![];
+    let mut tests: Vec<CshSp> = vec![];
+    let mut props: Vec<CshSp> = vec![];
+    let mut open = false;
     let mut i = 0i64;
     while ((i < ts.revl_length()) && (!atk(&ts, i, "eof"))) {
         let t = tkc(&ts, i);
@@ -22916,47 +23207,67 @@ fn csh_universe(ts: Vec<Token>) -> CshU {
             if at_event(&ts, i) {
                 nx = event_decl_end(&ts, i);
             } else {
-                if (t.kind != "kw") {
-                    nx = skip_line(&ts, i);
+                if at_qual_test(&ts, i) {
+                    let e = qual_test_end(&ts, i);
+                    if (e != (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
+                        if (t.text == "lifecycle") {
+                            tests.push(CshSp { lo: i, hi: e });
+                        }
+                        if (t.text == "prop") {
+                            props.push(CshSp { lo: i, hi: e });
+                        }
+                        nx = e;
+                    }
                 } else {
-                    if at_pub_prefix(&ts, i) {
-                        nx = (i).checked_add(1i64).expect("revl: Int overflow");
+                    if (t.kind != "kw") {
+                        nx = skip_line(&ts, i);
                     } else {
-                        if (t.text == "type") {
-                            nx = type_decl_end(&ts, (i).checked_add(1i64).expect("revl: Int overflow"));
+                        if at_pub_prefix(&ts, i) {
+                            nx = (i).checked_add(1i64).expect("revl: Int overflow");
                         } else {
-                            if (t.text == "use") {
-                                nx = skip_line(&ts, i);
+                            if (t.text == "type") {
+                                nx = type_decl_end(&ts, (i).checked_add(1i64).expect("revl: Int overflow"));
                             } else {
-                                if (t.text == "test") {
-                                    let e = test_block_end(&ts, i);
-                                    nx = if (e != (0i64).checked_sub(1i64).expect("revl: Int overflow")) { e } else { skip_line(&ts, i) };
+                                if (t.text == "use") {
+                                    nx = skip_line(&ts, i);
                                 } else {
-                                    if (t.text == "extern") {
-                                        let e = p_extern(ts.clone(), i, empty_prog()).i;
-                                        let n = csh_extern_name(&ts, i, e);
-                                        if (n != "") {
-                                            all = union_into(all.clone(), &(vec![n.clone()]));
-                                            exts = union_into(exts.clone(), &(vec![n.clone()]));
+                                    if (t.text == "test") {
+                                        let e = test_block_end(&ts, i);
+                                        if ((e != (0i64).checked_sub(1i64).expect("revl: Int overflow")) && atk(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), "string")) {
+                                            tests.push(CshSp { lo: i, hi: e });
                                         }
-                                        nx = e;
+                                        nx = if (e != (0i64).checked_sub(1i64).expect("revl: Int overflow")) { e } else { skip_line(&ts, i) };
                                     } else {
-                                        if (t.text == "service") {
-                                            nx = p_service(ts.clone(), i, empty_prog()).i;
+                                        if (t.text == "extern") {
+                                            let e = tb_extern_end(ts.clone(), i);
+                                            let n = csh_extern_name(&ts, i, e);
+                                            if (n != "") {
+                                                all = union_into(all.clone(), &(vec![n.clone()]));
+                                                exts = union_into(exts.clone(), &(vec![n.clone()]));
+                                            }
+                                            nx = e;
                                         } else {
-                                            if (t.text == "component") {
-                                                nx = p_component(ts.clone(), i, empty_prog()).i;
+                                            if (t.text == "service") {
+                                                nx = p_service(ts.clone(), i, empty_prog()).i;
                                             } else {
-                                                if (t.text == "fn") {
-                                                    if (tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).kind == "ident") {
-                                                        all = union_into(all.clone(), &(vec![tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).text]));
+                                                if (t.text == "component") {
+                                                    nx = p_component(ts.clone(), i, empty_prog()).i;
+                                                    if (nx > i) {
+                                                        comps.push(CshSp { lo: i, hi: nx });
                                                     }
-                                                    let sp = fb_span(ts.clone(), i);
-                                                    if sp.ok {
-                                                        heads.push(i);
-                                                        nx = sp.next;
-                                                    } else {
-                                                        nx = skip_line(&ts, i);
+                                                } else {
+                                                    if (t.text == "fn") {
+                                                        if (tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).kind == "ident") {
+                                                            all = union_into(all.clone(), &(vec![tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).text]));
+                                                        }
+                                                        let sp = fb_span(ts.clone(), i);
+                                                        if sp.ok {
+                                                            heads.push(i);
+                                                            nx = sp.next;
+                                                        } else {
+                                                            open = true;
+                                                            nx = skip_line(&ts, i);
+                                                        }
                                                     }
                                                 }
                                             }
@@ -22975,14 +23286,14 @@ fn csh_universe(ts: Vec<Token>) -> CshU {
             i = nx;
         }
     }
-    return CshU { all: all, exts: exts, heads: heads };
+    return CshU { all: all, exts: exts, heads: heads, comps: comps, tests: tests, props: props, open: open };
 }
 
 fn csh_called(ts: &[Token], lo: i64, hi: i64) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     let mut j = lo;
     while (j < hi) {
-        if (((tkc(ts, j).kind == "ident") && atk(ts, (j).checked_add(1i64).expect("revl: Int overflow"), "(")) && (!atk(ts, (j).checked_sub(1i64).expect("revl: Int overflow"), "."))) {
+        if ((((tkc(ts, j).kind == "ident") && atk(ts, (j).checked_add(1i64).expect("revl: Int overflow"), "(")) && (!atk(ts, (j).checked_sub(1i64).expect("revl: Int overflow"), "."))) && (!atk(ts, (j).checked_sub(1i64).expect("revl: Int overflow"), "?."))) {
             out = union_into(out.clone(), &(vec![tkc(ts, j).text]));
         }
         j = (j).checked_add(1i64).expect("revl: Int overflow");
@@ -23105,12 +23416,243 @@ fn csh_walk(ts: Vec<Token>, u: CshU, i: i64) -> Verd {
     return csh_walk(ts, u, (i).checked_add(1i64).expect("revl: Int overflow"));
 }
 
+fn csh_clean() -> CshD {
+    return CshD { v: no_verd(), stop: false };
+}
+
+fn csh_stop() -> CshD {
+    return CshD { v: no_verd(), stop: true };
+}
+
+fn csh_called_decl(ts: &[Token], lo: i64, hi: i64) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut j = lo;
+    while (j < hi) {
+        if (((((tkc(ts, j).kind == "ident") && atk(ts, (j).checked_add(1i64).expect("revl: Int overflow"), "(")) && (!atk(ts, (j).checked_sub(1i64).expect("revl: Int overflow"), "."))) && (!atk(ts, (j).checked_sub(1i64).expect("revl: Int overflow"), "?."))) && (!atw(ts, (j).checked_sub(1i64).expect("revl: Int overflow"), "fn"))) {
+            out = union_into(out.clone(), &(vec![tkc(ts, j).text]));
+        }
+        j = (j).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return out;
+}
+
+fn csh_live(ts: &[Token], lo: i64, hi: i64, amb: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut j = lo;
+    while (j < hi) {
+        let t = tkc(ts, j);
+        if (((((t.kind == "ident") && (!atk(ts, (j).checked_add(1i64).expect("revl: Int overflow"), "("))) && (!atk(ts, (j).checked_sub(1i64).expect("revl: Int overflow"), "."))) && (!atk(ts, (j).checked_sub(1i64).expect("revl: Int overflow"), "?."))) && contains__m2(amb, &t.text)) {
+            out = union_into(out.clone(), &(vec![t.text.clone()]));
+        }
+        j = (j).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return out;
+}
+
+fn csh_method_bodies(ts: Vec<Token>, i: i64, end: i64, acc: Vec<CshSp>) -> CshBodies {
+    let mut sps = acc;
+    let mut k = i;
+    while ((k < end) && (!atk(&ts, k, "}"))) {
+        let h = if atw(&ts, k, "async") { (k).checked_add(1i64).expect("revl: Int overflow") } else { k };
+        if ((!atw(&ts, h.clone(), "fn")) || (!atk(&ts, (h).checked_add(2i64).expect("revl: Int overflow"), "("))) {
+            return CshBodies { sps: sps, ok: false };
+        }
+        let si = ret_at(ts.clone(), params_at(ts.clone(), (h).checked_add(3i64).expect("revl: Int overflow")).i);
+        if (!atk(&ts, si, "{")) {
+            return CshBodies { sps: sps, ok: false };
+        }
+        let bend = close_brace(&ts, si);
+        if ((bend == (0i64).checked_sub(1i64).expect("revl: Int overflow")) || (bend <= k)) {
+            return CshBodies { sps: sps, ok: false };
+        }
+        sps.push(CshSp { lo: (si).checked_add(1i64).expect("revl: Int overflow"), hi: (bend).checked_sub(1i64).expect("revl: Int overflow") });
+        k = bend;
+    }
+    return CshBodies { sps: sps, ok: true };
+}
+
+fn csh_comp_bodies(ts: Vec<Token>, ob: i64, cend: i64) -> CshBodies {
+    let mut sps: Vec<CshSp> = vec![];
+    let mut depth = 0i64;
+    let mut j = (ob).checked_add(1i64).expect("revl: Int overflow");
+    while (j < (cend).checked_sub(1i64).expect("revl: Int overflow")) {
+        if ((depth == 0i64) && atw(&ts, j.clone(), "provide")) {
+            let b = ((j).checked_add(1i64).expect("revl: Int overflow")).checked_add(qkey_len(&ts, (j).checked_add(1i64).expect("revl: Int overflow"))).expect("revl: Int overflow");
+            if (!atk(&ts, b.clone(), "{")) {
+                return CshBodies { sps: sps, ok: false };
+            }
+            let pend = close_brace(&ts, b.clone());
+            if ((pend == (0i64).checked_sub(1i64).expect("revl: Int overflow")) || (pend > (cend).checked_sub(1i64).expect("revl: Int overflow"))) {
+                return CshBodies { sps: sps, ok: false };
+            }
+            let ms = csh_method_bodies(ts.clone(), (b).checked_add(1i64).expect("revl: Int overflow"), (pend).checked_sub(1i64).expect("revl: Int overflow"), sps.clone());
+            if (!ms.ok) {
+                return ms;
+            }
+            sps = ms.sps;
+            j = pend;
+        } else {
+            if atk(&ts, j, "{") {
+                depth = (depth).checked_add(1i64).expect("revl: Int overflow");
+            }
+            if atk(&ts, j, "}") {
+                depth = (depth).checked_sub(1i64).expect("revl: Int overflow");
+            }
+            j = (j).checked_add(1i64).expect("revl: Int overflow");
+        }
+    }
+    return CshBodies { sps: sps, ok: true };
+}
+
+fn csh_inside(ts: &[Token], lo: i64, hi: i64, names: &[String], sps: &[CshSp]) -> bool {
+    let mut k = 0i64;
+    let mut j = lo;
+    while (j < hi) {
+        while ((k < sps.revl_length()) && (j >= (sps)[(k) as usize].hi.clone())) {
+            k = (k).checked_add(1i64).expect("revl: Int overflow");
+        }
+        let within = ((k < sps.revl_length()) && (j >= (sps)[(k) as usize].lo.clone()));
+        let t = tkc(ts, j);
+        if (((!within) && (t.kind == "ident")) && contains__m2(names, &t.text)) {
+            return false;
+        }
+        j = (j).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return true;
+}
+
+fn csh_component(ts: Vec<Token>, sp: CshSp, u: CshU) -> CshD {
+    let amb = csh_inter(&csh_called_decl(&ts, sp.lo, sp.hi), &u.all);
+    if (amb.revl_length() == 0i64) {
+        return csh_clean();
+    }
+    let live = csh_live(&ts, sp.lo, sp.hi, &amb);
+    if (live.revl_length() == 0i64) {
+        return csh_clean();
+    }
+    if (!csh_arrow_free(&ts, sp.lo, sp.hi)) {
+        return csh_stop();
+    }
+    let mut ob = sp.lo;
+    while ((ob < sp.hi) && (!atk(&ts, ob, "{"))) {
+        ob = (ob).checked_add(1i64).expect("revl: Int overflow");
+    }
+    if ((ob >= sp.hi) || (close_brace(&ts, ob) != sp.hi)) {
+        return csh_stop();
+    }
+    let bodies = csh_comp_bodies(ts.clone(), ob, sp.hi);
+    if (!bodies.ok) {
+        return csh_stop();
+    }
+    if (!csh_inside(&ts, sp.lo, sp.hi, &live, &bodies.sps)) {
+        return csh_stop();
+    }
+    let mut bs = CshBs { bs: vec![], ok: true };
+    let mut k = 0i64;
+    while (k < bodies.sps.revl_length()) {
+        let b = (bodies.sps)[(k) as usize].clone();
+        bs = csh_binders(&fb_scan(ts.clone(), b.lo, b.hi, std::collections::HashMap::new()), 0i64, bs.clone());
+        k = (k).checked_add(1i64).expect("revl: Int overflow");
+    }
+    if (!bs.ok) {
+        return csh_stop();
+    }
+    return CshD { v: csh_first(&bs.bs, 0i64, &live, u), stop: false };
+}
+
+fn csh_test(ts: Vec<Token>, sp: CshSp, u: CshU) -> CshD {
+    let t = tkc(&ts, sp.lo);
+    let plain = (t.kind == "kw");
+    let prop = ((!plain) && (t.text == "prop"));
+    let nm = if plain { (sp.lo).checked_add(1i64).expect("revl: Int overflow") } else { (sp.lo).checked_add(2i64).expect("revl: Int overflow") };
+    let lo = if prop { (close_paren(&ts, (nm).checked_add(1i64).expect("revl: Int overflow"))).checked_add(1i64).expect("revl: Int overflow") } else { (nm).checked_add(2i64).expect("revl: Int overflow") };
+    let hi = (sp.hi).checked_sub(1i64).expect("revl: Int overflow");
+    if (lo > hi) {
+        return csh_clean();
+    }
+    let amb = csh_inter(&csh_called(&ts, lo.clone(), hi.clone()), &u.all);
+    if (amb.revl_length() == 0i64) {
+        return csh_clean();
+    }
+    let live = csh_live(&ts, nm.clone(), hi.clone(), &amb);
+    if (live.revl_length() == 0i64) {
+        return csh_clean();
+    }
+    if ((!plain) && (!prop)) {
+        return csh_stop();
+    }
+    if (!csh_arrow_free(&ts, nm.clone(), hi.clone())) {
+        return csh_stop();
+    }
+    let mut seed = CshBs { bs: vec![], ok: true };
+    if prop {
+        seed = csh_params(&ts, (nm).checked_add(2i64).expect("revl: Int overflow"), (lo).checked_sub(1i64).expect("revl: Int overflow"), &params_at(ts.clone(), (nm).checked_add(2i64).expect("revl: Int overflow")).ps, 0i64, t.line, seed.clone());
+    }
+    let bs = csh_binders(&fb_scan(ts.clone(), lo.clone(), hi.clone(), std::collections::HashMap::new()), 0i64, seed.clone());
+    if (!bs.ok) {
+        return csh_stop();
+    }
+    return CshD { v: csh_first(&bs.bs, 0i64, &live, u), stop: false };
+}
+
+fn csh_decls(ts: Vec<Token>, u: CshU, sps: &[CshSp], comp: bool) -> CshD {
+    let mut k = 0i64;
+    while (k < sps.revl_length()) {
+        let d = if comp { csh_component(ts.clone(), (sps)[(k) as usize].clone(), u.clone()) } else { csh_test(ts.clone(), (sps)[(k) as usize].clone(), u.clone()) };
+        if (d.stop || (d.v.v != "")) {
+            return d;
+        }
+        k = (k).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return csh_clean();
+}
+
+fn csh_fns_settled(ts: Vec<Token>, u: CshU) -> bool {
+    if u.open {
+        return false;
+    }
+    let mut k = 0i64;
+    while (k < u.heads.revl_length()) {
+        let h = (u.heads)[(k) as usize].clone();
+        let sp = fb_span(ts.clone(), h);
+        if (!sp.ok) {
+            return false;
+        }
+        let amb = csh_inter(&csh_called(&ts, sp.lo, sp.hi), &u.all);
+        if ((amb.revl_length() > 0i64) && (csh_live(&ts, h, sp.hi, &amb).revl_length() > 0i64)) {
+            if (!csh_arrow_free(&ts, h, sp.hi)) {
+                return false;
+            }
+            let bs = csh_binders(&fb_scan(ts.clone(), sp.lo, sp.hi, std::collections::HashMap::new()), 0i64, CshBs { bs: vec![], ok: true });
+            if (!bs.ok) {
+                return false;
+            }
+        }
+        k = (k).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return true;
+}
+
 fn csh_refusal(ts: Vec<Token>) -> Verd {
     let u = csh_universe(ts.clone());
     if (u.all.revl_length() == 0i64) {
         return no_verd();
     }
-    return csh_walk(ts, u, 0i64);
+    let fv = csh_walk(ts.clone(), u.clone(), 0i64);
+    if (fv.v != "") {
+        return fv;
+    }
+    let mut d = csh_decls(ts.clone(), u.clone(), &u.comps, true);
+    if ((!d.stop) && (d.v.v == "")) {
+        d = csh_decls(ts.clone(), u.clone(), &u.tests, false);
+    }
+    if ((!d.stop) && (d.v.v == "")) {
+        d = csh_decls(ts.clone(), u.clone(), &u.props, false);
+    }
+    if (d.stop || (d.v.v == "")) {
+        return no_verd();
+    }
+    return if csh_fns_settled(ts, u) { d.v.clone() } else { no_verd() };
 }
 
 fn closure_assign_msg(name: &str) -> String {
@@ -47965,6 +48507,18 @@ fn isolate_after_an_effect_is_refused__prelude_rule_() {
 fn isolate_on_an_undeclared_key_is_refused__g1_() {
     let v = admit_src(String::from("service Kv { fn get(k: Str) -> Str }\ncomponent C requires kv: Kv {\n  isolate nope in realm(\"r1\")\n  let v = effect kv.get(\"x\") undo kv.get(\"x\")\n}"));
     assert!((v == "G1|`nope` is not a declared requirement or provision of C"));
+}
+
+#[test]
+fn issue__4161__a_branch_with_no_result_is_held_where_its_value_is_read() {
+    let fns = String::from("fn note(n: Int) { }\\ntype G[T] = { g: T }\\n");
+    let head = fns.revl_concat("service S { fn go(n: Int) -> Int } component C provides s: S { provide s { fn go(n) { ");
+    let none = String::from(": `note(...)` returns no result");
+    assert!((admit_src(fns.revl_concat("fn f(n: Int) -> G[Unit] { return { g: note(n) } }")) == ""));
+    assert!((admit_src(fns.revl_concat("fn f(n: Int, b: Bool) { if (b ? n : note(n)) { } }")) == String::from("T1|`if` condition expects a value, got `Unit`").revl_concat(&none)));
+    assert!((admit_src(head.revl_concat("let _: Unit = note(n)\\n var o: Opt[Unit] = None\\n o = Some(note(n))\\n return n } } }")) == ""));
+    assert!((admit_src(head.revl_concat("var y = n\\n y += true ? n : note(n)\\n return y } } }")) == String::from("T1|operand of `+` expects a value, got `Unit`").revl_concat(&none)));
+    assert!(admit_src(head.revl_concat("return (true ? n : note(n)).length() } } }")).revl_starts_with("HOST-METHOD|"));
 }
 
 #[test]
