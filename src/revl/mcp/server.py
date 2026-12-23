@@ -2316,7 +2316,8 @@ def _realm_removal_refused(running: dict, full: dict,
     `edit.admit`): `None`, or the refusal of a candidate that moves an admitted
     provision out of its realm. `texts` lets the refusal carry the line."""
     try:
-        _edit._check_realm_removal(running, full, texts)
+        _edit._check_realm_removal(running, full, texts,
+                                   getattr(SESSION, "_former_realms", None))
     except RevlError as error:
         rejected = report(error)
         rejected.update(admitted=False, swapped=False,

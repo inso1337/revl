@@ -613,7 +613,8 @@ def _run_gates(session, candidate_arg: dict, running_ir: dict | None,
     # -- realm placement (issue #2520): the swap below is `session.swap`, past
     # the realm-removal check `revl_edit`/`revl_change` run in `edit.admit`
     refusal = _realm_removal_refusal(running_ir, candidate_ir, candidate_arg,
-                                     over_the_transport, compile_report)
+                                     over_the_transport, compile_report,
+                                     getattr(session, "_former_realms", None))
     if refusal is not None:
         verdicts["realm"] = {"evaluated": True, "refused": True,
                              "diagnostics": refusal}
@@ -726,7 +727,8 @@ def _exported_part(candidate_arg: dict, compile_report: dict | None,
 
 def _realm_removal_refusal(running_ir: dict | None, candidate_ir: dict,
                            candidate_arg: dict, over_the_transport: bool,
-                           compile_report: dict | None = None) -> list[dict] | None:
+                           compile_report: dict | None = None,
+                           former: dict | None = None) -> list[dict] | None:
     """The repair door's half of issue #2487: `None`, or the G9 diagnostics
     refusing a candidate that moves an admitted realm placement out of its
     realm.
@@ -751,7 +753,8 @@ def _realm_removal_refusal(running_ir: dict | None, candidate_ir: dict,
         _check_realm_removal(running_ir, candidate_ir,
                              {**(exported or {}),
                               **_candidate_texts({"source": source,
-                                                  "modules": modules})})
+                                                  "modules": modules})},
+                             former)
     except RevlError as error:
         return report(error)["diagnostics"]
     return None

@@ -3998,7 +3998,8 @@ class Session:
         from ..errors import RevlError  # noqa: PLC0415
 
         try:
-            check_no_realm_removal(self.ir, target, profile)
+            check_no_realm_removal(self.ir, target, profile, None,
+                                   self._former_realms)
         except RevlError as error:
             message = error.message + (f" ({error.hint})" if error.hint else "")
             raise SessionError(
@@ -4739,7 +4740,8 @@ class Session:
             # refused like any target that no longer admits, before it goes
             # live.
             from ..admit_profile import check_no_realm_removal  # noqa: PLC0415
-            check_no_realm_removal(self.ir, target_ir, profile)
+            check_no_realm_removal(self.ir, target_ir, profile, None,
+                                   self._former_realms)
         except RevlError as error:
             diag = classify(error)
             # nothing ran, so no state was dropped: the lists (`components`
