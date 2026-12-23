@@ -499,6 +499,13 @@ whether the set is COMPLETE is section 9's second bullet and is unchanged.
   the head in place of a spawner). That compares DECLARED ceilings; what the
   primary has actually spent before the fallback runs is not subtracted, the
   same first cut item 260 section 5.3 makes for a spawn.
+  The check is CLAIM-ONLY: no runtime meter reads a role's `reaches [...]`
+  ceilings, so a fallback that declares a smaller budget than it uses is not
+  stopped by this check. What is metered at run time is the ceiling the
+  capability itself declares (item 260's `calls`/`size`/`time` counters on the
+  budgeted extern), which bounds the component, not the role. Metering the
+  role's declared reach per placement would turn this check into an enforced
+  one; it is not built.
 * That `_consults_a_model` is complete. It asks the design note's question now
   (does the component reach anything?) rather than the token proxy it used
   before issue #1193 slice 6, so the shape this bullet used to name (a
