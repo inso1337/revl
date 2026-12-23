@@ -191,9 +191,6 @@ CORPUS = [
                     # locals numbered with the arithmetic forms, the zero
                     # divisor and Int.MIN / -1 Err cells, checked_mod without
                     # the overflow arm
-    "void_assign.rvl",  # `x = g()` with a result-less `g`: the reference emits
-                    # the call and the `local.set` for every local type (only a
-                    # `let` is refused), and the port emits the same bytes
 ]
 
 
@@ -636,20 +633,34 @@ EMPTY_LIST = "an untyped empty list literal needs an expected List type"
         "updated": ("record field 'x' is void", "<<UNSUPPORTED-VOID-FIELD:x>>"),
         "element": ("list element is void", "<<UNSUPPORTED-VOID-ELEMENT>>"),
         "negated": ("void operand in unary expression", "<<UNSUPPORTED-VOID-OPERAND>>"),
-        # no reason: the reference emits these two, with the call left out
-        "returned": (None, "<<UNSUPPORTED-VOID-RETURN>>"),
-        "returned_bare": (None, "<<UNSUPPORTED-VOID-RETURN>>"),
+    }),
+    # Issue #4165. `returned_bare` lowers: its own function has no result
+    # either, so the call is kept.
+    ("void_return.rvl", {
+        "note": None, "returned_bare": None,
+        "returned": ("void expression returned from a typed function",
+                     "<<UNSUPPORTED-VOID-RETURN>>"),
+    }),
+    ("void_match_arm.rvl", {
+        "note": None, "count": None, "label": None, "returned": None, "mixed": None,
+        "valued": None,
+        "typed": ("match arm is void but the match result is 'Str'",
+                  "<<UNSUPPORTED-VOID-ARM>>"),
+        "typed_int": ("match arm is void but the match result is 'Int'",
+                      "<<UNSUPPORTED-VOID-ARM>>"),
+    }),
+    ("void_assign.rvl", {
+        "note": None,
+        **{name: ("cannot bind a void expression", "<<UNSUPPORTED-BIND-TYPE:x>>")
+           for name in ("assigned", "assigned_record", "assigned_str", "assigned_list",
+                        "assigned_bool", "assigned_float", "assigned_opt")},
     }),
 ])
 def test_every_refused_site_is_named(emitted, reference, tmp_path, name, sites):
     """Programs the frontend accepts, the reference refuses, and the port
     emitted as a module with no marker. Each function is one such site: alone
     in a document the reference refuses it with the stated reason, and in the
-    fixture the port names it in that function's block.
-
-    A site with no reason is one the reference emits wrongly: for `return g()`
-    with a result-less `g` it writes a bare `return` and the call is gone. The
-    port keeps the call and names the site instead of mirroring that."""
+    fixture the port names it in that function's block."""
     helpers = "".join(f"\nfn {body}" for body in _fixture_functions(name)
                       if sites[body.split("(", 1)[0]] is None)
     seen = []
@@ -661,15 +672,165 @@ def test_every_refused_site_is_named(emitted, reference, tmp_path, name, sites):
         reason, marker = sites[fn_name]
         assert marker in block, fn_name
         alone.write_text(alone.read_text(encoding="utf-8") + helpers, encoding="utf-8")
-        if reason is None:
-            wat = reference.emit(compile_files([str(alone)]))["functions"]
-            dropped = wat.split(f"  (func $fn.{fn_name} ", 1)[1].split("\n\n", 1)[0]
-            assert dropped.endswith("\n    return)") and "(call " not in dropped, fn_name
-            assert "(call $fn.note)" in block, fn_name
-            continue
         with pytest.raises(reference.EmitError, match=reason):
             reference.emit(compile_files([str(alone)]))
     assert sorted(seen) == sorted(sites)
+
+
+VOID_RETURN = """
+fn guard(n: Int) {
+  let r = 100 % n
+}
+
+fn run(n: Int) {
+  return guard(n)
+}
+
+fn branch(n: Int, b: Bool) {
+  if (b) { return guard(n) }
+}
+"""
+
+
+def test_a_returned_call_with_no_result_is_kept(emitted, reference, tmp_path):
+    """`return g()` in a function with no result (issue #4165): the reference
+    wrote a bare `return` and left the call out, so `run(0)` returned where
+    `guard(0)` traps. Both sides now emit the call, then `return`."""
+    source = tmp_path / "void_return.rvl"
+    source.write_text(VOID_RETURN, encoding="utf-8")
+    ir = compile_files([str(source)])
+    wat = reference.emit(ir)["functions"]
+    assert emitted["emit_wasm_src"](ir) == wat
+    block = wat.split("(func $fn.run ", 1)[1].split("\n\n", 1)[0]
+    assert block.endswith("(local.get $p_n)\n      (call $fn.guard)\n    return)")
+
+
+def test_a_returned_call_with_no_result_runs(reference, tmp_path):
+    """The same module on wasmtime: `run(0)` traps as `guard(0)` does."""
+    if shutil.which("wasmtime") is None:
+        pytest.skip("wasmtime not installed")
+    source = tmp_path / "void_return.rvl"
+    source.write_text(VOID_RETURN, encoding="utf-8")
+    module = tmp_path / "void_return.wat"
+    module.write_text(reference.emit(compile_files([str(source)]))["functions"],
+                      encoding="utf-8")
+
+    def invoke(name, *args):
+        return subprocess.run(
+            ["wasmtime", "--invoke", name, str(module), *map(str, args)],
+            capture_output=True, text=True, timeout=60)
+
+    for name, args in (("guard", (0,)), ("run", (0,)), ("branch", (0, 1))):
+        result = invoke(name, *args)
+        assert result.returncode != 0 and "integer divide by zero" in result.stderr, name
+    for name, args in (("guard", (7,)), ("run", (7,)), ("branch", (0, 0))):
+        result = invoke(name, *args)
+        assert result.returncode == 0, result.stderr
+
+
+VOID_MATCH_HEAD = """
+fn guard(n: Int) { let r = 100 % n }
+
+fn other(n: Int) -> Int { return n + 1 }
+
+fn label(n: Int) -> Str { return "a" }
+
+fn value(n: Int) -> Int { return 100 % n }
+"""
+# Each body runs with `o` = Some(a) or None, and `n` = b. The third item is the
+# calls that trap: a zero reaches `guard` (or `value`) only through that arm.
+VOID_MATCH = {
+    "returned": ("return match o { Some(v) => guard(v), None => guard(n) }",
+                 {("some", 0, 1), ("none", 1, 0)}),
+    "statement": ("match o { Some(v) => guard(v), None => guard(n) }",
+                  {("some", 0, 1), ("none", 1, 0)}),
+    "wildcard": ("return match o { Some(v) => guard(v), _ => guard(n) }",
+                 {("some", 0, 1), ("none", 1, 0)}),
+    "nested": ("return match o { Some(v) => match o { Some(w) => guard(w), None => guard(v) }, "
+               "None => guard(n) }",
+               {("some", 0, 1), ("none", 1, 0)}),
+    "nested_valued": ("match o { Some(v) => match o { Some(w) => value(w), None => 1 }, "
+                      "None => guard(n) }",
+                      {("some", 0, 1), ("none", 1, 0)}),
+    "void_first": ("return match o { Some(v) => guard(v), None => other(n) }",
+                   {("some", 0, 1)}),
+    "int_first": ("return match o { Some(v) => value(v), None => guard(n) }",
+                  {("some", 0, 1), ("none", 1, 0)}),
+    "str_first": ("match o { Some(v) => label(v), None => guard(n) }",
+                  {("none", 1, 0)}),
+    "deep_void": ("match o { Some(v) => other(v), None => match o { Some(w) => label(w), "
+                  "None => guard(n) } }",
+                  {("none", 1, 0)}),
+}
+
+
+def _void_match_ir(tmp_path, name):
+    source = tmp_path / f"{name}.rvl"
+    source.write_text(f"""{VOID_MATCH_HEAD}
+fn site(n: Int, o: Opt[Int]) {{ {VOID_MATCH[name][0]} }}
+
+fn some(a: Int, b: Int) {{ site(b, Some(a)) }}
+
+fn none(a: Int, b: Int) {{ site(b, None) }}
+""", encoding="utf-8")
+    return compile_files([str(source)])
+
+
+@pytest.mark.parametrize("name", sorted(VOID_MATCH))
+def test_a_match_with_a_void_arm_is_byte_identical(emitted, reference, tmp_path, name):
+    """A match nobody reads, with an arm that has no value: both sides emit a
+    chain with no result, and the arm's call stays in the module."""
+    ir = _void_match_ir(tmp_path, name)
+    wat = reference.emit(ir)["functions"]
+    assert emitted["emit_wasm_src"](ir) == wat
+    site = wat.split("(func $fn.site ", 1)[1].split("\n\n", 1)[0]
+    assert "(call $fn.guard)" in site and "(if (result" not in site
+
+
+@pytest.mark.parametrize("name", sorted(VOID_MATCH))
+def test_a_match_with_a_void_arm_runs(emitted, reference, tmp_path, name):
+    """The modules of both sides on wasmtime: the chosen arm runs (a zero traps
+    in it), the other arm does not, and the rest of the module still loads."""
+    if shutil.which("wasmtime") is None:
+        pytest.skip("wasmtime not installed")
+    ir = _void_match_ir(tmp_path, name)
+    traps = VOID_MATCH[name][1]
+    for side, wat in (("reference", reference.emit(ir)["functions"]),
+                      ("selfhost", emitted["emit_wasm_src"](ir))):
+        module = tmp_path / f"{side}.wat"
+        module.write_text(wat, encoding="utf-8")
+
+        def invoke(fn, *args):
+            return subprocess.run(
+                ["wasmtime", "--invoke", fn, str(module), *map(str, args)],
+                capture_output=True, text=True, timeout=60)
+
+        result = invoke("other", 1)
+        assert (result.returncode, result.stdout.strip()) == (0, "2"), result.stderr
+        for call in (("some", 0, 1), ("some", 1, 0), ("none", 1, 0), ("none", 0, 1)):
+            result = invoke(*call)
+            if call in traps:
+                assert result.returncode != 0, call
+                assert "integer divide by zero" in result.stderr, call
+            else:
+                assert result.returncode == 0, (call, result.stderr)
+
+
+def test_a_void_match_as_an_argument_is_named(emitted, reference, tmp_path):
+    """Inline, not a corpus document: the self-host gate already refuses this
+    program for the argument's type, and the reference frontend admits it."""
+    source = tmp_path / "void_argument.rvl"
+    source.write_text(VOID_MATCH_HEAD + """
+fn argument(n: Int, o: Opt[Int]) -> Int {
+  return other(match o { Some(v) => guard(v), None => guard(n) })
+}
+""", encoding="utf-8")
+    ir = compile_files([str(source)])
+    with pytest.raises(reference.EmitError,
+                       match="match arm is void but the match result is 'Int'"):
+        reference.emit(ir)
+    block = emitted["emit_wasm_src"](ir).split("(func $fn.argument ", 1)[1]
+    assert "<<UNSUPPORTED-VOID-ARM>>" in block
 
 
 def test_a_for_over_a_call_with_no_result_is_named(emitted, reference):

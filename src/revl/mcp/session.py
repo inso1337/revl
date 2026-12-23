@@ -18,6 +18,7 @@ call — between tool calls the composition is simply idle.
 from __future__ import annotations
 
 import asyncio
+import base64
 import concurrent.futures
 import contextlib
 import contextvars
@@ -26,6 +27,8 @@ import dataclasses
 import functools
 import hashlib
 import io
+import marshal
+import os
 import pickle
 import re
 import sys
@@ -44,6 +47,7 @@ from ..plain import plain as _plain_sentence
 from ..refusal import refusals
 from ..taint import REDACTED_SECRET
 from ..typecheck import compatible
+from ..unit_cache import compiler_digest, has_sources
 from . import arg_check as _arg_check
 from . import operator as _operator
 from . import quorum as _quorum
@@ -1011,12 +1015,12 @@ class _RenderCache:
     documents a session loaded or swapped in (issue #3383).
 
     The key is everything the render and the compile read: the document (as
-    `_ir_bytes`), the emitter module and its `emit` function (held, compared by
-    identity, so a reloaded or replaced emitter misses). The compile reads only
-    the text, the file name (renamed on reuse, `run.renamed_code`) and the
-    process's own interpreter flags. Nothing about a generation is kept: each
-    one still gets its own module and namespace, and every gate still runs on
-    every swap.
+    `_ir_bytes`), a digest of the emitter (`_emitter_digest`), and the emitter
+    module and its `emit` function (held, compared by identity, so a reloaded
+    or replaced emitter misses). The compile reads only the text, the file name
+    (renamed on reuse, `run.renamed_code`) and the process's own interpreter
+    flags. Nothing about a generation is kept: each one still gets its own
+    module and namespace, and every gate still runs on every swap.
 
     A class of its own and not a dict, so `_LoadCheckpoint` leaves it as it is:
     what it holds is right for its key whether or not the load that rendered it
@@ -1034,8 +1038,9 @@ class _RenderCache:
         document = _ir_bytes(ir)
         if document is None:
             return None
-        return (hashlib.sha256(document).digest(), emitter,
-                getattr(emitter, "emit", None))
+        emit = getattr(emitter, "emit", None)
+        return (hashlib.sha256(document).digest(),
+                _emitter_digest(emitter, emit), emitter, emit)
 
     def get(self, key: tuple | None) -> tuple[str, object, str | None] | None:
         if key is None:
@@ -1076,8 +1081,29 @@ def _declares_slo(text: str) -> bool:
 
 
 def _same_key(held: tuple, key: tuple) -> bool:
-    return (held[0] == key[0] and held[1] is key[1]
-            and held[2] is key[2])
+    return (held[0] == key[0] and held[1] == key[1]
+            and held[2] is key[2] and held[3] is key[3])
+
+
+@functools.lru_cache(maxsize=4)
+def _emitter_digest(emitter, _emit) -> bytes:
+    """A digest of what a render and its compile read besides the document
+    (issue #3423): the emitter module's text, every `.py` of the revl package
+    with the Python version (`compiler_digest`) and the `-O` level. Without
+    readable sources it is random, so no other process can name it.
+
+    The files are read at first use, once per process (the emitter's text once
+    per `emit` function), so a revl replaced on disk while a process runs is
+    not detected."""
+    try:
+        with open(emitter.__file__, "rb") as handle:
+            text = handle.read()
+    except (AttributeError, OSError, TypeError):
+        text = None
+    if text is None or not has_sources():
+        return os.urandom(32)
+    head = f"{compiler_digest()}\0optimize={sys.flags.optimize}\0"
+    return hashlib.sha256(head.encode() + text).digest()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2884,7 +2910,33 @@ class Session:
                              offered=offered)
         return _Rendered(source=self._render_or_refuse(driver, ir), key=key)
 
-    def offer_render(self, ir: dict, source: str, code=None) -> dict:
+    def export_render(self, ir: dict) -> dict | None:
+        """The render this session holds of `ir`, as a JSON-safe bundle another
+        process can hand to its own session's `offer_render` (issue #3423), or
+        None when this session never rendered `ir` or `ir` has no key.
+
+        It carries the module text, the compiled code as base64'd marshal
+        bytes, the hex digests of the document and the emitter (the render
+        cache key's two), and the sha256 the taking generation records.
+
+        Host-only: no MCP tool and no HTTP route reaches this method. The
+        bundle is code, so the host must carry it over a channel nobody else
+        can write to; its digests are not a signature."""
+        key = _RenderCache.key(_backend()[0], ir)
+        held = self._renders.get(key)
+        if held is None:
+            return None
+        source, code, _offered = held
+        return {
+            "source": source,
+            "code": base64.b64encode(marshal.dumps(code)).decode("ascii"),
+            "emitter": key[1].hex(), "document": key[0].hex(),
+            "renderOffered": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+        }
+
+    def offer_render(self, ir: dict, source: str, code=None, *,
+                     emitter: str | None = None,
+                     document: str | None = None) -> dict:
         """Hand this session the text (and code) a host already built for `ir`,
         so the next load or swap of that document skips the render (and, with
         `code`, the compile too) (issue #3597).
@@ -2895,19 +2947,50 @@ class Session:
         Nothing else changes: every admission gate still runs on the load or
         swap that picks it up, and each generation still gets its own module.
         `code`, when None, is `source` compiled here; a source that does not
-        compile is refused and nothing is kept.
+        compile is refused and nothing is kept. `code` may also be the marshal
+        bytes `export_render` carries (decoded from its base64); bytes that do
+        not decode to a code object are refused and nothing is kept.
 
-        The host vouches that `source` is what the py emitter renders for `ir`;
-        the session keys it on the document but does not re-render to check.
+        `emitter` and `document` are the hex digests `export_render` names
+        (issue #3423). One that is given must be this process's own emitter's,
+        or that of `ir`, or the offer is refused before `code` is decoded and
+        nothing is kept. One left None is vouched for by the host, as in an
+        in-process hand-over.
+
+        Host-only: no MCP tool and no HTTP route reaches this method. `code`
+        is executed by the load or swap that picks it up, and marshal is not
+        safe on hostile bytes, so a caller must only offer a render it trusts:
+        whoever can write the bundle can write its digests. The host vouches
+        that `source` is what the py emitter renders for `ir`, and `code` what
+        `source` compiles to. Neither is checked: code of another text is run
+        while the history records `source`.
+
         The generation that runs it records `renderOffered`, the sha256 of
         `source`, in its history entry. Returns that digest and whether `ir`
         had a key (a document that cannot be keyed is not kept)."""
-        if not isinstance(source, str):
-            raise SessionError("offer_render: `source` must be the module text")
-        if code is not None and not isinstance(code, types.CodeType):
-            raise SessionError("offer_render: `code` must be a code object")
+        try:
+            digest = hashlib.sha256(str.encode(source, "utf-8")).hexdigest()
+        except (TypeError, UnicodeEncodeError) as exc:
+            raise SessionError("offer_render: `source` must be the module text "
+                               f"({exc})") from exc
         emit = _backend()[0]
         key = _RenderCache.key(emit, ir)
+        if emitter is not None and emitter != _emitter_digest(
+                emit, getattr(emit, "emit", None)).hex():
+            raise SessionError("offer_render: the render was made by another "
+                               "emitter than this process's own")
+        if document is not None and (key is None or document != key[0].hex()):
+            raise SessionError("offer_render: the render was made of another "
+                               "document than `ir`")
+        if code is not None:
+            if isinstance(code, (bytes, bytearray)):
+                try:
+                    code = marshal.loads(code)
+                except (ValueError, EOFError, TypeError, SystemError) as exc:
+                    raise SessionError("offer_render: `code` is not marshalled "
+                                       f"code ({exc})") from exc
+            if not isinstance(code, types.CodeType):
+                raise SessionError("offer_render: `code` must be a code object")
         if code is None:
             try:
                 code = compile(source, "<revl-run offered>", "exec")
@@ -2915,7 +2998,6 @@ class Session:
                 raise SessionError(
                     f"offer_render: the offered source does not compile "
                     f"({exc})") from exc
-        digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
         self._renders.put(key, source, code, digest)
         return {"renderOffered": digest, "kept": key is not None}
 
