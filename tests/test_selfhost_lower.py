@@ -7568,38 +7568,332 @@ def test_oracle_b_handoff_state_compatibility(admit_ambient, name, running,
     assert got == _ref_ambient(incoming, running, replacing=replacing), name
 
 
-#: A hand-off whose state type is a NOMINAL record: the spelling is the same on
-#: both sides and only the declaration behind the name differs. The reference
-#: resolves each spelling against its own version's declarations
-#: (`admission._handoff_compatible`); the wire carries the running spelling
-#: alone, so the gate has no running declaration to resolve it against.
-_H_NOMINAL_OLD = _h_comp("Store", "St", extra="type St = { a: Int }\n")
-_H_NOMINAL_NEW = _h_comp("Store", "St", extra="type St = { a: Int, b: Int }\n")
+#: A hand-off whose state type is a NOMINAL type: the spelling can be the same
+#: on both sides while the declaration behind the name differs. The reference
+#: reads each spelling against its own version's declarations
+#: (`admission._handoff_compatible`); the wire carries the running version's as
+#: `@` rows under a `!types` header and the gate reads the incoming ones off the text.
+_H_INNER = "type Inner = { x: Int }\n"
+_H_INNER2 = "type Inner = { x: Int, y: Int }\n"
+
+#: (name, running declarations, running type, incoming declarations, incoming
+#: type, does the reference admit).
+_HANDOFF_NOMINAL_CORPUS = (
+    ("record, unchanged",
+     "type St = { a: Int }\n", "St", "type St = { a: Int }\n", "St", True),
+    ("record, a field added",
+     "type St = { a: Int }\n", "St", "type St = { a: Int, b: Int }\n", "St",
+     False),
+    ("record, fields reordered",
+     "type St = { a: Int, b: Str }\n", "St",
+     "type St = { b: Str, a: Int }\n", "St", True),
+    ("record, a field retyped",
+     "type St = { a: Int }\n", "St", "type St = { a: Str }\n", "St", False),
+    ("List of a record, unchanged",
+     "type St = { a: Int }\n", "List[St]", "type St = { a: Int }\n",
+     "List[St]", True),
+    ("List of a record, a field added",
+     "type St = { a: Int }\n", "List[St]", "type St = { a: Int, b: Int }\n",
+     "List[St]", False),
+    ("Map value, unchanged",
+     "type St = { a: Int }\n", "Map[Str, St]", "type St = { a: Int }\n",
+     "Map[Str, St]", True),
+    ("Map value, a field removed",
+     "type St = { a: Int, b: Int }\n", "Map[Str, St]",
+     "type St = { a: Int }\n", "Map[Str, St]", False),
+    ("Opt of a record, a field added",
+     "type St = { a: Int }\n", "Opt[St]", "type St = { a: Int, b: Int }\n",
+     "Opt[St]", False),
+    ("nested record, unchanged",
+     _H_INNER + "type St = { i: Inner, m: Map[Str, Inner] }\n", "St",
+     _H_INNER + "type St = { i: Inner, m: Map[Str, Inner] }\n", "St", True),
+    ("nested record, the inner one changed",
+     _H_INNER + "type St = { i: Inner }\n", "St",
+     _H_INNER2 + "type St = { i: Inner }\n", "St", False),
+    ("nested under List and Opt, the inner one changed",
+     _H_INNER + "type St = { i: List[Opt[Inner]] }\n", "St",
+     _H_INNER2 + "type St = { i: List[Opt[Inner]] }\n", "St", False),
+    ("both the outer and the inner one changed",
+     _H_INNER + "type St = { i: Inner }\n", "St",
+     _H_INNER2 + "type St = { i: Inner, n: Int }\n", "St", False),
+    ("a field behind an alias, unchanged",
+     "type N = Int\ntype St = { a: N }\n", "St",
+     "type St = { a: Int }\n", "St", True),
+    ("a field behind an alias, the alias retargeted",
+     "type N = Int\ntype St = { a: N }\n", "St",
+     "type N = Str\ntype St = { a: N }\n", "St", False),
+    ("variant, unchanged",
+     "type V = A(Int) | B\n", "V", "type V = A(Int) | B\n", "V", True),
+    ("variant, a case added",
+     "type V = A(Int) | B\n", "V", "type V = A(Int) | B | C\n", "V", False),
+    ("variant, a payload retyped",
+     "type V = A(Int) | B\n", "V", "type V = A(Str) | B\n", "V", False),
+    ("generic record, unchanged",
+     "type G[T] = { v: T }\n", "G[Int]", "type G[T] = { v: T }\n", "G[Int]",
+     True),
+    ("generic record, a field added",
+     "type G[T] = { v: T }\n", "G[Int]", "type G[T] = { v: T, w: List[T] }\n",
+     "G[Int]", False),
+    ("a record becoming a variant",
+     "type St = { a: Int }\n", "St", "type St = A(Int) | B\n", "St", False),
+    ("a changed record the shapes do not share is not compared",
+     "type St = { a: Int }\ntype X = { p: Int }\n", "St",
+     "type St = { a: Int }\ntype X = { p: Int, q: Int }\n", "St", True),
+    ("a record reached on the incoming side only, declared there alone",
+     "type St = { a: Int }\n", "St",
+     "type X = { p: Int, q: Int }\ntype St = { a: Int, x: X }\n", "St", False),
+    ("a function-typed field, unchanged",
+     "type St = { f: (Int, Str) -> Int }\n", "St",
+     "type St = { f: (Int, Str) -> Int }\n", "St", True),
+    ("an empty record beside the state type",
+     "type E = {}\ntype St = { a: Int }\n", "St",
+     "type E = {}\ntype St = { a: Int }\n", "St", True),
+    ("an empty record as the state type, then given a field",
+     "type St = {}\n", "St", "type St = { a: Int }\n", "St", False),
+)
 
 
-def test_handoff_nominal_record_unchanged_agrees(admit_ambient):
-    """The control for the divergence below: the same record on both sides
-    admits on the gate and on the reference."""
-    assert _gate_ambient(admit_ambient, _H_NOMINAL_OLD, _H_NOMINAL_OLD,
-                         replacing=("Store",)) == ""
-    assert _ref_ambient(_H_NOMINAL_OLD, _H_NOMINAL_OLD,
-                        replacing=("Store",)) == ""
+@pytest.mark.parametrize("name,old_decls,old_ty,new_decls,new_ty,admits",
+                         _HANDOFF_NOMINAL_CORPUS,
+                         ids=[c[0] for c in _HANDOFF_NOMINAL_CORPUS])
+def test_oracle_b_handoff_nominal_state_types(admit_ambient, name, old_decls,
+                                              old_ty, new_decls, new_ty,
+                                              admits):
+    """ORACLE B over a nominal hand-off type: the gate and the reference agree
+    byte for byte, and the reference's own answer is the stated one."""
+    running = _h_comp("Store", old_ty, extra=old_decls)
+    incoming = _h_comp("Store", new_ty, extra=new_decls)
+    ref = _ref_ambient(incoming, running, replacing=("Store",))
+    if admits:
+        assert ref == "", name
+    else:
+        assert ref.startswith("G2|state hand-off on `db` differs"), ref
+    assert _gate_ambient(admit_ambient, incoming, running,
+                         replacing=("Store",)) == ref, name
+    # the implicit same-name replacement asks the same question
+    assert _gate_ambient(admit_ambient, incoming, running) == ref, name
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="KNOWN DIVERGENCE: the self-host gate compares hand-off SPELLINGS "
-           "only. `C=k:T` carries the running spelling and no declaration, so "
-           "a nominal record whose declaration changed under the same name "
-           "admits here while the reference refuses it. Closing it needs the "
-           "running declarations on the wire (a new row kind) and the "
-           "incoming declarations read off the text.")
-def test_handoff_nominal_record_changed_is_refused_like_the_reference(
-        admit_ambient):
-    ref = _ref_ambient(_H_NOMINAL_NEW, _H_NOMINAL_OLD, replacing=("Store",))
+def _h_undecided(name: str, key: str = "db") -> str:
+    return ("UNSUPPORTED|the state hand-off on `" + key + "` is not compared "
+            "by the self-host gate: it names `" + name + "`, and the "
+            "declarations it is written against are not all ones this gate "
+            "reads")
+
+
+def test_handoff_wire_without_the_types_header_is_not_compared(admit_ambient):
+    """A wire with a handoff row and no `!types` header says nothing about the
+    running declarations, so a hand-off whose spellings share a nominal name
+    is not compared. A builtin spelling needs no declaration and still is."""
+    src = _h_comp("Store", "St", extra="type St = { a: Int }\n")
+    assert admit_ambient(src, "Store/db/;Store=db:St;-Store") == _h_undecided("St")
+    assert admit_ambient(_h_comp("Store", "List[St]"),
+                         "Store/db/;Store=db:List[St]") == _h_undecided("St")
+    assert admit_ambient(_H_M, "Store/db/;Store=db:Str;-Store") == ""
+    assert admit_ambient(_h_comp("Store", "Int"),
+                         "Store/db/;Store=db:Str;-Store") == _h_drift("Int", "Str")
+    # with the header, an empty list is the claim that nothing is declared
+    ref_like = admit_ambient(src, "Store/db/;Store=db:St;!types;-Store")
+    assert ref_like.startswith("G2|state hand-off on `db` differs"), ref_like
+    assert "`St` is not declared" in ref_like
+
+
+#: Incoming texts that declare a type in a form the gate does not read: an
+#: `event` is a record too, and a signature naming a provided model-answer
+#: type brings its declaration in. (name, running, incoming, shared name).
+_H_EV = "event Ev(key: id) { id: Str, n: Int }\n"
+_HANDOFF_UNREAD_CORPUS = (
+    ("an event declared on the incoming side only",
+     _h_comp("Store", "Ev"), _h_comp("Store", "Ev", extra=_H_EV), "Ev"),
+    ("an event declared alike on both sides",
+     _h_comp("Store", "Ev", extra=_H_EV), _h_comp("Store", "Ev", extra=_H_EV),
+     "Ev"),
+    ("a record beside an event",
+     _h_comp("Store", "St", extra="type St = { a: Int }\n"),
+     _h_comp("Store", "St", extra=_H_EV + "type St = { a: Int }\n"), "St"),
+    ("an event under a builtin name, on the incoming side only",
+     _h_comp("Store", "Any"),
+     _h_comp("Store", "Any", extra="event Any(key: id) { id: Str }\n"), "Any"),
+    ("an event under another builtin name, inside a container",
+     _h_comp("Store", "List[Int]"),
+     _h_comp("Store", "List[Int]", extra="event Int(key: id) { id: Str }\n"),
+     "Int"),
+    ("a provided type named by a signature on the incoming side only",
+     _h_comp("Store", "Answer[Str]"),
+     _h_comp("Store", "Answer[Str]",
+             extra="fn f(x: Answer[Str]) -> Int { return 1 }\n"), "Answer"),
+)
+
+
+@pytest.mark.parametrize("name,running,incoming,shared", _HANDOFF_UNREAD_CORPUS,
+                         ids=[c[0] for c in _HANDOFF_UNREAD_CORPUS])
+def test_handoff_over_declarations_the_gate_does_not_read_is_not_compared(
+        admit_ambient, name, running, incoming, shared):
+    """The gate declines to compare, whatever the reference answers: it never
+    admits a hand-off the reference refuses, and here it does not decide."""
+    _ref_ambient(incoming, running, replacing=("Store",))  # both sides compile
+    assert _gate_ambient(admit_ambient, incoming, running,
+                         replacing=("Store",)) == _h_undecided(shared), name
+
+
+def _ref_ambient_files(tmp_path, running: dict, incoming: dict) -> str:
+    """The reference leg over module files: `m.rvl` is the text the gate
+    reads, the other files are what its `use` declarations open."""
+    from revl import compile_files, manifest_wire
+
+    for side, files in (("old", running), ("new", incoming)):
+        (tmp_path / side).mkdir()
+        for name, text in files.items():
+            (tmp_path / side / name).write_text(text)
+    ir = compile_files([str(tmp_path / "old" / "m.rvl")])
+    wire = manifest_wire(ir, replacing=("Store",))
+    try:
+        compile_files([str(tmp_path / "new" / "m.rvl")], manifest=ir,
+                      replacing=("Store",))
+        return wire, ""
+    except RevlErrors as error:
+        return wire, _classify(error.errors[0]) + "|" + error.errors[0].message
+    except RevlError as error:
+        return wire, _classify(error) + "|" + error.message
+
+
+_H_USE = 'use "./t.rvl" { E1 }\n'
+_H_T1 = "pub type E1 = { a: Int }\n"
+_H_T2 = "pub type E1 = { a: Int, b: Int }\n"
+
+
+def test_handoff_over_a_declaration_brought_in_by_use_is_not_compared(
+        admit_ambient, tmp_path):
+    """The gate reads one text and does not open the module a `use` names, so
+    a hand-off naming a type the text brings in is not compared: the
+    reference refuses this one and the gate does not admit it."""
+    incoming = _h_comp("Store", "List[E1]", extra=_H_USE)
+    wire, ref = _ref_ambient_files(
+        tmp_path, {"m.rvl": _h_comp("Store", "List[E1]")},
+        {"m.rvl": incoming, "t.rvl": _H_T2})
     assert ref.startswith("G2|state hand-off on `db` differs"), ref
-    assert _gate_ambient(admit_ambient, _H_NOMINAL_NEW, _H_NOMINAL_OLD,
-                         replacing=("Store",)) == ref
+    assert admit_ambient(incoming, wire) == _h_undecided("E1")
+
+
+def test_handoff_over_an_unchanged_declaration_brought_in_by_use(
+        admit_ambient, tmp_path):
+    """The same program on both sides: the reference admits, and the gate
+    declines to compare rather than answer from half a table."""
+    text = _h_comp("Store", "E1", extra=_H_USE)
+    wire, ref = _ref_ambient_files(
+        tmp_path, {"m.rvl": text, "t.rvl": _H_T1},
+        {"m.rvl": text, "t.rvl": _H_T1})
+    assert ref == ""
+    assert admit_ambient(text, wire) == _h_undecided("E1")
+
+
+def test_handoff_builtin_shape_beside_any_use_is_not_compared(
+        admit_ambient, tmp_path):
+    """A `use` opens a module that may declare any name, so beside one even a
+    builtin spelling is not compared, with a list or without."""
+    text = _h_comp("Store", "Str", extra=_H_USE)
+    wire, ref = _ref_ambient_files(
+        tmp_path, {"m.rvl": text, "t.rvl": _H_T1},
+        {"m.rvl": text, "t.rvl": _H_T1})
+    assert ref == ""
+    assert admit_ambient(text, wire) == _h_undecided("Str")
+    bare = _h_comp("Store", "Str", extra='use "./t.rvl"\n')
+    assert admit_ambient(bare, wire) == _h_undecided("Str")
+    named = _h_comp("Store", "Str", extra='use "./t.rvl" { E1 as Str }\n')
+    assert admit_ambient(named, wire) == _h_undecided("Str")
+
+
+@pytest.mark.parametrize("builtin,decl", [
+    ("Int", "pub type Int = { q: Float }\n"),
+    ("Str", "pub type Str = { q: Float }\n"),
+])
+def test_handoff_over_a_builtin_name_a_used_module_declares(
+        admit_ambient, tmp_path, builtin, decl):
+    """The module a `use` opens declares a type under a builtin name, which
+    the list does not mention. The reference refuses; the gate does not
+    compare."""
+    shape = f"List[{builtin}]"
+    incoming = _h_comp("Store", shape, extra=_H_USE)
+    wire, ref = _ref_ambient_files(
+        tmp_path, {"m.rvl": _h_comp("Store", shape)},
+        {"m.rvl": incoming, "t.rvl": _H_T1 + decl})
+    assert ref.startswith("G2|state hand-off on `db` differs"), ref
+    assert admit_ambient(incoming, wire) == _h_undecided("List")
+
+
+def test_handoff_difference_through_a_declaration_the_wire_leaves_out(
+        admit_ambient):
+    """The wire carries the declarations the hand-off types reach. A
+    difference that runs through another running declaration is refused, in
+    the gate's own sentence, because the reference's prints that one."""
+    running = _h_comp("Store", "St",
+                      extra="type St = { a: Int }\ntype X = { p: Int }\n")
+    incoming = _h_comp(
+        "Store", "St",
+        extra="type X = { p: Int, q: Int }\ntype St = { a: Int, x: X }\n")
+    ref = _ref_ambient(incoming, running, replacing=("Store",))
+    assert ref.startswith("G2|state hand-off on `db` differs"), ref
+    assert _gate_ambient(admit_ambient, incoming, running,
+                         replacing=("Store",)) == _h_undecided("X")
+    # the header names what it leaves out, and nothing else is a header
+    assert admit_ambient(_H_M, "Store/db/;Store=db:Str;!types,X,1y").startswith(
+        "MANIFEST|manifest types header")
+
+
+def test_manifest_wire_type_rows_follow_the_handoff_shapes():
+    """Only the declarations a handoff type reaches are rendered, so the row
+    count does not grow with the program; the rest are named in the header."""
+    from revl import manifest_wire
+
+    many = "".join(f"type T{i} = {{ a: Int }}\n" for i in range(600))
+    src = _h_comp("Store", "Map[Str, St]",
+                  extra=many + "type In = { x: Int }\n"
+                               "type St = { i: List[In] }\n")
+    rows = manifest_wire(compile_source(src, "running.rvl"),
+                         replacing=("Store",)).split(";")
+    assert len(rows) < 12, len(rows)
+    header = next(r for r in rows if r.startswith("!types"))
+    assert header.split(",")[1:] == [f"T{i}" for i in range(600)]
+    assert [r for r in rows if r.startswith("@")] == [
+        "@In = {x: Int}", "@St = {i: List[In]}"]
+
+
+def test_handoff_builtin_shape_beside_an_event_is_still_compared(admit_ambient):
+    running = _h_comp("Store", "Str", extra=_H_EV)
+    for accepts in ("Str", "Int"):
+        incoming = _h_comp("Store", accepts, extra=_H_EV)
+        assert (_gate_ambient(admit_ambient, incoming, running,
+                              replacing=("Store",))
+                == _ref_ambient(incoming, running, replacing=("Store",)))
+
+
+@pytest.mark.parametrize("row", ["@", "@St", "@St = {a}",
+                                 "@St = {a: Int", "@1x = {a: Int}",
+                                 "@St = A(", "@St = A()", "@St[1] = {a: Int}"])
+def test_a_type_row_that_spells_no_declaration_refuses_the_wire(admit_ambient,
+                                                                row):
+    got = admit_ambient(_H_M, "Store/db/;Store=db:Str;!types;" + row)
+    assert got.startswith("MANIFEST|manifest type row"), got
+
+
+def test_manifest_wire_renders_the_type_rows():
+    """The type rows follow the service block and precede the withdrawal rows,
+    and a composition with no hand-off renders none."""
+    from revl import manifest_wire
+
+    src = _h_comp("Store", "St",
+                  extra="type St = { a: Int, m: Map[Str, Int] }\n"
+                        "type V = A(Int) | B\n")
+    rows = manifest_wire(compile_source(src, "running.rvl"),
+                         replacing=("Store",)).split(";")
+    assert rows[-3:] == ["!types,V", "@St = {a: Int, m: Map[Str, Int]}",
+                         "-Store"]
+    # the header is the completeness claim, so it is there with nothing to list
+    assert manifest_wire(compile_source(_H_M, "running.rvl")).endswith(";!types")
+    assert rows.index("!services") < rows.index("@St = {a: Int, m: Map[Str, Int]}")
+    bare = manifest_wire(compile_source(
+        _h_comp("Store", None, extra="type St = { a: Int }\n"), "running.rvl"))
+    assert "@" not in bare, bare
 
 
 def test_manifest_wire_renders_the_handoff_row():

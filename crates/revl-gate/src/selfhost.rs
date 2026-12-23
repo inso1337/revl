@@ -24385,7 +24385,7 @@ fn verified_totality_refusal(pg: Prog) -> Verd {
     return no_verd();
 }
 
-fn collect_nonlink(ts: Vec<Token>, pg: Prog, hands: &[MHand], wrefs: &[Verd], ambSvcs: &[String], ambSvcsKnown: bool, ambOps: &[SvcOps]) -> NoLink {
+fn collect_nonlink(ts: Vec<Token>, pg: Prog, hands: &[MHand], htys: &[CfgTy], htysKnown: bool, wrefs: &[Verd], ambSvcs: &[String], ambSvcsKnown: bool, ambOps: &[SvcOps]) -> NoLink {
     let base = ctx_evals(ctx_appr(ctx_amb_ops(ctx_with_callables(build_maps(pg.clone()), &type_ctors(&ts)), amb_ops_map(ambOps, 0i64, std::collections::HashMap::new())), appr_info(&ts, pg.clone())), &ts, pg.clone());
     let dav = declared_arity_refusal(ts.clone());
     if (dav.v != "") {
@@ -24511,7 +24511,15 @@ fn collect_nonlink(ts: Vec<Token>, pg: Prog, hands: &[MHand], wrefs: &[Verd], am
         }
         ci = (ci).checked_add(1i64).expect("revl: Int overflow");
     }
-    refs = append_verds(refs.clone(), &handoff_refusals(&pg.comps, hands, &poisoned, al.clone(), 0i64));
+    let mut mtys: Vec<CfgTy> = vec![];
+    let mut tysKnown = htysKnown;
+    let mut evNames: Vec<String> = vec![];
+    if (hands.revl_length() > 0i64) {
+        mtys = cfg_erase_decls(&cfg_collect_types(ts.clone()), al.clone());
+        tysKnown = (htysKnown && ho_text_complete(&ts));
+        evNames = ho_event_names(&ts);
+    }
+    refs = append_verds(refs.clone(), &handoff_refusals(&pg.comps, hands, &poisoned, al.clone(), &mtys, htys, tysKnown, &evNames, 0i64));
     refs = append_verds(refs.clone(), wrefs);
     let sv = check_spawn(&ts, pg.clone(), base.clone());
     if (sv.v != "") {
@@ -24625,7 +24633,7 @@ fn event_decls_walk(ts: Vec<Token>, i: i64, al: std::collections::HashMap<String
 }
 
 fn collect_refusals(ts: Vec<Token>, pg: Prog) -> Vec<Verd> {
-    let nl = collect_nonlink(ts.clone(), pg.clone(), &(vec![]), &(vec![]), &(vec![]), true, &(vec![]));
+    let nl = collect_nonlink(ts.clone(), pg.clone(), &(vec![]), &(vec![]), true, &(vec![]), &(vec![]), true, &(vec![]));
     if nl.done {
         return nl.refs;
     }
@@ -27419,6 +27427,15 @@ fn parse_row(row: String, man: Manifest) -> Manifest {
         if (row == "!services") {
             return Manifest { provs: man.provs.clone(), reqs: man.reqs.clone(), routes: man.routes.clone(), hands: man.hands.clone(), mnames: man.mnames.clone(), repl: man.repl.clone(), halted: man.halted, svcs: man.svcs.clone(), svcsKnown: true, svcOps: man.svcOps.clone(), bad: String::from("") };
         }
+        if (row == "!types") {
+            return man;
+        }
+        if row.revl_starts_with("!types,") {
+            if (!ho_names_ok(&((row.revl_slice(7i64, row.revl_length())).revl_split(",")))) {
+                return man_bad(man, &((String::from("manifest types header `").revl_concat(&row)).revl_concat("` does not name a declaration")));
+            }
+            return man;
+        }
         return man_bad(man, &((String::from("unrecognized manifest header row `").revl_concat(&row)).revl_concat("`")));
     }
     if (row.revl_slice(0i64, 1i64) == ":") {
@@ -27432,6 +27449,12 @@ fn parse_row(row: String, man: Manifest) -> Manifest {
             return man_bad(man, &((String::from("manifest service row `").revl_concat(&row)).revl_concat("` does not name an operation")));
         }
         return Manifest { provs: man.provs.clone(), reqs: man.reqs.clone(), routes: man.routes.clone(), hands: man.hands.clone(), mnames: man.mnames.clone(), repl: man.repl.clone(), halted: man.halted, svcs: if contains__m2(&man.svcs, &sname) { man.svcs.clone() } else { man.svcs.revl_push(sname.clone()) }, svcsKnown: man.svcsKnown, svcOps: if ops.claimed { man.svcOps.revl_push(SvcOps { name: sname.clone(), ops: ops.xs.clone(), sigs: ops.sigs.clone() }) } else { man.svcOps.clone() }, bad: String::from("") };
+    }
+    if (row.revl_slice(0i64, 1i64) == "@") {
+        if (ho_type_row(&row).name == "") {
+            return man_bad(man, &((String::from("manifest type row `").revl_concat(&row)).revl_concat("` does not spell a declaration")));
+        }
+        return man;
     }
     if (row.revl_slice(0i64, 1i64) == "-") {
         let name = row.revl_slice(1i64, row.revl_length());
@@ -27653,30 +27676,470 @@ fn ho_compatible(expected: String, actual: String) -> bool {
     return false;
 }
 
-fn handoff_drift_msg(key: &str, newName: &str, accepted: &str, oldName: &str, exported: &str) -> String {
-    return ((((((((((String::from("state hand-off on `").revl_concat(&key)).revl_concat("` differs from the running manifest: `")).revl_concat(&newName)).revl_concat("` accepts `")).revl_concat(&accepted)).revl_concat("`, but `")).revl_concat(&oldName)).revl_concat("` exports `")).revl_concat(&exported)).revl_concat("` — the successor cannot hold the predecessor's state, and ")).revl_concat("dropping it on the swap would be residue");
+fn ho_type_row(row: &str) -> CfgTy {
+    let body = row.revl_slice(1i64, row.revl_length());
+    let eq = body.revl_index_of(" = ");
+    if (eq == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
+        return cfg_ty_none();
+    }
+    let hp = ty_parse(body.revl_slice(0i64, eq));
+    let rhs = body.revl_slice((eq).checked_add(3i64).expect("revl: Int overflow"), body.revl_length());
+    if (!bare_ident(&hp.head, 0i64)) {
+        return cfg_ty_none();
+    }
+    let mut pi = 0i64;
+    while (pi < hp.args.revl_length()) {
+        if (!bare_ident(&(hp.args)[(pi) as usize], 0i64)) {
+            return cfg_ty_none();
+        }
+        pi = (pi).checked_add(1i64).expect("revl: Int overflow");
+    }
+    if rhs.revl_starts_with("{") {
+        if (!rhs.revl_ends_with("}")) {
+            return cfg_ty_none();
+        }
+        let parts = ty_split_args(&(rhs.revl_slice(1i64, (rhs.revl_length()).checked_sub(1i64).expect("revl: Int overflow"))));
+        let mut fields: Vec<CfgField> = vec![];
+        let mut i = 0i64;
+        while (i < parts.revl_length()) {
+            let c = (parts)[(i) as usize].revl_index_of(":");
+            if (c == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
+                return cfg_ty_none();
+            }
+            let fname = (parts)[(i) as usize].revl_slice(0i64, c);
+            let fty = ty_trim(&((parts)[(i) as usize].revl_slice((c).checked_add(1i64).expect("revl: Int overflow"), (parts)[(i) as usize].revl_length())));
+            if ((!bare_ident(&fname, 0i64)) || (fty == "")) {
+                return cfg_ty_none();
+            }
+            fields.push(CfgField { name: fname.clone(), ty: fty.clone(), line: 0i64 });
+            i = (i).checked_add(1i64).expect("revl: Int overflow");
+        }
+        return CfgTy { name: hp.head.clone(), kind: String::from("record"), fields: fields, cases: vec![], params: hp.args.clone(), rhs: String::from(""), line: 0i64 };
+    }
+    let mut alts: Vec<String> = vec![];
+    if (rhs != "") {
+        alts = rhs.revl_split(" | ");
+    }
+    let mut cases: Vec<CfgCaseD> = vec![];
+    let mut k = 0i64;
+    while (k < alts.revl_length()) {
+        let one = (alts)[(k) as usize].clone();
+        let lp = one.revl_index_of("(");
+        let cname = if (lp == (0i64).checked_sub(1i64).expect("revl: Int overflow")) { one.clone() } else { one.revl_slice(0i64, lp) };
+        if (!bare_ident(&cname, 0i64)) {
+            return cfg_ty_none();
+        }
+        if ((lp != (0i64).checked_sub(1i64).expect("revl: Int overflow")) && ((!one.revl_ends_with(")")) || ((lp).checked_add(2i64).expect("revl: Int overflow") > (one.revl_length()).checked_sub(1i64).expect("revl: Int overflow")))) {
+            return cfg_ty_none();
+        }
+        cases.push(CfgCaseD { cname: cname.clone(), payload: if (lp == (0i64).checked_sub(1i64).expect("revl: Int overflow")) { String::from("") } else { one.revl_slice((lp).checked_add(1i64).expect("revl: Int overflow"), (one.revl_length()).checked_sub(1i64).expect("revl: Int overflow")) }, line: 0i64 });
+        k = (k).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return CfgTy { name: hp.head.clone(), kind: String::from("variant"), fields: vec![], cases: cases, params: hp.args.clone(), rhs: String::from(""), line: 0i64 };
 }
 
-fn handoff_refusals(comps: &[CompD], hands: &[MHand], poisoned: &[String], al: std::collections::HashMap<String, String>, i: i64) -> Vec<Verd> {
+fn ho_names_ok(names: &[String]) -> bool {
+    let mut i = 0i64;
+    while (i < names.revl_length()) {
+        if (!bare_ident(&(names)[(i) as usize], 0i64)) {
+            return false;
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return true;
+}
+
+fn manifest_types(m: String) -> Vec<CfgTy> {
+    let mut out: Vec<CfgTy> = vec![];
+    let mut rest = m;
+    while (rest != "") {
+        let row = cut(rest.clone(), ";");
+        if (row.s.revl_slice(0i64, 1i64) == "@") {
+            let d = ho_type_row(&row.s);
+            if (d.name != "") {
+                out.push(d.clone());
+            }
+        }
+        if row.s.revl_starts_with("!types,") {
+            let names = (row.s.revl_slice(7i64, row.s.revl_length())).revl_split(",");
+            let mut i = 0i64;
+            while (i < names.revl_length()) {
+                out.push(CfgTy { name: (names)[(i) as usize].clone(), kind: String::from("omitted"), fields: vec![], cases: vec![], params: vec![], rhs: String::from(""), line: 0i64 });
+                i = (i).checked_add(1i64).expect("revl: Int overflow");
+            }
+        }
+        rest = row.rest;
+    }
+    return out;
+}
+
+fn ho_omitted(names: &[String], theirs: &[CfgTy]) -> String {
+    let mut i = 0i64;
+    while (i < names.revl_length()) {
+        if (ho_decl(theirs, &(names)[(i) as usize]).kind == "omitted") {
+            return (names)[(i) as usize].clone();
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return String::from("");
+}
+
+fn manifest_types_known(m: String) -> bool {
+    let mut rest = m;
+    while (rest != "") {
+        let row = cut(rest.clone(), ";");
+        if ((row.s == "!types") || row.s.revl_starts_with("!types,")) {
+            return true;
+        }
+        rest = row.rest;
+    }
+    return false;
+}
+
+fn ho_text_complete(ts: &[Token]) -> bool {
+    if has_use_decl(ts) {
+        return false;
+    }
+    let mut i = 0i64;
+    while (i < ts.revl_length()) {
+        if at_event(ts, i) {
+            return false;
+        }
+        let t = tkc(ts, i);
+        if ((t.kind == "ident") && (((t.text == "Answer") || (t.text == "Aggregate")) || (t.text == "DissentEntry"))) {
+            return false;
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return true;
+}
+
+fn ho_event_names(ts: &[Token]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut i = 0i64;
+    while (i < ts.revl_length()) {
+        if at_event(ts, i) {
+            out.push(tkc(ts, (i).checked_add(1i64).expect("revl: Int overflow")).text);
+        }
+        if atw(ts, i, "use") {
+            out.push(String::from("*"));
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return out;
+}
+
+fn ho_shared_nominal(accepted: &str, exported: &str, evs: &[String]) -> String {
+    let an = ho_names(accepted);
+    let en = ho_names(exported);
+    let mut i = 0i64;
+    while (i < an.revl_length()) {
+        if (contains__m2(&en, &(an)[(i) as usize]) && (!is_builtin_type_name(&(an)[(i) as usize]))) {
+            return (an)[(i) as usize].clone();
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    let mut k = 0i64;
+    while (k < an.revl_length()) {
+        if (contains__m2(&en, &(an)[(k) as usize]) && (contains__m2(evs, &(an)[(k) as usize]) || contains__m2(evs, "*"))) {
+            return (an)[(k) as usize].clone();
+        }
+        k = (k).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return String::from("");
+}
+
+fn handoff_undecided_msg(key: &str, name: &str) -> String {
+    return ((((String::from("the state hand-off on `").revl_concat(&key)).revl_concat("` is not compared by the self-host gate: it names `")).revl_concat(&name)).revl_concat("`, and the declarations it is written against are not all ones ")).revl_concat("this gate reads");
+}
+
+fn ho_decl(ds: &[CfgTy], name: &str) -> CfgTy {
+    let mut found = cfg_ty_none();
+    let mut i = 0i64;
+    while (i < ds.revl_length()) {
+        if ((ds)[(i) as usize].name == name) {
+            found = (ds)[(i) as usize].clone();
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return found;
+}
+
+fn ho_field_ty(fs: &[CfgField], name: &str) -> String {
+    let mut found = String::from("");
+    let mut i = 0i64;
+    while (i < fs.revl_length()) {
+        if ((fs)[(i) as usize].name == name) {
+            found = (fs)[(i) as usize].ty.clone();
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return found;
+}
+
+fn ho_decl_same(a: CfgTy, b: CfgTy) -> bool {
+    if ((a.name == "") || (b.name == "")) {
+        return (a.name == b.name);
+    }
+    if ((a.kind == "omitted") || (b.kind == "omitted")) {
+        return false;
+    }
+    if ((a.kind == "variant") != (b.kind == "variant")) {
+        return false;
+    }
+    if (join_strs(&a.params, ",") != join_strs(&b.params, ",")) {
+        return false;
+    }
+    if (a.kind == "variant") {
+        if (a.cases.revl_length() != b.cases.revl_length()) {
+            return false;
+        }
+        let mut i = 0i64;
+        while (i < a.cases.revl_length()) {
+            if (((a.cases)[(i) as usize].cname != (b.cases)[(i) as usize].cname) || ((a.cases)[(i) as usize].payload != (b.cases)[(i) as usize].payload)) {
+                return false;
+            }
+            i = (i).checked_add(1i64).expect("revl: Int overflow");
+        }
+        return true;
+    }
+    if (a.fields.revl_length() != b.fields.revl_length()) {
+        return false;
+    }
+    let mut k = 0i64;
+    while (k < a.fields.revl_length()) {
+        if (ho_field_ty(&b.fields, &(a.fields)[(k) as usize].name) != (a.fields)[(k) as usize].ty) {
+            return false;
+        }
+        if (ho_field_ty(&a.fields, &(b.fields)[(k) as usize].name) != (b.fields)[(k) as usize].ty) {
+            return false;
+        }
+        k = (k).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return true;
+}
+
+fn ho_space(c: &str) -> bool {
+    return ((((c == " ") || (c == "\\t")) || (c == "\\n")) || (c == "\\r"));
+}
+
+fn ho_label_at(s: &str, j: i64) -> bool {
+    let mut k = j;
+    while ((k < s.revl_length()) && ho_space(&({ s.chars().nth((k) as usize).unwrap().to_string() }))) {
+        k = (k).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return ((k < s.revl_length()) && ({ s.chars().nth((k) as usize).unwrap().to_string() } == ":"));
+}
+
+fn ho_run_end(s: &str, i: i64) -> i64 {
+    let mut j = i;
+    while ((j < s.revl_length()) && ty_ident_char(&({ s.chars().nth((j) as usize).unwrap().to_string() }))) {
+        j = (j).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return j;
+}
+
+fn ho_names(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut i = 0i64;
+    while (i < s.revl_length()) {
+        let c = { s.chars().nth((i) as usize).unwrap().to_string() };
+        if ty_ident_char(&c) {
+            let j = ho_run_end(s, i);
+            let w = s.revl_slice(i, j);
+            if ((ident_led(&w) && (!ho_label_at(s, j))) && (!contains__m2(&out, &w))) {
+                out.push(w.clone());
+            }
+            i = j;
+        } else {
+            i = (i).checked_add(1i64).expect("revl: Int overflow");
+        }
+    }
+    return out;
+}
+
+fn ho_tag(s: String, names: &[String], tag: &str) -> String {
+    if (names.revl_length() == 0i64) {
+        return s;
+    }
+    let mut out = String::from("");
+    let mut i = 0i64;
+    while (i < s.revl_length()) {
+        let c = { s.chars().nth((i) as usize).unwrap().to_string() };
+        if ty_ident_char(&c) {
+            let j = ho_run_end(&s, i);
+            let w = s.revl_slice(i, j);
+            out.push_str(&w);
+            if ((ident_led(&w) && (!ho_label_at(&s, j))) && contains__m2(names, &w)) {
+                out.push_str(tag);
+            }
+            i = j;
+        } else {
+            out.push_str(&c);
+            i = (i).checked_add(1i64).expect("revl: Int overflow");
+        }
+    }
+    return out;
+}
+
+fn ho_refs(d: CfgTy, acc: Vec<String>) -> Vec<String> {
+    let mut out = acc;
+    let mut i = 0i64;
+    while (i < d.fields.revl_length()) {
+        out = ho_refs_of(&(d.fields)[(i) as usize].ty, &d.params, out.clone());
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    let mut k = 0i64;
+    while (k < d.cases.revl_length()) {
+        out = ho_refs_of(&(d.cases)[(k) as usize].payload, &d.params, out.clone());
+        k = (k).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return out;
+}
+
+fn ho_refs_of(ty: &str, params: &[String], acc: Vec<String>) -> Vec<String> {
+    let ns = ho_names(ty);
+    let mut out = acc;
+    let mut i = 0i64;
+    while (i < ns.revl_length()) {
+        if (!contains__m2(params, &(ns)[(i) as usize])) {
+            out.push((ns)[(i) as usize].clone());
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return out;
+}
+
+fn ho_differs(name: String, mine: &[CfgTy], theirs: &[CfgTy]) -> bool {
+    let mut todo = vec![name];
+    let mut seen: Vec<String> = vec![];
+    let mut i = 0i64;
+    while (i < todo.revl_length()) {
+        let n = (todo)[(i) as usize].clone();
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+        if (!contains__m2(&seen, &n)) {
+            seen.push(n.clone());
+            let a = ho_decl(mine, &n);
+            let b = ho_decl(theirs, &n);
+            if ((a.name != "") || (b.name != "")) {
+                if (!ho_decl_same(a.clone(), b.clone())) {
+                    return true;
+                }
+                todo = ho_refs(a.clone(), todo.clone());
+            }
+        }
+    }
+    return false;
+}
+
+fn ho_changed(accepted: &str, exported: &str, mine: &[CfgTy], theirs: &[CfgTy]) -> Vec<String> {
+    if ((mine.revl_length() == 0i64) && (theirs.revl_length() == 0i64)) {
+        return vec![];
+    }
+    let an = ho_names(accepted);
+    let en = ho_names(exported);
+    let mut out: Vec<String> = vec![];
+    let mut i = 0i64;
+    while (i < an.revl_length()) {
+        if (contains__m2(&en, &(an)[(i) as usize]) && ho_differs((an)[(i) as usize].clone(), mine, theirs)) {
+            out.push((an)[(i) as usize].clone());
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return sort_strs(&out);
+}
+
+fn ho_own(names: Vec<String>, mine: &[CfgTy], theirs: &[CfgTy]) -> Vec<String> {
+    let mut todo = names;
+    let mut seen: Vec<String> = vec![];
+    let mut out: Vec<String> = vec![];
+    let mut i = 0i64;
+    while (i < todo.revl_length()) {
+        let n = (todo)[(i) as usize].clone();
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+        let a = ho_decl(mine, &n);
+        let b = ho_decl(theirs, &n);
+        if ((!contains__m2(&seen, &n)) && ((a.name != "") || (b.name != ""))) {
+            seen.push(n.clone());
+            if (!ho_decl_same(a.clone(), b.clone())) {
+                out.push(n.clone());
+            }
+            todo = ho_refs(b.clone(), ho_refs(a.clone(), todo.clone()));
+        }
+    }
+    return sort_strs(&out);
+}
+
+fn ho_render(name: String, d: CfgTy) -> String {
+    if (d.name == "") {
+        return (String::from("`").revl_concat(&name)).revl_concat("` is not declared");
+    }
+    let head = if (d.params.revl_length() > 0i64) { ((name.revl_concat("[")).revl_concat(&join_strs(&d.params, ", "))).revl_concat("]") } else { name.clone() };
+    let mut parts: Vec<String> = vec![];
+    if (d.kind == "variant") {
+        let mut k = 0i64;
+        while (k < d.cases.revl_length()) {
+            let c = (d.cases)[(k) as usize].clone();
+            parts.push(if (c.payload != "") { ((c.cname.revl_concat("(")).revl_concat(&c.payload)).revl_concat(")") } else { c.cname.clone() });
+            k = (k).checked_add(1i64).expect("revl: Int overflow");
+        }
+        return (((String::from("`").revl_concat(&head)).revl_concat(" = ")).revl_concat(&join_strs(&parts, " | "))).revl_concat("`");
+    }
+    let mut i = 0i64;
+    while (i < d.fields.revl_length()) {
+        parts.push(((d.fields)[(i) as usize].name.revl_concat(": ")).revl_concat(&(d.fields)[(i) as usize].ty));
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return (((String::from("`").revl_concat(&head)).revl_concat(" = {")).revl_concat(&join_strs(&parts, ", "))).revl_concat("}`");
+}
+
+fn ho_detail(shown: &[String], side: &[CfgTy]) -> String {
+    if (shown.revl_length() == 0i64) {
+        return String::from("");
+    }
+    let mut parts: Vec<String> = vec![];
+    let mut i = 0i64;
+    while (i < shown.revl_length()) {
+        parts.push(ho_render((shown)[(i) as usize].clone(), ho_decl(side, &(shown)[(i) as usize])));
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return (String::from(" (").revl_concat(&join_strs(&parts, "; "))).revl_concat(")");
+}
+
+fn handoff_drift_msg(key: &str, newName: &str, accepted: &str, acceptedAt: &str, oldName: &str, exported: &str, exportedAt: &str) -> String {
+    return ((((((((((((((String::from("state hand-off on `").revl_concat(&key)).revl_concat("` differs from the running manifest: `")).revl_concat(&newName)).revl_concat("` accepts `")).revl_concat(&accepted)).revl_concat("`")).revl_concat(&acceptedAt)).revl_concat(", but `")).revl_concat(&oldName)).revl_concat("` exports `")).revl_concat(&exported)).revl_concat("`")).revl_concat(&exportedAt)).revl_concat(" — the successor cannot hold the predecessor's state, and ")).revl_concat("dropping it on the swap would be residue");
+}
+
+fn handoff_refusals(comps: &[CompD], hands: &[MHand], poisoned: &[String], al: std::collections::HashMap<String, String>, mine: &[CfgTy], theirs: &[CfgTy], known: bool, evs: &[String], i: i64) -> Vec<Verd> {
     if (i >= comps.revl_length()) {
         return vec![];
     }
     let c = (comps)[(i) as usize].clone();
     if (c.hoff.name == "") {
-        return handoff_refusals(comps, hands, poisoned, al, (i).checked_add(1i64).expect("revl: Int overflow"));
+        return handoff_refusals(comps, hands, poisoned, al, mine, theirs, known, evs, (i).checked_add(1i64).expect("revl: Int overflow"));
     }
     if contains__m2(poisoned, &c.name) {
-        return handoff_refusals(comps, hands, poisoned, al, (i).checked_add(1i64).expect("revl: Int overflow"));
+        return handoff_refusals(comps, hands, poisoned, al, mine, theirs, known, evs, (i).checked_add(1i64).expect("revl: Int overflow"));
     }
     let old = find_mhand(hands, &c.hoff.name, 0i64, MHand { comp: String::from(""), key: String::from(""), ty: String::from("") });
     if (old.comp == "") {
-        return handoff_refusals(comps, hands, poisoned, al, (i).checked_add(1i64).expect("revl: Int overflow"));
+        return handoff_refusals(comps, hands, poisoned, al, mine, theirs, known, evs, (i).checked_add(1i64).expect("revl: Int overflow"));
     }
     let accepted = alias_subst(c.hoff.ty.clone(), al.clone());
-    if ho_compatible(accepted.clone(), old.ty.clone()) {
-        return handoff_refusals(comps, hands, poisoned, al, (i).checked_add(1i64).expect("revl: Int overflow"));
+    let und = if known { String::from("") } else { ho_shared_nominal(&accepted, &old.ty, evs) };
+    if (und != "") {
+        return vec![mk_verd(tagged("UNSUPPORTED", &handoff_undecided_msg(&c.hoff.name, &und)), c.line)];
     }
-    return vec![mk_verd(tagged("G2", &handoff_drift_msg(&c.hoff.name, &c.name, &accepted, &old.comp, &old.ty)), c.line)];
+    let changed = ho_changed(&accepted, &old.ty, mine, theirs);
+    if ho_compatible(ho_tag(accepted.clone(), &changed, "@successor"), ho_tag(old.ty.clone(), &changed, "@predecessor")) {
+        return handoff_refusals(comps, hands, poisoned, al, mine, theirs, known, evs, (i).checked_add(1i64).expect("revl: Int overflow"));
+    }
+    let shown = ho_own(changed.clone(), mine, theirs);
+    let left = ho_omitted(&shown, theirs);
+    if (left != "") {
+        return vec![mk_verd(tagged("UNSUPPORTED", &handoff_undecided_msg(&c.hoff.name, &left)), c.line)];
+    }
+    return vec![mk_verd(tagged("G2", &handoff_drift_msg(&c.hoff.name, &c.name, &accepted, &ho_detail(&shown, mine), &old.comp, &old.ty, &ho_detail(&shown, theirs))), c.line)];
 }
 
 pub fn admit_ambient(src: String, manifest: String) -> String {
@@ -27730,7 +28193,7 @@ pub fn admit_ambient(src: String, manifest: String) -> String {
         return rfold;
     }
     let lost = lost_provs(&split_provs(&man.provs, &drop, true, 0i64, vec![]), &live_provs(&live, 0i64, keptProvs.clone()), 0i64, vec![]);
-    let nl = collect_nonlink(ts.clone(), pg.clone(), &man.hands, &withdrawal_refusals(&keptReqs, &lost, &pg.comps, 0i64), &man.svcs, manifest_svcs_known(man.clone()), &man.svcOps);
+    let nl = collect_nonlink(ts.clone(), pg.clone(), &man.hands, &manifest_types(manifest.clone()), manifest_types_known(manifest.clone()), &withdrawal_refusals(&keptReqs, &lost, &pg.comps, 0i64), &man.svcs, manifest_svcs_known(man.clone()), &man.svcOps);
     if nl.done {
         return pick_min(&nl.refs);
     }
