@@ -407,7 +407,19 @@ def _core_imports(data: bytes) -> list[WasmImport]:
                         "the wasm binary's import section is truncated")
                 kind = data[cursor]
                 cursor = _skip_import_desc(data, cursor + 1, kind)
+                if cursor > end:
+                    raise ConfinementError(
+                        "the wasm binary's import section is truncated: an "
+                        "import runs past the section's declared size")
                 imports.append(WasmImport(module, field))
+            if cursor != end:
+                # issue #2729: the declared size and the entries must agree, so
+                # no byte of the section is left unread for a runtime to
+                # interpret differently from this checker.
+                raise ConfinementError(
+                    "the wasm binary's import section holds bytes after its "
+                    "last declared import; refusing a section whose size and "
+                    "entries disagree")
         pos = end
     return imports
 

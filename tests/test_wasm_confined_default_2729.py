@@ -421,6 +421,35 @@ def test_a_nonstandard_component_level_name_kind_is_refused():
         check_component_imports(weird, declared=frozenset())
 
 
+def _core_with_raw_import_payload(payload: bytes) -> bytes:
+    return b"\0asm\x01\0\0\0" + b"\x02" + _uleb(len(payload)) + payload
+
+
+def test_an_import_hidden_past_the_declared_count_is_refused():
+    # A second import placed after the count's last entry is bytes a runtime
+    # could read differently from this checker; the section must be exactly
+    # its declared entries.
+    one = _encode_name("host") + _encode_name("job_run") + b"\x00" + _uleb(0)
+    hidden = (_encode_name("wasi:filesystem") + _encode_name("open")
+              + b"\x00" + _uleb(0))
+    core = _core_with_raw_import_payload(_uleb(1) + one + hidden)
+    with pytest.raises(ConfinementError, match="after its last declared"):
+        check_component_imports(_component_with_core(core),
+                                declared=frozenset())
+
+
+def test_an_import_running_past_the_section_size_is_refused():
+    one = _encode_name("host") + _encode_name("job_run") + b"\x00" + _uleb(0)
+    payload = _uleb(1) + one
+    # declare the section one byte short of its entries, then pad the module
+    # so the bytes still exist past the section's end.
+    core = (b"\0asm\x01\0\0\0" + b"\x02" + _uleb(len(payload) - 1)
+            + payload + b"\x00\x00")
+    with pytest.raises(ConfinementError, match="truncated"):
+        check_component_imports(_component_with_core(core),
+                                declared=frozenset())
+
+
 # --------------------------------------------------------------------------- #
 # 2. a confined component with limits emits and runs; limits are on by default.
 # --------------------------------------------------------------------------- #
