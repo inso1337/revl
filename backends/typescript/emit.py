@@ -3799,7 +3799,7 @@ def _ts_builtin(method, target: str, args: list, arg_nodes: list, ctx: "_Ctx",
     if method == "to_int32":
         return f"revlI32(Number({target}))"
     if method == "concat":
-        return f"{target}.concat({args[0]})"
+        return f"revlConcat({target}, {args[0]})"
     if method == "indexOf":
         if len(args) == 2:
             # `indexOf(v, from)` (issue #3512): `from` is a code-point (Str) or
@@ -4980,6 +4980,8 @@ def _revl_helpers(ir: dict) -> list[str]:
         out.extend([_REVL_INDEX_HELPER, ""])
     if _uses_map_index(ir):
         out.extend([_REVL_MAP_INDEX_HELPER, ""])
+    if _uses_concat(ir):
+        out.extend([_REVL_CONCAT_HELPER, ""])
     return out
 
 
@@ -5043,6 +5045,32 @@ def _uses_map_index(node) -> bool:
         return any(_uses_map_index(v) for v in node.values())
     if isinstance(node, list):
         return any(_uses_map_index(v) for v in node)
+    return False
+
+
+# `concat` is shared by Str, List and Bytes and its IR node carries no receiver
+# type, so the helper dispatches at run time (issue #4043): a `Uint8Array` has
+# no `concat` method. The element type comes from the receiver alone, as it did
+# for the method call, and an `any` receiver still answers `any`.
+_REVL_CONCAT_HELPER = """function revlConcat<T>(x: T, y: NoInfer<T extends string ? string : T>): T extends string ? string : T
+function revlConcat(x: any, y: any): any {
+  if (!(x instanceof Uint8Array)) return x.concat(y)
+  const r = new Uint8Array(x.length + y.length)
+  r.set(x)
+  r.set(y, x.length)
+  return r
+}"""
+
+
+def _uses_concat(node) -> bool:
+    """Does this IR call the `concat` builtin (issue #4043)?"""
+    if isinstance(node, dict):
+        if (node.get("kind") in ("builtin", "optcall")
+                and node.get("method") == "concat"):
+            return True
+        return any(_uses_concat(v) for v in node.values())
+    if isinstance(node, (list, tuple)):
+        return any(_uses_concat(v) for v in node)
     return False
 
 

@@ -213,7 +213,7 @@ fn joined(xs: List[Int], ys: List[Int]) -> List[Int] {
   return out
 }
 """)
-    assert "out = out.concat(ys)" in src
+    assert "out = revlConcat(out, ys)" in src
 
 
 def test_an_unmarked_ir_is_emitted_exactly_as_before():
