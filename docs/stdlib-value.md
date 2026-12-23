@@ -204,7 +204,7 @@ go/java are the additive follow-up.
 | tier | erases `Value` to | status |
 |---|---|---|
 | py | native object graph (`dict`/`list`/`bool`/`int`/`float`/`str`/`None`) | **executed by tests** (`tests/test_value_stdlib.py`) |
-| ts | JS value (record → object, list → array, `Int` → `bigint`, `Float` → `number`, null/absent → `null`/`undefined`), `typeof` / `Array.isArray` discrimination | **executed by tests** (`tests/test_value_total_field.py`, run under node) — the total field read is identical to py (item 368) |
+| ts | JS value (record → object, `Map` → JS `Map`, which the record readers also accept, list → array, `Int` → `bigint`, `Float` → `number`, null/absent → `null`/`undefined`), `typeof` / `Array.isArray` discrimination | **executed by tests** (`tests/test_value_total_field.py` and `tests/test_value_map_ts_4113.py`, run under node) — the total field read is identical to py (item 368) |
 | rs | a `serde_json::Value` boxed in `cordis::Value` (as `json.rvl` already boxes); `.downcast::<serde_json::Value>()` reads it, each child is re-boxed with `Value::new` | **shipped** (item 391 / #106) — every accessor carries an `@rs` body, verified byte-for-byte against the `@py` outputs in an isolation crate. `value_keys` / `value_children` over a record read the host map in insertion order, so a `Value`-walking crate must build serde_json with `preserve_order` — the identical requirement `json.rvl`'s `json_stringify` canonical key order already imposes |
 | go | `any` (type-switch discrimination) | **deferred** — add `@go` bodies |
 | java | a provider's JSON tree (Jackson/Gson) | **deferred** — needs a provider on the classpath |
