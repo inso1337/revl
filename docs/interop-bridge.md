@@ -186,7 +186,10 @@ Every bridge marshals values to the same JSON so any pair of backends interop:
   `$kind` field). `$kind` names a declared case and nothing else: a receiving
   bridge resolves it against that backend's case constructors and refuses any
   name that is not one, so a malformed tag is a wire error rather than an
-  arbitrary lookup in the emitting program's namespace.
+  arbitrary lookup in the emitting program's namespace. The form
+  is the same for an argument and for a return value. ts, whose native variant
+  is a `{ kind, value }` object, encodes an argument by its declared type, so a
+  record with fields of those names is not taken for one (issue #4200).
 
 An `Int` is a JSON number written with all of its digits, so a 64-bit value
 past 2^53 crosses exact: a receiver must not round it through a double. The
