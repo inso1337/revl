@@ -781,13 +781,15 @@ class _Canon:
 
     def _direct_result(self, ret: str, rv: str) -> str:
         """The single core value a `MAX_FLAT_RESULTS`-fitting result returns,
-        read out of the internal value `rv`."""
+        read out of the internal value `rv`. A record field that is itself a
+        record or an enum is a pointer in its slot, so the read continues
+        through it to the scalar or the tag at the bottom (issue #4074)."""
         if ret in ("Int", "Bool"):
             return rv                                   # already the value
         fields = self.record_fields(ret)
-        if fields is not None:                          # single-scalar record
+        if fields is not None:                          # single-field record
             (_name, fty), = fields
-            return _slot_load(rv, fty)
+            return self._direct_result(fty, _slot_load(rv, fty))
         if self.tagged_layout(ret) is not None:         # enum (all-empty cases)
             return f"(i32.load {rv})"
         raise EmitError(f"cannot direct-return canonical type {ret!r}")

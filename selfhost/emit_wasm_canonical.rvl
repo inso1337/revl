@@ -829,11 +829,14 @@ fn replace_double_spaces(s: Str) -> Str {
   return out
 }
 
+// `_direct_result`: the one core value a directly returned result carries. A
+// field that is itself a record or an enum is a pointer in its slot, so the
+// read continues through it to the scalar or the tag (issue #4074).
 fn direct_result(types: Any, ret: Str, rv: Str) -> Str {
   if (ret == "Int" || ret == "Bool") { return rv }
   if (is_record(types, ret)) {
     let fields = record_fields(types, ret)
-    if (fields.length() == 1) { return slot_load(rv, fields[0].ty) }
+    if (fields.length() == 1) { return direct_result(types, fields[0].ty, slot_load(rv, fields[0].ty)) }
   }
   if (!is_record(types, ret) && is_tagged(types, ret)) { return `(i32.load ${rv})` }
   return refusal(`cannot direct-return canonical type '${ret}'`)
