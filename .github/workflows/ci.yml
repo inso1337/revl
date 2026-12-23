@@ -3017,6 +3017,7 @@ jobs:
           tests/test_total_field_surface.py
           tests/test_ts_block_arm_record_capture_2297.py
           tests/test_ts_seam_int_1566.py
+          tests/test_ts_seam_variant_args_4200.py
           tests/test_value_float.py
           tests/test_value_stdlib.py
           tests/test_verdict_test_count_2286.py
