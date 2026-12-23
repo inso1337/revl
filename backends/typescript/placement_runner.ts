@@ -217,9 +217,7 @@ async function evalProbe(expr: string, scope: Record<string, unknown>): Promise<
     (sig ? decodeAs(a, sig.params[i], typing?.types, argumentName(sig, i, call)) : a))
   const value = await target.apply(service, args)
   if (value === undefined) return 'undefined'
-  // Only a crossing refuses a type with no wire form; a local answer names it.
-  if (value instanceof Uint8Array) return `${value.length} bytes`
-  return encodeAs(value, sig?.returns, typing?.types, `the reply of ${call}`)
+  return encodeAs(value, sig?.returns, typing?.types, `the reply of ${call}`, 'print')
 }
 
 // issue #1566: the declared seam types (`placement.py` `seam_typing`); absent

@@ -1,0 +1,114 @@
+// A document's own type may have a built-in's name (issue #4207). It crosses as
+// the document declares it, and what is still the built-in's own as before.
+//=py,ts ops.unit(3) => 3
+//=py,ts ops.bytes(3) => 3
+//=py,ts ops.int32(3) => 3
+//=py,ts ops.str(3) => 3
+//=py,ts ops.float(3) => 3
+//=py,ts ops.bool(3) => 3
+//=py,ts ops.list(3) => 3
+//=py,ts ops.result(3) => 3
+//=py,ts ops.opt(3) => 3
+//=py,ts ops.value(3) => 3
+//=py,ts ops.list_own(3) => 3
+//=py,ts ops.result_own(3) => 3
+//=py,ts ops.value_own(3) => 3
+type Unit = { a: Int }
+type Bytes = { b: Int }
+type Int32 = { c: Int }
+type Str = { d: Int }
+type Float = Whole(Int) | Part
+type Bool = Yes(Int) | No
+type List[T] = { e: T }
+type Result[T, E] = { f: T }
+type Opt[T] = Just(T) | Nothing
+type Value = { g: Int }
+type Held = { g: Int }
+fn held(r: Held) -> Int { return r.g }
+fn plain(r: Int) -> Int { return r }
+service S {
+  fn unit(k: Int) -> Unit
+  fn unit_in(r: Unit) -> Int
+  fn bytes(k: Int) -> Bytes
+  fn bytes_in(r: Bytes) -> Int
+  fn int32(k: Int) -> Int32
+  fn int32_in(r: Int32) -> Int
+  fn str(k: Int) -> Str
+  fn str_in(r: Str) -> Int
+  fn float(k: Int) -> Float
+  fn float_in(r: Float) -> Int
+  fn bool(k: Int) -> Bool
+  fn bool_in(r: Bool) -> Int
+  fn list(k: Int) -> List[Int]
+  fn list_in(r: List[Int]) -> Int
+  fn result(k: Int) -> Result[Int, Int]
+  fn result_in(r: Result[Int, Int]) -> Int
+  fn opt(k: Int) -> Opt[Int]
+  fn opt_in(r: Opt[Int]) -> Int
+  fn value(k: Int) -> Value
+  fn value_in(r: Value) -> Int
+  fn list_own(k: Int) -> List[Int]
+  fn list_own_in(r: List[Int]) -> Int
+  fn result_own(k: Int) -> Result[Int, Int]
+  fn result_own_in(r: Result[Int, Int]) -> Int
+  fn value_own(k: Int) -> Value
+  fn value_own_in(r: Value) -> Int
+}
+service Ops {
+  fn unit(k: Int) -> Int
+  fn bytes(k: Int) -> Int
+  fn int32(k: Int) -> Int
+  fn str(k: Int) -> Int
+  fn float(k: Int) -> Int
+  fn bool(k: Int) -> Int
+  fn list(k: Int) -> Int
+  fn result(k: Int) -> Int
+  fn opt(k: Int) -> Int
+  fn value(k: Int) -> Int
+  fn list_own(k: Int) -> Int
+  fn result_own(k: Int) -> Int
+  fn value_own(k: Int) -> Int
+}
+component P provides s: S { provide s {
+  fn unit(k) { return { a: k } }
+  fn unit_in(r) { return r.a }
+  fn bytes(k) { return { b: k } }
+  fn bytes_in(r) { return r.b }
+  fn int32(k) { return { c: k } }
+  fn int32_in(r) { return r.c }
+  fn str(k) { return { d: k } }
+  fn str_in(r) { return r.d }
+  fn float(k) { return Whole(k) }
+  fn float_in(r) { return match r { Whole(n) => n, Part => 0 } }
+  fn bool(k) { return Yes(k) }
+  fn bool_in(r) { return match r { Yes(n) => n, No => 0 } }
+  fn list(k) { return { e: k } }
+  fn list_in(r) { return r.e }
+  fn result(k) { return { f: k } }
+  fn result_in(r) { return r.f }
+  fn opt(k) { return Just(k) }
+  fn opt_in(r) { return match r { Just(n) => n, Nothing => 0 } }
+  fn value(k) { return { g: k } }
+  fn value_in(r) { return held(r) }
+  fn list_own(k) { return [k] }
+  fn list_own_in(r) { return r.length() + 2 }
+  fn result_own(k) { return Ok(k) }
+  fn result_own_in(r) { return match r { Ok(n) => n, Err(n) => 0 } }
+  fn value_own(k) { return k }
+  fn value_own_in(r) { return plain(r) }
+} }
+component C requires s: S provides ops: Ops { provide ops {
+  fn unit(k) { return s.unit_in(s.unit(k)) }
+  fn bytes(k) { return s.bytes_in(s.bytes(k)) }
+  fn int32(k) { return s.int32_in(s.int32(k)) }
+  fn str(k) { return s.str_in(s.str(k)) }
+  fn float(k) { return s.float_in(s.float(k)) }
+  fn bool(k) { return s.bool_in(s.bool(k)) }
+  fn list(k) { return s.list_in(s.list(k)) }
+  fn result(k) { return s.result_in(s.result(k)) }
+  fn opt(k) { return s.opt_in(s.opt(k)) }
+  fn value(k) { return s.value_in(s.value(k)) }
+  fn list_own(k) { return s.list_own_in(s.list_own(k)) }
+  fn result_own(k) { return s.result_own_in(s.result_own(k)) }
+  fn value_own(k) { return s.value_own_in(s.value_own(k)) }
+} }

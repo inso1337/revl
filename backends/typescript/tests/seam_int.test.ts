@@ -75,6 +75,11 @@ describe('the wire keeps an Int past 2^53 exact', () => {
     expect(parseWire('{"v": 41, "f": 1.5}')).toEqual({ v: 41, f: 1.5 })
   })
 
+  it('parseWire reads a long text that holds a word', () => {
+    const long = 'a'.repeat(16000000)
+    expect(parseWire(`["NaN${long}", NaN]`)[0].length).toBe(long.length + 3)
+  })
+
   it('encodeAs writes the digits instead of refusing', () => {
     expect(encodeAs({ a: BIG, b: [2n] }, null)).toBe('{"a":9007199254740993,"b":[2]}')
     expect(encodeAs(-BIG, 'Int')).toBe('-9007199254740993')
@@ -169,6 +174,15 @@ describe('serve: arguments decoded by the declared types', () => {
     expect(await text(callRaw(sock, '{"key":"s","method":"é"}'))).toContain('method é ')
     expect(await call('[{"a":1,"b":"Empty"}]')).toBe('{"ok":true,"value":{"$kind":"Empty"}}')
   })
+
+  it('parses a long request in one pass', async () => {
+    const sock = socketPath()
+    servers.push(await serve(providerCtx(), { s: ['bump'] }, sock, TYPING))
+    const start = performance.now()
+    expect(JSON.parse(await callRaw(sock, `[NaN,"${'\\"'.repeat(100000)}`)).error)
+      .toBe('SeamTypeError: the seam message is not readable JSON')
+    expect(performance.now() - start).toBeLessThan(10000)
+  }, 120000)
 
   it('without declared types the argument arrives as it did before', async () => {
     const sock = socketPath()

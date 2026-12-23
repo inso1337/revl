@@ -194,13 +194,31 @@ const WORDS: Record<string, string> = {
   NaN: ` ${NAN_LITERAL} `, Infinity: ' 1e9999 ', '-Infinity': ' -1e9999 ',
 }
 
+/** `text` with its words, those outside a string, replaced: one pass, no
+ *  backtracking, so its time and stack do not depend on what the text holds. */
+function replaceWords(text: string): string {
+  const parts: string[] = []
+  let from = 0
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '"') {
+      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === '\\') i++
+    } else if (text[i] === 'N' || text[i] === 'I' || text[i] === '-') {
+      const word = Object.keys(WORDS).find((w) => text.startsWith(w, i))
+      if (!word) continue
+      parts.push(text.slice(from, i), WORDS[word])
+      from = i + word.length
+      i = from - 1
+    }
+  }
+  return parts.join('') + text.slice(from)
+}
+
 /** JSON.parse that reads the non-finite words and keeps an integer literal past
  *  2^53 exact, as a `bigint` (the reviver's `source` is the literal's own text).
  *  A text it cannot read is a `SeamTypeError` like every coding error. */
 export function parseWire(text: string): any {
-  const json = /NaN|Infinity/.test(text)
-    ? text.replace(/"(?:[^"\\]|\\.)*"|-?Infinity|NaN/g, (m) => WORDS[m] ?? m) : text
   try {
+    const json = /NaN|Infinity/.test(text) ? replaceWords(text) : text
     return JSON.parse(json, function (this: unknown, _key: string, value: unknown,
       context?: { source?: string }) {
       if (typeof value !== 'number' || typeof context?.source !== 'string') return value
@@ -255,7 +273,7 @@ const floatText = (x: number): string =>
   (Object.is(x, -0) ? '-0' : String(x)).replace(/^-?\d+$/, '$&.0')
 
 /** An object from its coded entries: the wire text, or an own-property record. */
-function objectOf(entries: Array<[string, unknown]>, out: boolean): unknown {
+function objectOf(entries: Array<[string, unknown]>, out: Out): unknown {
   if (out) return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${v}`).join(',')}}`
   const rec: Record<string, unknown> = {}
   for (const [k, v] of entries) ownSet(rec, k, v)
@@ -266,7 +284,7 @@ function objectOf(entries: Array<[string, unknown]>, out: boolean): unknown {
  *  with no declared return. It crosses as it is, a variant by its tag: on the
  *  wire nothing else holds `$kind`, and here one is known by a declared case
  *  name. Where a declared record has the same fields, nothing tells them apart. */
-function crossUntyped(v: unknown, types: Record<string, any>, out: boolean, at: string): unknown {
+function crossUntyped(v: unknown, types: Record<string, any>, out: Out, at: string): unknown {
   const go = (x: unknown) => crossUntyped(x, types, out, at)
   if (Array.isArray(v)) return out ? `[${Array.from(v, go).join(',')}]` : v.map(go)
   if (v && typeof v === 'object' && !ArrayBuffer.isView(v)) {
@@ -293,13 +311,20 @@ function crossUntyped(v: unknown, types: Record<string, any>, out: boolean, at: 
   if (typeof v === 'number') return Object.is(v, -0) ? '-0.0' : String(v)
   if (typeof v === 'bigint') return v.toString()
   if (typeof v === 'string' || typeof v === 'boolean') return JSON.stringify(v)
+  if (out === 'print') return JSON.stringify(v) ?? 'null'
   throw new SeamTypeError(`${at}a host value has no wire form`)
 }
+
+/** `true` writes the wire text; `'print'` the same text of a value that stays in
+ *  this process, so a type with no wire form is no refusal; `false` reads. */
+type Out = boolean | 'print'
+
+const BUILT_IN = /^(Opt|Unit|Str|Bool|Int|Int32|Float|Bytes|List|Map|Result|Any|Value)$/
 
 /** `v` coded as `type` declares: its wire text when `out`, else its native
  *  value from the parsed wire. `at` is the path of declared names so far. */
 function cross(v: unknown, type: string | null | undefined, types: Record<string, any>,
-  out: boolean, at: string): unknown {
+  out: Out, at: string): unknown {
   if (type == null) return crossUntyped(v, types, out, at)
   const { head, args } = typeHead(type)
   const bad = () => new SeamTypeError(`${at}expected ${type}`)
@@ -319,6 +344,30 @@ function cross(v: unknown, type: string | null | undefined, types: Record<string
       entries.push([out ? '$value' : 'value', go(o[value], arm.payload, arm.name)])
     }
     return objectOf(entries, out)
+  }
+
+  // Only an OWN name declares a type: `types.constructor` is not a declaration.
+  const decl = Object.hasOwn(types, head) ? types[head] : null
+  if (decl?.kind === 'variant' || decl?.kind === 'record') {
+    const env: Record<string, string> = {}
+    ;(decl.params ?? []).forEach((p: string, i: number) => { if (args[i]) ownSet(env, p, args[i]) })
+    try {
+      if (decl.kind === 'variant') {
+        return tagged((decl.cases ?? []).map((c: any) =>
+          ({ name: c.name, payload: c.payload == null ? null : substitute(c.payload, env) })))
+      }
+      const fields = (decl.fields ?? {}) as Record<string, string>
+      if (!isObject || v instanceof Map || (!out && Object.hasOwn(o, '$kind'))) throw bad()
+      const names = new Set([...Object.keys(o), ...Object.keys(fields)])
+      return objectOf([...names].filter((k) => Object.hasOwn(fields, k) || o[k] !== undefined)
+        .map((k) => [k, Object.hasOwn(fields, k) ? go(o[k], substitute(fields[k], env), k)
+          : go(o[k], null, 'an undeclared field')]), out)
+    } catch (refused) {
+      // A document may declare a built-in's name, `type Unit = { a: Int }`. The
+      // compiler then takes a value of either, so what the declaration refuses
+      // may still be the built-in's own.
+      if (!BUILT_IN.test(head) || (head === 'Unit' && v != null)) throw refused
+    }
   }
 
   switch (head) {
@@ -343,6 +392,7 @@ function cross(v: unknown, type: string | null | undefined, types: Record<string
       if (typeof v !== 'number' && typeof v !== 'bigint') throw bad()
       return out ? floatText(Number(v)) : Number(v)
     case 'Bytes':
+      if (out === 'print' && v instanceof Uint8Array) return JSON.stringify(v)
       throw new SeamTypeError(`${at}Bytes has no wire form`)
     case 'List': {
       if (!Array.isArray(v)) throw bad()
@@ -365,29 +415,13 @@ function cross(v: unknown, type: string | null | undefined, types: Record<string
       return tagged([{ name: 'Ok', payload: args[0] }, { name: 'Err', payload: args[1] }])
   }
 
-  // Only an OWN name declares a type: `types.constructor` is not a declaration.
-  const decl = Object.hasOwn(types, head) ? types[head] : null
-  const env: Record<string, string> = {}
-  ;(decl?.params ?? []).forEach((p: string, i: number) => { if (args[i]) ownSet(env, p, args[i]) })
-  if (decl?.kind === 'variant') {
-    return tagged((decl.cases ?? []).map((c: any) =>
-      ({ name: c.name, payload: c.payload == null ? null : substitute(c.payload, env) })))
-  }
-  if (decl?.kind === 'record') {
-    const fields = (decl.fields ?? {}) as Record<string, string>
-    if (!isObject || v instanceof Map || (!out && Object.hasOwn(o, '$kind'))) throw bad()
-    const names = new Set([...Object.keys(o), ...Object.keys(fields)])
-    return objectOf([...names].filter((k) => Object.hasOwn(fields, k) || o[k] !== undefined)
-      .map((k) => [k, Object.hasOwn(fields, k) ? go(o[k], substitute(fields[k], env), k)
-        : go(o[k], null, 'an undeclared field')]), out)
-  }
   return crossUntyped(v, types, out, at)
 }
 
 /** `cross` from the top. `where` names the parameter or the reply. Any
  *  other failure (a value nested past the stack) becomes a coding error too. */
 function crossAt(v: unknown, type: string | null | undefined, types: Record<string, any>,
-  out: boolean, where: string): unknown {
+  out: Out, where: string): unknown {
   const at = where && `${where}: `
   try {
     return cross(v, type, types, out, at)
@@ -399,8 +433,8 @@ function crossAt(v: unknown, type: string | null | undefined, types: Record<stri
 
 /** The wire TEXT of a native value, as `type` declares. */
 export function encodeAs(v: unknown, type: string | null | undefined,
-  types: Record<string, any> = {}, where = ''): string {
-  return crossAt(v, type, types, true, where) as string
+  types: Record<string, any> = {}, where = '', out: true | 'print' = true): string {
+  return crossAt(v, type, types, out, where) as string
 }
 
 /** The native value of a parsed wire value (`parseWire`), as `type` declares. */

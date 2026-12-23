@@ -12,6 +12,9 @@
 //=py,ts ops.reply_field(3) => ERROR the reply of s.reply_field: acc: expected Acc
 // `Unit` does cross, alone and inside a Result:
 //=py,ts ops.unit(3) => 3
+// A probe of the component's own method crosses nothing, so it prints any value:
+//=ts own.file(3) => {"raw":{"0":97,"1":98}}
+//=py,ts own.whole(3) => 3.0
 type Acc = Pro(Int) | Sta
 type Held = { acc: Acc }
 type File = { raw: Bytes }
@@ -57,7 +60,15 @@ service Ops {
   fn reply_field(k: Int) -> Int
   fn unit(k: Int) -> Int
 }
-component C requires s: S provides ops: Ops {
+service Own {
+  fn file(k: Int) -> File
+  fn whole(k: Int) -> Float
+}
+component C requires s: S provides ops: Ops, own: Own {
+  provide own {
+    fn file(k) { return { raw: "ab".bytes() } }
+    fn whole(k) { return 3.0 }
+  }
   provide ops {
     fn arg_raw(k) { return s.arg_raw(k, "odd bytes".bytes()) }
     fn reply_raw(k) { let got = s.reply_raw(k) return k }

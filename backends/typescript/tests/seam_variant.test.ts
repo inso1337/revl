@@ -105,6 +105,26 @@ describe('encodeAs', () => {
     expect(() => decodeAs(wire, type, TYPES, 'p')).toThrow(new SeamTypeError(text))
   })
 
+  // value, its type, the wire: a declaration comes before the built-in it is named like
+  it.each([
+    [{ a: 'x' }, 'Int', '{"a":"x"}'], [3n, 'Int', '3'], [{ a: 1n }, 'Unit', '{"a":1}'], [undefined, 'Unit', 'null'],
+    [{ a: 1n }, 'Opt[Rec]', '{"a":1}'], [{ a: 1n }, 'Any', '{"a":1}'], [true, 'Any', 'true'],
+  ])('sends and reads %o as the declared or the built-in %s', (value, type, wire) => {
+    const record = (a: string, params: string[] = []) => ({ params, kind: 'record', fields: { a } })
+    const types = { Int: record('Str'), Unit: record('Int64'), Opt: record('T', ['T']), Any: record('Int64'), Rec: record('Int64') }
+    // `Int` is redeclared here, so the fields of the others go by an erased name
+    const text = encodeAs(value, type, types)
+    expect(text).toBe(wire)
+    expect(encodeAs(decodeAs(parseWire(text), type, types), type, types)).toBe(wire)
+  })
+
+  it('refuses what neither a declaration nor its built-in name takes', () => {
+    const types = { Unit: { kind: 'record', fields: { a: 'Int' } }, Bytes: { kind: 'variant', cases: [{ name: 'Raw' }] } }
+    expect(() => encodeAs({ a: REC }, 'Unit', types, 'p')).toThrow('p: a: expected Int')
+    expect(() => decodeAs(REC, 'Unit', types, 'p')).toThrow('p: expected Unit')
+    expect(() => encodeAs(new Uint8Array(2), 'Bytes', types, 'p')).toThrow('p: Bytes has no wire form')
+  })
+
   it('names the parameter of a value nested past the stack', () => {
     const deep: unknown[] = []
     deep.push(deep)

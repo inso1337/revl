@@ -100,8 +100,10 @@ net.createServer((conn) => {
     const nl = buf.indexOf('\\n')
     if (nl < 0) return
     const request = JSON.parse(buf.slice(0, nl))
-    // a caller that asks for it gets its own text back as the whole reply line
-    if (request.args[1]) return conn.write(request.args[1] + '\\n')
+    // a caller that asks for it gets its own text back as the whole reply line,
+    // an @ in it as so many escaped quotes
+    const fill = '\\\\"'.repeat(request.args[2] ?? 0)
+    if (request.args[1]) return conn.write(request.args[1].replace('@', () => fill) + '\\n')
     const error = 'Error: no entry for ' + request.args[0] + ' (vault ' + held + ')'
     conn.write(JSON.stringify({ ok: false, error }) + '\\n')
   })
@@ -187,6 +189,16 @@ describe('the consumer side of a seam failure', () => {
     }
     expect(handle.proxy.lookup('x', '{"ok":true,"value":9007199254740993}')).toBe(9007199254740993n)
   })
+
+  it('parses a long reply in one pass', async () => {
+    const proxy = consumer(await hostileSeam())
+    const start = performance.now()
+    for (let i = 0; i < 8; i += 1) {
+      expect(() => proxy.lookup('x', '[NaN,"@', 30000)).toThrow('the seam message is not readable JSON')
+    }
+    expect(proxy.lookup('x', '{"ok":true,"value":"NaN@"}', 30000)).toBe('NaN' + '"'.repeat(30000))
+    expect(performance.now() - start).toBeLessThan(10000)
+  }, 120000)
 
   it('scrubs the keys and values of a Map argument', () => {
     expect(seamFailure(`no ${ARG_CANARY} in ${HELD_CANARY}`, [new Map([[ARG_CANARY, HELD_CANARY]])]))

@@ -36,7 +36,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAMS = sorted((ROOT / "tests" / "fixtures" / "ts_seam").glob("*.rvl"))
 #: provider, consumer
-PAIRS = [("py", "ts"), ("ts", "ts"), ("rust", "ts"), ("go", "ts"), ("ts", "py"), ("ts", "rust")]
+PAIRS = [("py", "ts"), ("ts", "ts"), ("rust", "ts"), ("go", "ts"), ("ts", "py"), ("ts", "rust"),
+         ("ts", "go")]
 
 
 def _rows(program: Path, *tiers: str) -> dict[str, str]:
