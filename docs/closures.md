@@ -67,6 +67,11 @@ a closure cannot assign to `n`: captures are by value, not by reference (G6)
   body, not inside the closure.
 ```
 
+Any other statement after `=> {` (a `let`, a `return`, an `if`, a call) is
+refused with `an arrow body is one expression; use a named fn for statements`.
+Move the statements to a module-level `fn` and write its name where the arrow
+stands.
+
 The executable form of this rejection lives at
 `examples/rejections/g6_closure_mutates_capture.rvl`; the by-value acceptance
 is pinned by `test_arrow_captures_var_by_value_at_creation_time` in

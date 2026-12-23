@@ -35,7 +35,7 @@ pattern   := IDENT | '{' IDENT (',' IDENT)* '}' | '[' IDENT (',' '...' IDENT)? '
 expr      := literal | IDENT | expr '.' IDENT | expr '?.' IDENT | expr '??' expr
              | expr '[' expr ']' | expr '(' expr* ')' | '[' expr* (',' '...' expr)* ']'
              | '{' IDENT ':' expr (',' IDENT ':' expr)* '}'
-             | IDENT '=>' expr | '(' IDENT* ')' '=>' block
+             | IDENT '=>' expr | '(' IDENT* ')' '=>' expr   -- body: one expr, no block
              | expr ('+'|'-'|'*'|'/'|'%') expr | expr ('=='|'!='|'<'|'<='|'>'|'>=') expr
              | expr ('&&'|'||') expr | '!' expr | expr '?' expr ':' expr
              | `template ${expr} text`  | 'match' expr '{' (pattern '=>' expr ',')+ '}'

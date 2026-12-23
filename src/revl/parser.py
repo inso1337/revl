@@ -2605,6 +2605,14 @@ _STMT_ONLY_KWS = frozenset({
     "every", "after",
 })
 
+# Issue #4149: how an arrow body `=> { <keyword> … }` tells a statement block
+# from a record. No keyword below can be a record field name. The first group
+# cannot start an expression either, so it settles the reading alone. The second
+# can also start the base of a record update (`{ if (c) { r } else { s } | k = v }`),
+# so it settles it only when no update separator follows.
+_ARROW_BLOCK_KWS = _STMT_ONLY_KWS | {"handoff", "provide"}
+_ARROW_BLOCK_EXPR_KWS = frozenset({"if", "match", "emit", "try"})
+
 # item 384: foreign statement/declaration keywords that LEX as identifiers
 # (none is a revl keyword) and so land in a statement- or declaration-dispatch
 # position where they are already an error — but a cryptic one (`expected a
@@ -10139,7 +10147,38 @@ class Parser:
                          f"computed value, or mutate the `var` `{nxt.value}` in "
                          "the enclosing `fn` body, not inside the closure.",
                 )
+            if self._arrow_block_ahead():
+                raise self.err(
+                    self.peek().line,
+                    "an arrow body is one expression; use a named fn for "
+                    "statements",
+                    hint="move the statements to a module-level "
+                         "`fn step(...) { ... }` and write its name, `step`, "
+                         "where the arrow stands. A body that is already one "
+                         "expression takes no braces: `x => f(x)`",
+                )
         return self.pure_expr()
+
+    def _arrow_block_ahead(self) -> bool:
+        """Current token is the `{` of an arrow body: does it open statements
+        rather than a record (issue #4149)?
+
+        True for a statement keyword, and for a call (`{ foo() … }`,
+        `{ a.b() … }`), which no record literal can open with. Any other
+        opening (`{ x }`, `{ 1 + 2 }`) may be a mistyped record and keeps the
+        record parser's own message."""
+        first = self.peek_ahead(1)
+        if first.kind == "kw" and first.value in _ARROW_BLOCK_KWS:
+            return True
+        if first.kind == "kw" and first.value in _ARROW_BLOCK_EXPR_KWS:
+            return not self._record_update_ahead()
+        i = 1
+        while (self.peek_ahead(i).kind == "ident"
+               and self.peek_ahead(i + 1).kind == "."):
+            i += 2
+        return (self.peek_ahead(i).kind == "ident"
+                and self.peek_ahead(i + 1).kind == "("
+                and not self._record_update_ahead())
 
     def _reject_equals_block_body(self, eq_line: int, fname: str) -> None:
         """Issue #2187: refuse `fn f(..) = { <statement> … }` with a diagnostic

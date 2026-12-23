@@ -235,7 +235,7 @@ use "./lexer.rvl" { Token, lex_src, lex_src_at, mk_tok, tok_reline }
 use "./parser.rvl" { Expr, ParamN, InitN, ArmN, PartN, CallN, FieldN,
                     is_bad, expr_at, params_at, fn_params_at, param_defaults_at, ParamDflt,
                     type_at, nesting_limit,
-                    is_record_key, unesc }
+                    is_record_key, unesc, stmt_only_kw, arrow_block_ahead, arrow_block_msg }
 // The shared type-SPELLING algebra (docs/design/457-selfhost-type-layer.md
 // §3.1, slice T1). It is a leaf module with no AST dependency and its own
 // differential oracle against `src/revl/typecheck.py`, so the refusing walk
@@ -3176,7 +3176,7 @@ fn py_word_repr(t: Token) -> Str {
 // Otherwise the reference's own expression error (`sg_expr`), and the generic
 // sentence only where that reader cannot name one.
 fn eq_body_miss(ts: List[Token], eq: Int) -> Str {
-  if (atk(ts, eq + 1, "{") && sg_stmt_only(tkc(ts, eq + 2))) {
+  if (atk(ts, eq + 1, "{") && stmt_only_kw(tkc(ts, eq + 2))) {
     return "a body written with `=` takes a single expression, not statements"
   }
   if (!is_bad(expr_at(ts, eq + 1).e)) { return "" }
@@ -23681,6 +23681,17 @@ fn sp_ui_teardown(ts: List[Token], i: Int) -> Str {
   return ""
 }
 
+// The brace opened at `i` is an arrow's statement block (issue #4149), whose
+// refusal `sg_arrow_body` words, so the single-token statement rules do not
+// read what it holds. `inner` says a `(` or `[` is open inside the enclosing
+// brace: there a name after a `,` is a bare arrow parameter, elsewhere it is a
+// match arm's pattern, which keeps its block.
+fn sp_arrow_block(ts: List[Token], i: Int, inner: Bool) -> Bool {
+  if (!atk(ts, i - 1, "=>") || !arrow_block_ahead(ts, i)) { return false }
+  if (atk(ts, i - 2, ")")) { return fb_arrow_head(ts, i - 2) }
+  return inner || !(atk(ts, i - 3, "{") || atk(ts, i - 3, ","))
+}
+
 // What the brace opened at `i` holds, given the kind of the frame around it
 // (`outer`, "" at top level), the declaration head seen at top level and
 // whether the last `fn` in a provide block was `async`.
@@ -23993,6 +24004,7 @@ fn sg_arrow_body(ts: List[Token], i: Int) -> SgR {
     let op = (a == "+") || (a == "-") || (a == "*") || (a == "/") || (a == "%")
     if ((a == "=") || (op && atk(ts, i + 3, "="))) { return sg_unk() }
   }
+  if (arrow_block_ahead(ts, i)) { return sg_err(arrow_block_msg(), tkc(ts, i).line) }
   return sg_sub(ts, i)
 }
 
@@ -24433,13 +24445,6 @@ fn sg_group(ts: List[Token], i: Int) -> SgR {
   return e < 0 ? sg_unk() : sg_ok(e)
 }
 
-// The keywords that can only open a statement (`_STMT_ONLY_KWS`).
-fn sg_stmt_only(t: Token) -> Bool {
-  if (t.kind != "kw") { return false }
-  return contains(["let", "var", "effect", "subscribe", "return", "while", "for",
-    "assert", "break", "continue", "fail", "await", "verified", "every", "after"], t.text)
-}
-
 // `requires`/`provides` and its `key: Service` rows (`_header_clause`).
 fn sg_header(ts: List[Token], i: Int) -> SgR {
   var j = i + 1
@@ -24711,7 +24716,7 @@ fn sg_provide(ts: List[Token], i: Int) -> SgR {
       j = te.i
     }
     if (atk(ts, j, "=")) {
-      if (atk(ts, j + 1, "{") && sg_stmt_only(tkc(ts, j + 2))) {
+      if (atk(ts, j + 1, "{") && stmt_only_kw(tkc(ts, j + 2))) {
         return sg_err("a body written with `=` takes a single expression, not statements",
           tkc(ts, j).line)
       }
@@ -25118,7 +25123,8 @@ fn stmt_parse_scan(ts: List[Token]) -> Verd {
       if (atw(ts, i, "service") || atw(ts, i, "type") || atw(ts, i, "extern")) { decl = "other" }
     }
     if (k == "{") {
-      kinds = kinds.push(sp_frame_kind(ts, i, top, decl, async_fn))
+      let inner = (pds.length() > 0) && (pd > pds[pds.length() - 1])
+      kinds = kinds.push(sp_arrow_block(ts, i, inner) ? "arrow" : sp_frame_kind(ts, i, top, decl, async_fn))
       pds = pds.push(pd)
       if (top == "") { decl = "other" }
     }
