@@ -16,7 +16,7 @@ use "../stdlib/list.rvl" { list_contains }
 use "./emit_go_core.rvl" {
   HintAcc, HintScan, applied_variant, builtin_ret_type, empty_acc,
   empty_list_pin, erase_async, finish_scan, flag, flagged, go_bin_op, go_camel,
-  go_line, go_sorted_key, go_string, go_v3_subst, go_v3_unify, gv_of,
+  go_line, go_sorted_key, go_string, go_type, go_v3_subst, go_v3_unify, gv_of,
   has_any_word, is_empty_list_lit, list_elem, local_ref_of, marked, node_step,
   pair_map, split_fn_type, stdlib_mark, strip_marks, unbound_refusal,
   untyped_empty_list, v3_ident, variant_type_args, walk_nodes
@@ -334,13 +334,13 @@ fn comp_go_type(tv: Any, types: Any) -> Str {
   if (t == "Value") { return "any" }
   if (t.startsWith("Result[") && t.endsWith("]")) {
     let oe = split_top(t.slice(7, t.length() - 1), ",")
-    return `RevlResult[${comp_go_type(oe[0], types)}, ${comp_go_type(oe[1], types)}]`
+    return `RevlResult[${comp_value_type(oe[0], types)}, ${comp_value_type(oe[1], types)}]`
   }
-  if (t.startsWith("List[") && t.endsWith("]")) { return "[]".concat(comp_go_type(t.slice(5, t.length() - 1), types)) }
-  if (t.startsWith("Opt[") && t.endsWith("]")) { return "*".concat(comp_go_type(t.slice(4, t.length() - 1), types)) }
+  if (t.startsWith("List[") && t.endsWith("]")) { return "[]".concat(comp_value_type(t.slice(5, t.length() - 1), types)) }
+  if (t.startsWith("Opt[") && t.endsWith("]")) { return "*".concat(comp_value_type(t.slice(4, t.length() - 1), types)) }
   if (t.startsWith("Map[") && t.endsWith("]")) {
     let kv = split_top(t.slice(4, t.length() - 1), ",")
-    return `map[${comp_go_type(kv[0], types)}]${comp_go_type(kv[1], types)}`
+    return `map[${comp_value_type(kv[0], types)}]${comp_value_type(kv[1], types)}`
   }
   if (t == "Row") { return "Row" }
   let ft = split_fn_type(t)
@@ -348,7 +348,7 @@ fn comp_go_type(tv: Any, types: Any) -> Str {
     let np = ft.length()
     var ps = []
     var i = 0
-    while (i < np - 1) { ps = ps.push(comp_go_type(ft[i], types)); i = i + 1 }
+    while (i < np - 1) { ps = ps.push(comp_value_type(ft[i], types)); i = i + 1 }
     return rstrip(`func(${ps.join(", ")}) ${comp_go_return(erase_async(ft[np - 1]), types)}`)
   }
   // issue #2471: an applied generic variant is its Go instantiation
@@ -356,12 +356,17 @@ fn comp_go_type(tv: Any, types: Any) -> Str {
   if (av.generic) {
     var rendered: List[Str] = []
     for (a of av.args) {
-      let got = comp_go_type(a, types)
-      rendered = rendered.push(got == "" ? "struct{}" : got)
+      rendered = rendered.push(comp_value_type(a, types))
     }
     return `${v3_ident(av.head)}[${rendered.join(", ")}]`
   }
   return value_is_null(value_field(types, t)) ? go_camel(t) : v3_ident(t)
+}
+
+// `_go_value_type`: `comp_go_type` where Go needs a type (see `go_value_type`).
+fn comp_value_type(tv: Any, types: Any) -> Str {
+  let go = comp_go_type(tv, types)
+  return go == "" ? "struct{}" : go
 }
 
 // `_go_return`: the RETURN-position spelling. Opt[T] -> `(T, bool)` and
@@ -370,10 +375,10 @@ fn comp_go_return(tv: Any, types: Any) -> Str {
   let raw = value_str(tv)
   if (raw == "") { return "" }
   let t = trim(raw)
-  if (t.startsWith("Opt[") && t.endsWith("]")) { return `(${comp_go_type(t.slice(4, t.length() - 1), types)}, bool)` }
+  if (t.startsWith("Opt[") && t.endsWith("]")) { return `(${comp_value_type(t.slice(4, t.length() - 1), types)}, bool)` }
   if (t.startsWith("Result[") && t.endsWith("]")) {
     let oe = split_top(t.slice(7, t.length() - 1), ",")
-    return `(${comp_go_type(oe[0], types)}, ${comp_go_type(oe[1], types)}, bool)`
+    return `(${comp_value_type(oe[0], types)}, ${comp_value_type(oe[1], types)}, bool)`
   }
   return comp_go_type(t, types)
 }
@@ -805,6 +810,44 @@ fn comp_args(n: Any, env: CEnv) -> Str {
   return parts.join(", ")
 }
 
+// `_comp_fn_arg`: the arguments of a call to a top-level `fn`. A method
+// parameter spells an Opt `*T`, the typed core `RevlOpt[T]`, so a parameter the
+// fn declares over an Opt is converted (issue #4206). The reference converts an
+// element of a parameter too; an `index` is outside this slice.
+fn comp_fn_args(n: Any, env: CEnv) -> Str {
+  let callee = value_str(value_field(n, "name"))
+  var parts: List[Str] = []
+  for (a of value_list(value_field(n, "args"))) {
+    let named = node_kind(a) == "name" || node_kind(a) == "var"
+    let expr = comp_expr(a, env, "")
+    let declared = map_get(env.fr, `${callee}#${parts.length()}`)
+    let converts = named && list_contains(env.params, ref_ident(a)) && declared.indexOf("Opt[") >= 0
+    parts = parts.push(converts ? opt_value(comp_infer(a, env), expr, ref_ident(a), env.types) : expr)
+  }
+  return parts.join(", ")
+}
+
+// `_v3_opt_value`: `expr`, of the signature spelling of `surface`, as a value of
+// its typed-core spelling.
+fn opt_value(surface: Str, expr: Str, param: Str, types: Any) -> Str {
+  let go = go_type(surface, gv_of(types))
+  if (go == comp_go_type(surface, types)) { return expr }
+  let inner = split_top(surface.slice(surface.indexOf("[") + 1, surface.length() - 1), ",")
+  if (surface.startsWith("Opt[")) {
+    return `func() ${go} { if _p := ${expr}; _p != nil { return ${go}{Value: ${opt_value(inner[0], "*_p", param, types)}, Ok: true} }; return ${go}{} }()`
+  }
+  if (surface.startsWith("List[") || surface.startsWith("Map[")) {
+    let item = opt_value(inner[inner.length() - 1], "_x", param, types)
+    return `func() ${go} { _in := ${expr}; _out := make(${go}, len(_in)); for _i, _x := range _in { _out[_i] = ${item} }; return _out }()`
+  }
+  if (surface.startsWith("Result[")) {
+    let ok = opt_value(inner[0], "_r.OkV", param, types)
+    let err = opt_value(inner[1], "_r.ErrV", param, types)
+    return `func() ${go} { _r := ${expr}; return ${go}{OkV: ${ok}, ErrV: ${err}, Ok: _r.Ok} }()`
+  }
+  return `<<UNSUPPORTED-OPT-INSIDE-GENERIC:${param}>>`
+}
+
 // The `if`/`match` result type: the expected surface's Go spelling when there
 // is one, else the first of `candidates` that has one, else `any`.
 fn result_go_type(expected: Str, candidates: List[Any], env: CEnv) -> Str {
@@ -864,7 +907,7 @@ fn comp_expr_bare(n: Any, env: CEnv, expected: Str) -> Str {
     let target = comp_expr(value_field(n, "target"), env, "")
     return `${target}.${go_camel(value_str(value_field(n, "method")))}(${comp_args(n, env)})`
   }
-  if (k == "fn") { return `${v3_ident(value_str(value_field(n, "name")))}(${comp_args(n, env)})` }
+  if (k == "fn") { return `${v3_ident(value_str(value_field(n, "name")))}(${comp_fn_args(n, env)})` }
   if (k == "bin") {
     let op = node_op(n)
     let l = comp_expr(value_field(n, "left"), env, "")
@@ -1213,7 +1256,7 @@ fn call_descriptor(n: Any) -> List[Str] {
 
 // The document-wide tables a provide method's renderer reads: the declared
 // types, the services, and every module fn's and extern's declared return
-// (`_FN_RET`).
+// (`_FN_RET`), with the type of its parameter `i` under `<name>#<i>`.
 type CDoc = { types: Any, services: Any, fr: Map[Str, Str] }
 
 fn comp_doc(ir: Any) -> CDoc {
@@ -1221,6 +1264,11 @@ fn comp_doc(ir: Any) -> CDoc {
   for (d of value_list(value_field(ir, "functions")).concat(value_list(value_field(ir, "externs")))) {
     let name = value_str(value_field(d, "name"))
     if (name != "") { fr = fr.set(name, value_str(value_field(d, "returns"))) }
+    var i = 0
+    for (p of value_list(value_field(d, "params"))) {
+      if (name != "") { fr = fr.set(`${name}#${i}`, value_str(value_field(p, "type"))) }
+      i = i + 1
+    }
   }
   return { types: value_field(ir, "types"), services: value_field(ir, "services"), fr: fr }
 }
@@ -1369,7 +1417,7 @@ fn emit_comp_services(services: Any, types: Any) -> List[Str] {
       let m = value_field(ms, mname)
       var ps = []
       for (p of value_list(value_field(m, "params"))) {
-        ps = ps.push(`${safe_local(value_str(value_field(p, "name")))} ${comp_go_type(value_field(p, "type"), types)}`)
+        ps = ps.push(`${safe_local(value_str(value_field(p, "name")))} ${comp_value_type(value_field(p, "type"), types)}`)
       }
       let ret = comp_go_return(value_field(m, "returns"), types)
       if (value_bool(value_field(m, "idempotent"))) {
@@ -1507,7 +1555,7 @@ fn emit_comp_provide_impl(cname: Str, s: Any, c: Any, doc: CDoc) -> List[Str] {
     for (pn of value_list(value_field(m, "params"))) {
       let name = value_str(pn)
       let pt = map_get(ptypes, name)
-      gp = gp.push(`${safe_local(name)} ${comp_go_type(pt == "" ? "any" : pt, types)}`)
+      gp = gp.push(`${safe_local(name)} ${comp_value_type(pt == "" ? "any" : pt, types)}`)
     }
     let ret = comp_go_return(value_field(decl, "returns"), types)
     var sig = `func (revlSelf *${struct_name}) ${go_camel(mname)}(${gp.join(", ")})`

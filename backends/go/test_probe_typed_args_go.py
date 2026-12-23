@@ -1,61 +1,57 @@
-"""A placement probe's Int argument reaches the go tier as an Int (issue #1559).
+"""An argument reaches a go process as the type the operation declares.
 
-On main the go-side probe path sent every argument as a string. Measured
-on main with `ops.run(n) = s.bump(n) * 10` and `s.bump(n) = n + 1`, both
-components on go in two processes, the probe `ops.run(41)` answered
-10. It answers 420 now: `placement._parse_probe` types each argument
-by the parameter type the operation declares.
+Issue #1559: every probe argument was sent as a string, so `ops.run(41)`
+answered 10. Issue #4206: a `Result` argument was read as `Err`, and a variant
+or an `Opt` inside another type did not decode. The programs, and what each probe
+answers (`//=`), are the `.rvl` files under testdata.
 """
-
-from __future__ import annotations
-
-import os
+import functools
+import importlib.util
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-
-SOURCE = """\
-service S { fn bump(x: Int) -> Int }
-component P provides s: S { provide s { fn bump(x) { return x + 1 } } }
-service Ops { fn run(x: Int) -> Int }
-component C requires s: S provides ops: Ops {
-  provide ops { fn run(x) { return s.bump(x) * 10 } }
-}
-"""
-
-PLACEMENT = """\
-[processes.provider]
-backend = "go"
-components = ["P"]
-
-[processes.consumer]
-backend = "go"
-components = ["C"]
-probe = ["ops.run(41)", "s.bump(41)"]
-"""
+HERE = Path(__file__).resolve().parent
+RUNS = [("probe_typed_args_1559", "go"), ("seam_args_4206", "py"),
+        ("seam_args_4206", "ts"), ("seam_bad_args_4206", "py"),
+        ("seam_error_text_4206", "py"), ("seam_reply_text_4206", "py")]
+ABSENT = {"go": shutil.which("go") is None, "py": importlib.util.find_spec("cordis") is None,
+          "ts": not (HERE.parent / "typescript/node_modules/cordis").is_dir()}
 
 
-needs_go = pytest.mark.skipif(shutil.which("go") is None, reason="go is not installed")
-ENV = dict(os.environ)
+def _expected(name, consumer):
+    text = (HERE / "testdata" / f"{name}.rvl").read_text(encoding="utf-8")
+    return re.findall(r"^//=(?:%s)? (\S+) => (.*)$" % consumer, text, re.M)
 
 
-@needs_go
-def test_an_int_probe_argument_crosses_as_an_int(tmp_path):
-    (tmp_path / "probe.rvl").write_text(SOURCE, encoding="utf-8")
-    (tmp_path / "probe.toml").write_text(PLACEMENT, encoding="utf-8")
-    ran = subprocess.run(
-        [sys.executable, "-m", "revl", "run", str(tmp_path / "probe.rvl"),
-         "--placement", str(tmp_path / "probe.toml"), "--once"],
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=1800,
-        cwd=ROOT, env=ENV)
+@functools.cache
+def _answers(name, consumer):
+    probes = ", ".join(f'"{probe}"' for probe, _ in _expected(name, consumer))
+    raw = '[processes.raw]\nbackend = "py"\ncomponents = ["Raw"]\n' * ("reply" in name)
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "app.toml").write_text(
+            f'{raw}[processes.prov]\nbackend = "go"\ncomponents = ["P"]\n[processes.cons]\n'
+            f'backend = "{consumer}"\ncomponents = ["C"]\nprobe = [{probes}]\n', encoding="utf-8")
+        ran = subprocess.run(
+            [sys.executable, "-m", "revl", "run", str(HERE / "testdata" / f"{name}.rvl"),
+             "--placement", f"{tmp}/app.toml", "--once"], stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=1800, cwd=HERE.parents[1])
     out = ran.stdout + ran.stderr
-    assert ran.returncode == 0, out
-    probes = [line for line in out.splitlines() if "] probe" in line]
-    assert len(probes) == 2, out
-    assert "| => 420" in probes[0], out    # ops.run(41), across the seam
-    assert probes[1].rstrip().endswith("| => 42"), out   # s.bump(41)
+    answers = re.findall(r"\] probe \| \S+ *\| (?:=> )?(.*)$", out, re.M)
+    assert ran.returncode == 0 and len(answers) == len(_expected(name, consumer)), out
+    assert "odd" not in out, out  # the received data of the two error text programs
+    return dict(zip([probe for probe, _ in _expected(name, consumer)], answers)), out
+
+
+@pytest.mark.parametrize("name,consumer,probe,want", [
+    (*run, *row) for run in RUNS for row in _expected(*run)])
+def test_an_argument_crosses_as_its_declared_type(name, consumer, probe, want):
+    if ABSENT["go"] or ABSENT[consumer]:
+        pytest.skip(f"go or the {consumer} runtime is not installed")
+    answers, out = _answers(name, consumer)
+    assert answers[probe] == want, out

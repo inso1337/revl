@@ -2978,6 +2978,7 @@ jobs:
           backends/go/test_empty_list_go_2898.py
           backends/go/test_generic_fn_go_2495.py
           backends/go/test_generic_variant_go_2471.py
+          backends/go/test_probe_typed_args_go.py
           backends/go/test_type_params_go_2545.py
           backends/go/test_unpinned_case_go_2497.py
           backends/rust/test_generic_fn_rust_2495.py

@@ -1,0 +1,141 @@
+// issue #4206: a go provider decodes every argument by its declared type, at
+// any depth, or answers an error that names the parameter. Run by
+// test_probe_typed_args_go.py, P on go and C on another tier; each `//=` line is
+// a probe of C and what it answers.
+//
+// The issue's rows:
+//= ops.ok(3) => 3
+//= ops.err(3) => -5
+//= ops.some_variant(3) => 3
+//= ops.no_variant(3) => -4
+//= ops.variant_field(3) => 3
+//= ops.opt_field(3) => 3
+//= ops.no_opt_field(3) => -4
+// The same types inside each other:
+//= ops.some_int(3) => 3
+//= ops.ok_variant(3) => 3
+//= ops.ok_some(3) => 3
+//= ops.listed(3) => 6
+//= ops.payloads(3) => 6
+//= ops.generic(3) => 6
+//= ops.every_digit(9007199254740993) => 9007199254740993
+// A declared variant with no payload in any case:
+//= ops.colour(3) => 2
+// From py only: a ts consumer sends any Map as `{}` (issue #4207).
+//=py ops.mapped(3) => 6
+// `Unit`, alone and inside an Opt and a Result:
+//= ops.unit(3) => 3
+// The provider's replies of the same types:
+//= ops.replies(3) => 9
+
+extern pure fn nothing(k: Int) -> Unit = @py { return None } = @ts { return undefined }
+type Acc = Pro(Int) | Sta
+type Colour = Red | Green
+type Box[T] = Full(T) | Void
+type Held = { acc: Acc }
+type Rec = { n: Opt[Int], k: Int }
+type Deep = Maybe(Opt[Acc]) | Many(List[Held]) | Tried(Result[Int, Str]) | Boxed(Box[Acc])
+type Back = { zed: Opt[Int], acc: Acc, tried: Result[Int, Str] }
+
+fn num(a: Acc) -> Int { return match a { Pro(v) => v, Sta => 0 - 2 } }
+fn opt_num(o: Opt[Acc]) -> Int { return match o { Some(a) => num(a), None => 0 - 4 } }
+fn opt_int(o: Opt[Int]) -> Int { return match o { Some(n) => n, None => 0 - 4 } }
+fn pick(r: Result[Int, Str]) -> Int { return match r { Ok(v) => v, Err(e) => 0 - 5 } }
+fn pick_acc(r: Result[Acc, Str]) -> Int { return match r { Ok(a) => num(a), Err(e) => 0 - 5 } }
+fn pick_opt(r: Result[Opt[Int], Str]) -> Int { return match r { Ok(o) => opt_int(o), Err(e) => 0 - 5 } }
+fn box_num(b: Box[Acc]) -> Int { return match b { Full(a) => num(a), Void => 0 - 6 } }
+fn deep_num(d: Deep) -> Int {
+  return match d {
+    Maybe(o) => opt_num(o), Many(hs) => num(hs[0].acc), Tried(r) => pick(r), Boxed(b) => box_num(b)
+  }
+}
+fn list_num(xs: List[Opt[Int]], rs: List[Result[Int, Str]]) -> Int { return opt_int(xs[0]) + pick(rs[0]) }
+fn map_num(m: Map[Str, Opt[Int]], a: Map[Str, Acc]) -> Int {
+  return opt_num(a.lookup("x")) + (match m.lookup("x") { Some(o) => opt_int(o), None => 0 - 9 })
+}
+fn colour_num(c: Colour) -> Int { return match c { Red => 1, Green => 2 } }
+fn unit_num(o: Opt[Unit], r: Result[Unit, Str]) -> Int {
+  return (match o { Some(u) => 9, None => 1 }) + (match r { Ok(u) => 2, Err(e) => 9 })
+}
+fn back(k: Int) -> Back { return { zed: Some(k), acc: Pro(k), tried: Ok(k) } }
+fn back_num(b: Back) -> Int { return opt_int(b.zed) + num(b.acc) + pick(b.tried) }
+fn opts(k: Int) -> Map[Str, Opt[Int]] { return Map.empty().set("x", Some(k)) }
+fn accs(k: Int) -> Map[Str, Acc] { return Map.empty().set("x", Pro(k)) }
+
+service S {
+  fn res(r: Result[Int, Str]) -> Int
+  fn res_acc(r: Result[Acc, Str]) -> Int
+  fn res_opt(r: Result[Opt[Int], Str]) -> Int
+  fn opt(o: Opt[Int]) -> Int
+  fn opt_acc(o: Opt[Acc]) -> Int
+  fn held(h: Held) -> Int
+  fn rec(r: Rec) -> Int
+  fn listed(xs: List[Opt[Int]], rs: List[Result[Int, Str]]) -> Int
+  fn mapped(m: Map[Str, Opt[Int]], a: Map[Str, Acc]) -> Int
+  fn deep(d: Deep) -> Int
+  fn boxed(b: Box[Acc]) -> Int
+  fn colour(c: Colour) -> Int
+  fn unit(u: Unit, o: Opt[Unit], r: Result[Unit, Str]) -> Int
+  fn back(k: Int) -> Back
+}
+component P provides s: S {
+  provide s {
+    fn res(r) { return pick(r) }
+    fn res_acc(r) { return pick_acc(r) }
+    fn res_opt(r) { return pick_opt(r) }
+    fn opt(o) { return opt_int(o) }
+    fn opt_acc(o) { return opt_num(o) }
+    fn held(h) { return num(h.acc) }
+    fn rec(r) { return opt_int(r.n) }
+    fn listed(xs, rs) { return list_num(xs, rs) }
+    fn mapped(m, a) { return map_num(m, a) }
+    fn deep(d) { return deep_num(d) }
+    fn boxed(b) { return box_num(b) }
+    fn colour(c) { return colour_num(c) }
+    fn unit(u, o, r) { return unit_num(o, r) }
+    fn back(k) { return back(k) }
+  }
+}
+
+service Ops {
+  fn ok(k: Int) -> Int
+  fn err(k: Int) -> Int
+  fn some_variant(k: Int) -> Int
+  fn no_variant(k: Int) -> Int
+  fn variant_field(k: Int) -> Int
+  fn opt_field(k: Int) -> Int
+  fn no_opt_field(k: Int) -> Int
+  fn some_int(k: Int) -> Int
+  fn ok_variant(k: Int) -> Int
+  fn ok_some(k: Int) -> Int
+  fn listed(k: Int) -> Int
+  fn mapped(k: Int) -> Int
+  fn payloads(k: Int) -> Int
+  fn generic(k: Int) -> Int
+  fn every_digit(k: Int) -> Int
+  fn colour(k: Int) -> Int
+  fn unit(k: Int) -> Int
+  fn replies(k: Int) -> Int
+}
+component C requires s: S provides ops: Ops {
+  provide ops {
+    fn ok(k) { return s.res(Ok(k)) }
+    fn err(k) { return s.res(Err("no")) }
+    fn some_variant(k) { return s.opt_acc(Some(Pro(k))) }
+    fn no_variant(k) { return s.opt_acc(None) }
+    fn variant_field(k) { return s.held({ acc: Pro(k) }) }
+    fn opt_field(k) { return s.rec({ n: Some(k), k: 1 }) }
+    fn no_opt_field(k) { return s.rec({ n: None, k: 1 }) }
+    fn some_int(k) { return s.opt(Some(k)) }
+    fn ok_variant(k) { return s.res_acc(Ok(Pro(k))) }
+    fn ok_some(k) { return s.res_opt(Ok(Some(k))) }
+    fn listed(k) { return s.listed([Some(k)], [Ok(k)]) }
+    fn mapped(k) { return s.mapped(opts(k), accs(k)) }
+    fn payloads(k) { return s.deep(Maybe(Some(Pro(k)))) + s.deep(Tried(Ok(k))) }
+    fn generic(k) { return s.boxed(Full(Pro(k))) + s.deep(Boxed(Full(Pro(k)))) }
+    fn every_digit(k) { return s.res(Ok(k)) }
+    fn colour(k) { return s.colour(Green) }
+    fn unit(k) { return s.unit(nothing(k), None, Ok(nothing(k))) }
+    fn replies(k) { return back_num(s.back(k)) }
+  }
+}

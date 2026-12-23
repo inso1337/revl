@@ -622,7 +622,7 @@ pub fn go_type(tv: Any, gv: Map[Str, Str]) -> Str {
     let np = ft.length()
     var ps = []
     var i = 0
-    while (i < np - 1) { ps = ps.push(go_type(ft[i], gv)); i = i + 1 }
+    while (i < np - 1) { ps = ps.push(go_value_type(ft[i], gv)); i = i + 1 }
     let ret = go_type(erase_async(ft[np - 1]), gv)
     let head = "func(".concat(ps.join(", ")).concat(") ").concat(ret)
     return rstrip(head)
@@ -631,15 +631,15 @@ pub fn go_type(tv: Any, gv: Map[Str, Str]) -> Str {
     let lb = t.indexOf("[")
     let head = t.slice(0, lb)
     let inner = t.slice(lb + 1, t.length() - 1)
-    if (head == "List") { return "[]".concat(go_type(inner, gv)) }
-    if (head == "Opt") { return `RevlOpt[${go_type(inner, gv)}]` }
+    if (head == "List") { return "[]".concat(go_value_type(inner, gv)) }
+    if (head == "Opt") { return `RevlOpt[${go_value_type(inner, gv)}]` }
     if (head == "Result") {
       let ps = split_top(inner, ",")
-      return `RevlResult[${go_type(ps[0], gv)}, ${go_type(ps[1], gv)}]`
+      return `RevlResult[${go_value_type(ps[0], gv)}, ${go_value_type(ps[1], gv)}]`
     }
     if (head == "Map") {
       let ps = split_top(inner, ",")
-      return `map[${go_type(ps[0], gv)}]${go_type(ps[1], gv)}`
+      return `map[${go_value_type(ps[0], gv)}]${go_value_type(ps[1], gv)}`
     }
   }
   let av = applied_variant(t, gv)
@@ -647,12 +647,18 @@ pub fn go_type(tv: Any, gv: Map[Str, Str]) -> Str {
     // issue #2471: `Mb[Int]` is the Go instantiation `Mb[int64]`
     var rendered: List[Str] = []
     for (a of av.args) {
-      let got = go_type(a, gv)
-      rendered = rendered.push(got == "" ? "struct{}" : got)
+      rendered = rendered.push(go_value_type(a, gv))
     }
     return `${v3_ident(av.head)}[${rendered.join(", ")}]`
   }
   return v3_ident(t)
+}
+
+// `_go_v3_value_type`: `go_type` where Go needs a type (a parameter, a field, a
+// type argument). `Unit`, which renders as nothing in a return, is `struct{}`.
+pub fn go_value_type(tv: Any, gv: Map[Str, Str]) -> Str {
+  let go = go_type(tv, gv)
+  return go == "" ? "struct{}" : go
 }
 
 fn contains_ch(s: Str, ch: Str) -> Bool { return s.indexOf(ch) >= 0 }
@@ -1427,8 +1433,7 @@ pub fn render_construct(ctx: GoCtx, case: Str, args: List[Str], expected: Str, a
         if (it != "") { inner = it }
       }
     }
-    var got = go_type(inner, ctx.gv)
-    if (got == "") { got = "any" }
+    let got = go_value_type(inner, ctx.gv)
     if (case == "None") {
       if (args.length() > 0) { return "<<UNSUPPORTED-CTOR-ARITY:None>>" }
       // item 434 (d): the zero value of the two-value struct (Ok false).
@@ -1450,10 +1455,8 @@ pub fn render_construct(ctx: GoCtx, case: Str, args: List[Str], expected: Str, a
         if (case == "Ok") { ok = side } else { err = side }
       }
     }
-    var got_ok = go_type(ok, ctx.gv)
-    if (got_ok == "") { got_ok = "any" }
-    var got_err = go_type(err, ctx.gv)
-    if (got_err == "") { got_err = "any" }
+    let got_ok = go_value_type(ok, ctx.gv)
+    let got_err = go_value_type(err, ctx.gv)
     var payload = ""
     if (args.length() > 0) { payload = args[0] }
     // item 434 (d): Ok sets OkV and the flag; Err sets ErrV, flag false.

@@ -138,3 +138,47 @@ component Matching provides mt: Matcher {
     fn wf(n) = n
   }
 }
+
+// issue #4206: a method parameter spells an Opt `*T`, the fn it is handed to
+// `RevlOpt[T]`, so the call converts it: alone, and inside a List, a Map, a
+// Result and another Opt. A parameter with no Opt in it is handed over as it is.
+fn orZero(o: Opt[Int]) -> Int { return match o { Some(n) => n, None => 0 } }
+fn deep(xs: List[Opt[Int]], m: Map[Str, Opt[Opt[Int]]], r: Result[Opt[Int], Str]) -> Int {
+  return xs.length() + (match r { Ok(o) => orZero(o), Err(e) => 0 - 1 })
+}
+
+service Optional {
+  fn one(o: Opt[Int]) -> Int
+  fn all(xs: List[Opt[Int]], m: Map[Str, Opt[Opt[Int]]], r: Result[Opt[Int], Str]) -> Int
+  fn plain(xs: List[Int]) -> Int
+}
+
+component Optionals provides opt: Optional {
+  provide opt {
+    fn one(o) = orZero(o)
+    fn all(xs, m, r) = deep(xs, m, r)
+    fn plain(xs) = keepL(xs)
+  }
+}
+
+// issue #4206: `Unit` where Go needs a type is `struct{}`: a parameter, a type
+// argument, a variant payload and a field. As a return it stays nothing.
+type Step = Done(Unit) | Todo
+type Seal = { mark: Unit }
+fn sealed(s: Seal, w: Step) -> Int { return match w { Done(u) => 1, Todo => 0 } }
+fn unitOr(o: Opt[Unit], r: Result[Unit, Str]) -> Int {
+  return (match o { Some(u) => 1, None => 0 }) + (match r { Ok(u) => 1, Err(e) => 0 })
+}
+fn noUnit() -> Int { return unitOr(None, Err("no")) }
+
+service Units {
+  fn take(u: Unit, o: Opt[Unit], r: Result[Unit, Str]) -> Int
+  fn seal(s: Seal, w: Step) -> Int
+}
+
+component Unity provides units: Units {
+  provide units {
+    fn take(u, o, r) = unitOr(o, r)
+    fn seal(s, w) = sealed(s, w)
+  }
+}

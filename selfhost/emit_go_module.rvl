@@ -19,7 +19,7 @@ use "../stdlib/list.rvl" { list_sort, list_contains }
 use "./emit_go_core.rvl" {
   Fout, GoTypeTables, collect_reserved, emit_stmts, flow_hints,
   go_extern_param_refusal, go_is_word_char, go_line, go_string, go_type,
-  go_type_words, gv_of, json_tag, listed_type_params, replace_all, set_fh,
+  go_type_words, go_value_type, gv_of, json_tag, listed_type_params, replace_all, set_fh,
   set_scan, tab, v3_field_ident, v3_ident
 }
 use "./emit_shared.rvl" { is_addsubmul, newline, node_kind, node_op, node_operands, num_str }
@@ -49,7 +49,7 @@ fn emit_generic_variant(gname: Str, spec: Any, gv: Map[Str, Str]) -> List[Str] {
     let cstruct = `${gname}${value_str(value_field(case, "name"))}`
     let payload = value_field(case, "payload")
     if (value_is_null(payload)) { out = out.push(`type ${cstruct}[${decl}] struct{}`) }
-    else { out = out.push(`type ${cstruct}[${decl}] struct { Value ${go_type(payload, gv)} }`) }
+    else { out = out.push(`type ${cstruct}[${decl}] struct { Value ${go_value_type(payload, gv)} }`) }
     out = out.push(`func (${cstruct}[${uses}]) ${marker}(${uses}) {}`)
   }
   out = out.push("")
@@ -67,7 +67,7 @@ pub fn emit_v3_types(types: Any) -> List[Str] {
       out = out.push(`type ${gname} struct {`)
       let fields = value_field(spec, "fields")
       for (field of value_keys(fields)) {
-        out = out.push(go_line(1, `${v3_field_ident(field)} ${go_type(value_field(fields, field), gv)} ${json_tag(field)}`))
+        out = out.push(go_line(1, `${v3_field_ident(field)} ${go_value_type(value_field(fields, field), gv)} ${json_tag(field)}`))
       }
       out = out.push("}")
       out = out.push("")
@@ -85,7 +85,7 @@ pub fn emit_v3_types(types: Any) -> List[Str] {
             let cstruct = `${gname}${cname}`
             let payload = value_field(case, "payload")
             if (value_is_null(payload)) { out = out.push(`type ${cstruct} struct{}`) }
-            else { out = out.push(`type ${cstruct} struct { Value ${go_type(payload, gv)} }`) }
+            else { out = out.push(`type ${cstruct} struct { Value ${go_value_type(payload, gv)} }`) }
             out = out.push(`func (${cstruct}) ${marker}() {}`)
           }
           out = out.push("")
@@ -322,7 +322,7 @@ pub fn emit_externs(externs: List[Any], gv: Map[Str, Str]) -> Eout {
       let pname = value_str(value_field(p, "name"))
       let why = go_extern_param_refusal(pname)
       if (refused == "" && why != "") { refused = `${pname} ${why}` }
-      ps = ps.push(`${pname} ${go_type(value_field(p, "type"), gv)}`)
+      ps = ps.push(`${pname} ${go_value_type(value_field(p, "type"), gv)}`)
       args = args.push(pname)
     }
     let params = ps.join(", ")
@@ -427,7 +427,7 @@ pub fn emit_functions(functions: List[Any], fr: Map[Str, Str], er: Map[Str, Str]
     let ctx = set_scan(set_fh(ctx0, scan.hints), scan)
     var ps = []
     for (p of params) {
-      ps = ps.push(`${v3_ident(value_str(value_field(p, "name")))} ${go_type(value_field(p, "type"), t.gv)}`)
+      ps = ps.push(`${v3_ident(value_str(value_field(p, "name")))} ${go_value_type(value_field(p, "type"), t.gv)}`)
     }
     let ret = go_type(value_field(fnode, "returns"), t.gv)
     var sigret = ""

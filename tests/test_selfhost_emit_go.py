@@ -1304,6 +1304,16 @@ def test_an_unpinned_generic_variant_is_named_by_the_port(emitted, reference):
     assert "<<UNSUPPORTED-GENERIC-VARIANT-UNBOUND:Nn:T>>" in emitted["emit_go_src"](ir)
 
 
+def test_an_opt_inside_a_generic_argument_is_refused_by_name(emitted, reference):
+    """Issue #4206: the one Opt argument no conversion reaches. The converted
+    shapes are `Optionals` in emit_go_corpus/comp_provide_records.rvl."""
+    ir = compile_files([str(ROOT / "tests" / "fixtures" / "emit_go_refusals"
+                             / "opt_inside_generic_argument.rvl")])
+    with pytest.raises(reference.EmitError, match="parameter `b` cannot be handed"):
+        reference.emit(ir)
+    assert "<<UNSUPPORTED-OPT-INSIDE-GENERIC:b>>" in emitted["emit_go_src"](ir)
+
+
 #: issue #3053: go has no identifier sigil a revl name cannot spell, so the
 #: reference renames a user binding that would redeclare one of the lifecycle
 #: driver's own names (`root` -> `root_`, rust's posture), including the call

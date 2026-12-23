@@ -1,0 +1,45 @@
+// issue #4206: a decode error names the parameter and the expected type, not
+// the received data. Run by test_probe_typed_args_go.py, P on go and C on py;
+// the word `odd` in the data is nowhere in the output of either process.
+//= ops.bad_tag(3) => ERROR RuntimeError: argument 0 of S.tag (`a`): the $kind is not a case of Acc
+//= ops.bad_field(3) => ERROR RuntimeError: argument 0 of S.field (`h`): acc: the $kind is not a case of Acc
+//= ops.bad_key(3) => ERROR RuntimeError: argument 0 of S.key (`m`): expected map[int64]string
+//= ops.bad_scalar(3) => ERROR RuntimeError: argument 0 of S.scalar (`n`): expected int64
+//= ops.bad_item(3) => ERROR RuntimeError: argument 0 of S.item (`xs`): a list item: the $kind is not a case of Acc
+type Acc = Pro(Int) | Sta
+type Held = { acc: Acc }
+extern pure fn raw_tag(k: Int) -> Acc = @py { return {"$kind": "odd\"tag"} }
+extern pure fn raw_key(k: Int) -> Map[Int, Str] = @py { return {"odd\"key": "v"} }
+extern pure fn raw_int(k: Int) -> Int = @py { return "odd\"text" }
+service S {
+  fn tag(a: Secret[Acc]) -> Int
+  fn field(h: Secret[Held]) -> Int
+  fn key(m: Secret[Map[Int, Str]]) -> Int
+  fn scalar(n: Secret[Int]) -> Int
+  fn item(xs: Secret[List[Acc]]) -> Int
+}
+component P provides s: S {
+  provide s {
+    fn tag(a) { return 1 }
+    fn field(h) { return 1 }
+    fn key(m) { return 1 }
+    fn scalar(n) { return 1 }
+    fn item(xs) { return 1 }
+  }
+}
+service Ops {
+  fn bad_tag(k: Int) -> Int
+  fn bad_field(k: Int) -> Int
+  fn bad_key(k: Int) -> Int
+  fn bad_scalar(k: Int) -> Int
+  fn bad_item(k: Int) -> Int
+}
+component C requires s: S provides ops: Ops {
+  provide ops {
+    fn bad_tag(k) { return s.tag(raw_tag(k)) }
+    fn bad_field(k) { return s.field({ acc: raw_tag(k) }) }
+    fn bad_key(k) { return s.key(raw_key(k)) }
+    fn bad_scalar(k) { return s.scalar(raw_int(k)) }
+    fn bad_item(k) { return s.item([raw_tag(k)]) }
+  }
+}

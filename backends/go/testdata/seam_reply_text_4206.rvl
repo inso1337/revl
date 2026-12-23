@@ -1,0 +1,45 @@
+// issue #4206: seam_error_text_4206.rvl for a reply, with P on go between Raw and C,
+// which are on py in a process each.
+//= ops.bad_tag(3) => ERROR RuntimeError: panic: the reply of S.tag: the $kind is not a case of Acc
+//= ops.bad_key(3) => ERROR RuntimeError: panic: the reply of S.key: expected map[int64]string
+//= ops.bad_scalar(3) => ERROR RuntimeError: panic: the reply of S.scalar: expected int64
+type Acc = Pro(Int) | Sta
+extern pure fn raw_tag(k: Int) -> Acc = @py { return {"$kind": "odd\"tag"} }
+extern pure fn raw_key(k: Int) -> Map[Int, Str] = @py { return {"odd\"key": "v"} }
+extern pure fn raw_int(k: Int) -> Int = @py { return "odd\"text" }
+service S {
+  fn tag(k: Int) -> Secret[Acc]
+  fn key(k: Int) -> Secret[Map[Int, Str]]
+  fn scalar(k: Int) -> Secret[Int]
+}
+component Raw provides s: S {
+  provide s {
+    fn tag(k) { return raw_tag(k) }
+    fn key(k) { return raw_key(k) }
+    fn scalar(k) { return raw_int(k) }
+  }
+}
+service Mid {
+  fn mid_tag(k: Int) -> Int
+  fn mid_key(k: Int) -> Int
+  fn mid_scalar(k: Int) -> Int
+}
+component P requires s: S provides mid: Mid {
+  provide mid {
+    fn mid_tag(k) { let got = s.tag(k) return k }
+    fn mid_key(k) { let got = s.key(k) return k }
+    fn mid_scalar(k) { let got = s.scalar(k) return k }
+  }
+}
+service Ops {
+  fn bad_tag(k: Int) -> Int
+  fn bad_key(k: Int) -> Int
+  fn bad_scalar(k: Int) -> Int
+}
+component C requires mid: Mid provides ops: Ops {
+  provide ops {
+    fn bad_tag(k) { return mid.mid_tag(k) }
+    fn bad_key(k) { return mid.mid_key(k) }
+    fn bad_scalar(k) { return mid.mid_scalar(k) }
+  }
+}

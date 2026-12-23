@@ -338,14 +338,12 @@ def test_go_runs_a_service_over_the_generic_variant_like_py():
         py_message, message)
 
 
-def test_the_placement_bridge_refuses_a_generic_variant_by_name():
-    # The bridge codecs are per declared type; a generic variant has one wire
-    # shape per instantiation, so the bridge names it instead of emitting a
-    # `_revlEncodeMb(v Mb)` that does not build.
-    with pytest.raises(go_emit.EmitError) as err:
-        go_emit.emit_placement(_component_ir())
-    assert "type 'Mb[T]' is not lowerable on the go placement bridge" in str(
-        err.value)
+def test_the_placement_bridge_carries_a_generic_variant():
+    # One codec per declared type takes one codec per type parameter (issue
+    # #4206); test_probe_typed_args_go.py runs the bridge.
+    bridge = go_emit.emit_placement(_component_ir())
+    assert "func _revlDecodeMb[T any](_cT _revlDecoder[T])" in bridge
+    assert "_revlDecodeMb(_revlDecPlain[int64])" in bridge
 
 
 UNPINNED = """\
