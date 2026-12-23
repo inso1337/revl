@@ -33,7 +33,7 @@ _spec = importlib.util.spec_from_file_location("revl_rust_emit_2907", BACKEND / 
 emit = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(emit)
 
-DOC = ROOT / "tests" / "fixtures" / "emit_rust_corpus" / "pub_borrow_wrapper.rvl"
+DOC = ROOT / "tests" / "fixtures" / "rust_pub_borrow" / "pub_borrow_wrapper.rvl"
 
 
 @pytest.fixture(scope="module")

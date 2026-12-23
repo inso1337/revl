@@ -7540,6 +7540,11 @@ class _V3Ctx:
         # wraps exactly the edges the declaration boxed.
         self.boxed_cases, self.boxed_fields = (
             analyses.boxed_cases, analyses.boxed_fields)
+        self._index_types()
+
+    def _index_types(self) -> None:
+        """Fill `record_by_fields`, `case_adt` and `case_payload` from the
+        declarations; a field-set or case name two types share maps to None."""
         for name, spec in self.types.items():
             _ident(name, "type name")
             if spec.get("kind") == "record":
@@ -10264,6 +10269,22 @@ def _emit_v3_tests(tests: list, types: dict, functions: list, externs: list,
     return out
 
 
+def _v3_lifecycle_test_name(test: dict, used: set) -> str:
+    """The `#[test] fn` name of the lifecycle test `test`, bumped past every
+    name in `used` and added to it."""
+    base = _snake(test.get("name") or "lifecycle")
+    base = re.sub(r"[^A-Za-z0-9_]", "_", base)
+    if not base or base[0].isdigit():
+        base = "lifecycle_" + base
+    name = f"revl_lifecycle_{base}"
+    counter = 0
+    while name in used:
+        counter += 1
+        name = f"revl_lifecycle_{base}_{counter}"
+    used.add(name)
+    return name
+
+
 def _emit_v3_lifecycle_tests(tests: list, types: dict, functions: list,
                              externs: list, services: dict,
                              components: list,
@@ -10323,16 +10344,7 @@ def _emit_v3_lifecycle_tests(tests: list, types: dict, functions: list,
         # one raw (`_string` called exactly once, at each downstream site)
         # closes that residual case without reopening the printable one.
         where = f'lifecycle test "{test["name"]}"'
-        base = _snake(test.get("name") or "lifecycle")
-        base = re.sub(r"[^A-Za-z0-9_]", "_", base)
-        if not base or base[0].isdigit():
-            base = "lifecycle_" + base
-        name = f"revl_lifecycle_{base}"
-        counter = 0
-        while name in used:
-            counter += 1
-            name = f"revl_lifecycle_{base}_{counter}"
-        used.add(name)
+        name = _v3_lifecycle_test_name(test, used)
         out.append("#[test]")
         out.append(f"fn {name}() {{")
         out.append("    // drives the composition on a real cordis-rs context and")

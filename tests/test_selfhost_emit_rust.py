@@ -128,6 +128,10 @@ from revl import compile_files  # noqa: E402
 sys.path.insert(0, str(ROOT / "tests"))
 
 CORPUS_DIR = ROOT / "tests" / "fixtures" / "emit_rust_corpus"
+# issue #2907: a `pub` fn with a read-only List or Str param is an owned wrapper
+# over a borrowing fn. Kept out of `CORPUS_DIR`, which is a scoring corpus, and
+# compared whole by its own test below.
+PUB_BORROW_DOC = ROOT / "tests" / "fixtures" / "rust_pub_borrow" / "pub_borrow_wrapper.rvl"
 CORPUS = [
     "arith.rvl",     # bounded int/int32, / widening, %, comparisons, unary, ??
     "float_pub.rvl", # finite Float literals/arithmetic, Int->Float widening, pub fn
@@ -144,8 +148,6 @@ CORPUS = [
                     #   owned while its read-only sibling is still lent
     "return_moves.rvl",  # issue #2905: a name read once in a `return` moves;
                     #   a second read or an arrow capture still clones
-    "pub_borrow_wrapper.rvl",  # issue #2907: a `pub` fn with a read-only List
-                    #   or Str param is an owned wrapper over a borrowing fn
     "branch_edges.rvl",  # conditional targets, explicit widening, escape/void branches
     "component_edges.rvl",  # pure blocks, idempotence, scalar config/Option bridge
     "bitwise.rvl",  # Int32 bitwise & | ^ << >> and unary ~ (item 366, item 391 self-host port)
@@ -600,8 +602,8 @@ def test_str_borrow_boundaries_build_and_run(emitted, reference, tmp_path, backe
     ir = compile_files([str(CORPUS_DIR / rel) for rel in
                         ("borrow_boundaries.rvl", "borrow_shadowing.rvl",
                          "lengths.rvl", "branch_edges.rvl",
-                         "list_borrow_per_param.rvl", "return_moves.rvl",
-                         "pub_borrow_wrapper.rvl")])
+                         "list_borrow_per_param.rvl", "return_moves.rvl")]
+                       + [str(PUB_BORROW_DOC)])
     src = (reference.emit(ir) if backend == "reference"
            else emitted["emit_rust_src"](ir))
     bench = _load_bench_rust()
@@ -842,6 +844,13 @@ def test_selfhosted_emitter_checked_arith_read_matches_reference(emitted, refere
     this test compares the whole document byte for byte itself."""
     ir = compile_files(
         [str(ROOT / "tests" / "fixtures" / "emit_py_corpus" / "checked_arith_read.rvl")])
+    assert emitted["emit_rust_src"](ir) == reference.emit(ir)
+
+
+def test_selfhosted_emitter_pub_borrow_wrapper_matches_reference(emitted, reference):
+    """issue #2907: the owned `pub` wrapper and the borrowing function behind it,
+    byte for byte over the whole document."""
+    ir = compile_files([str(PUB_BORROW_DOC)])
     assert emitted["emit_rust_src"](ir) == reference.emit(ir)
 
 
