@@ -1502,6 +1502,7 @@
    "tests/fixtures/emit_wasm_corpus/recupdate.rvl",
    "tests/fixtures/emit_wasm_refusals/bool_interpolation.rvl",
    "tests/fixtures/emit_wasm_refusals/empty_template.rvl",
+   "tests/fixtures/emit_wasm_refusals/field_read_on_int.rvl",
    "tests/fixtures/emit_wasm_refusals/nested_empty_list.rvl",
    "tests/fixtures/emit_wasm_refusals/ui_transaction_unit.rvl",
    "tests/fixtures/emit_wasm_refusals/untyped_empty_list.rvl",

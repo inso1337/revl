@@ -507,6 +507,8 @@ def test_a_reader_helper_is_pulled_alone(emitted, reference, tmp_path, source, h
     ("index_of_no_equality_inferred.rvl",
      "indexOf is not lowerable on this tier yet for List .* 'List\\[Point\\]'",
      "<<UNSUPPORTED-BUILTIN:indexOf>>"),
+    ("field_read_on_int.rvl", "field access on non-record type 'Int'",
+     "<<UNSUPPORTED-FIELD:Int.x>>"),
     ("total_form_record_field.rvl", "unsupported builtin method 'checked_div_trunc'",
      "<<UNSUPPORTED-BUILTIN-TYPE:checked_div_trunc>>"),
     ("total_form_inferred_nested.rvl", "unsupported builtin method 'checked_div_trunc'",
@@ -516,8 +518,7 @@ def test_reader_and_total_division_refusals_are_named(emitted, reference, name, 
     """What the reference REFUSES in the reader and total-form families has no
     bytes to agree with; the port names each one and pulls in no index helper:
     `indexOf` over a List whose element has no equality on this tier (lowered,
-    and inferred at a `let`), a needle narrower than the List's element, a Str
-    ordered against a non-Str, and a total form where lowering the value around
+    and inferred at a `let`), a field read on a scalar, and a total form where lowering the value around
     it infers a type (a record literal field, and the nested sites)."""
     ir = compile_files([str(ROOT / "tests" / "fixtures" / "emit_wasm_refusals" / name)])
     with pytest.raises(reference.EmitError, match=reason):

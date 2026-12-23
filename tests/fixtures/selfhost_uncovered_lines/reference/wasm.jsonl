@@ -68,15 +68,15 @@
 
 ["reason", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "Remaining arms cover invalid/void operand refusals and legacy List +. Float numeric operations are covered by float_scalar.rvl and Str ordering by readers.rvl; the frontend rejects a Str ordered against a non-Str, so that refusal is reached only by a retyped IR in tests/test_selfhost_emit_wasm.py, and equality over a record by emit_wasm_refusals/operand_type_sites.rvl. The frontend rejects List + (only numeric or Str +). Item 458 short-circuit lowering is reached by shortcircuit.rvl and arith.rvl; its void-operand refusal stays unrun."]
 
-["function", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "_V3Emitter._bin_expr", 12, 12]
+["function", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "_V3Emitter._bin_expr", 13, 13]
 
 ["reason", "remaining-assembly-paths-detect-in-file-test-name", "Remaining assembly paths detect in-file test name collisions and emit the test and `@wasm` extern function blocks, both deferred by the oracle. Every demand-driven helper is now appended by a corpus document: Float formatting, k-ary concatenation, and the readers (readers.rvl)."]
 
 ["function", "remaining-assembly-paths-detect-in-file-test-name", "_V3Emitter.emit", 7, 7]
 
-["reason", "remaining-branches-are-checked-division-indexof-split-join", "Remaining branches are refusals only: a receiver type the frontend already rejects for the method (length/push/concat/slice/charAt/charCodeAt/codepoint_at/to_str/to_char/startsWith/split/join/the classifiers, and a start index on a Bytes indexOf), the Map operations this backend rejects, a total form whose expected type is not a tagged union, and the unknown-method fallback of the lowering (the inference one is reached by emit_wasm_refusals/total_form_*.rvl). The lowering arms are all reached: checked division by checked_div.rvl, indexOf/split/join/to_char and the classifiers by readers.rvl, and the frontend-accepted indexOf refusals by emit_wasm_refusals/index_of_*.rvl."]
+["reason", "remaining-branches-are-checked-division-indexof-split-join", "Remaining branches are refusals only: a receiver type the frontend already rejects for the method (length/push/concat/slice/charAt/charCodeAt/codepoint_at/to_str/to_char/startsWith/split/join/the classifiers, and a start index on a Bytes indexOf), the Map operations this backend rejects, a total form whose expected type is not a tagged union, and the unknown-method fallback of the lowering (the inference one is reached by emit_wasm_refusals/total_form_*.rvl). The lowering arms are all reached: checked division by checked_div.rvl, indexOf/split/join/to_char and the classifiers by readers.rvl, and the frontend-accepted indexOf refusals by emit_wasm_refusals/index_of_*.rvl. An indexOf needle of another width is rejected by the frontend, so that refusal is reached only by a retyped IR in tests/test_selfhost_emit_wasm.py."]
 
-["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_expr", 17, 17]
+["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_expr", 18, 18]
 
 ["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_type", 13, 13]
 
@@ -138,7 +138,7 @@
 
 ["function", "remaining-none-fallbacks-handle-unsupported-comparison-width", "_bin_instr", 2, 2]
 
-["reason", "remaining-paths-accept-legacy-length-ir-or-reject", "Remaining paths accept legacy .length IR or reject absent and void fields. Current source List/Str length calls lower through len/builtin, not this legacy field spelling. A field read on a non-record is refused by emit_wasm_refusals/field_read_on_result.rvl."]
+["reason", "remaining-paths-accept-legacy-length-ir-or-reject", "Remaining paths accept legacy .length IR or reject absent and void fields. Current source List/Str length calls lower through len/builtin, not this legacy field spelling. A field read on a non-record is refused by emit_wasm_refusals/field_read_on_int.rvl."]
 
 ["function", "remaining-paths-accept-legacy-length-ir-or-reject", "_V3Emitter._field_expr", 3, 3]
 

@@ -9599,10 +9599,9 @@ fn mth_type_verdict(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx,
     var bound = ct_crossing(s) ? "" : tk_solid(s.bindTy, env)
     if (bound == "") { bound = tk_solid(ct_stmt_req_ret(s.e, cx), env) }
     if (bound == "" && !ct_crossing(s)) { bound = r.ty }
+    if (bound != "") { next = tenv_put(env, s.bind, bound) }
     // an untyped binding hides the type of an earlier one that has left scope
-    if (bound != "" || tenv_get(env, s.bind) != "") {
-      next = tenv_put(env, s.bind, bound)
-    }
+    else if (tenv_get(env, s.bind) != "") { next = tenv_put(env, s.bind, "") }
     next = hv_bind(next, s)
   }
   return mth_type_verdict(body, i + 1, next, cx, ret, mname, fallback)
