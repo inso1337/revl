@@ -3037,8 +3037,10 @@ class _Driver:
         print("== load composition ==")
         await self._load(self.ir, module)
         paths = [Path(f).resolve() for f in files]
-        print(f"\n== watching {', '.join(p.name for p in paths)} — edit a source; Ctrl-C to quit ==")
+        # read before the line below says the watch is on, so an edit made as
+        # soon as it is printed is seen
         seen = {p: p.stat().st_mtime_ns for p in paths if p.exists()}
+        print(f"\n== watching {', '.join(p.name for p in paths)} — edit a source; Ctrl-C to quit ==")
         loop = asyncio.get_running_loop()
         stop = asyncio.Event()
         try:
