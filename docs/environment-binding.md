@@ -115,11 +115,55 @@ A precedence ("the file for defaults, variables for overrides") was
 considered and not taken: a reviewer reading the host invocation should see
 exactly one source per field.
 
-`from env` is legal only in a `boot` component, for the reason a bound is. The
-grammar also reserves `from arg "--flag"` for a program flag; `revl run` does
-not pass program flags yet, so such a field is unset there. A `Secret[T]` field
-may never be `from arg`: a command line is visible to every process of the
-account, so that spelling is refused when the file is compiled.
+`from env` is legal only in a `boot` component, for the reason a bound is. So
+is `from arg "--flag"`, a program flag (below). A `Secret[T]` field may never
+be `from arg`: a command line is visible to every process of the account, so
+that spelling is refused when the file is compiled.
+
+### Program flags
+
+A field declared `from arg "--flag"` takes its value from the program's own
+command line: everything after `--` on `revl run` and `revl serve`.
+
+```revl
+service Env { fn profile() -> Str }
+
+boot component Launch provides env: Env {
+  config {
+    profile: Str in ["dev", "prod"] = "dev" from arg "--profile",
+    verbose: Bool = false from arg "--verbose",
+  }
+  provide env { fn profile() = config.profile }
+}
+```
+
+```
+revl run app.rvl -- --profile prod --verbose
+revl serve --http app.rvl -- --profile=prod
+revl run app.rvl -- --help
+```
+
+`--name value` and `--name=value` are accepted, and a bare `--name` for a
+`Bool` field means `true` (`--name=false` gives `false`). The text is typed and
+bounded exactly as a variable's is, and a flag that is not given leaves its
+field at the default; with no default, the boot is refused naming the flag.
+Before anything loads, these are refused with code `CONFIG_SOURCE`, naming
+flags and positions but never a value:
+
+- a flag the contract does not declare; the sentence names the declared flags;
+- a flag given twice, a flag with no value, or a word that is not a flag.
+
+A declared flag name a command line cannot carry (it is `--` then letters,
+digits, `_` and `-`, and never `--help` or `-h`), or one flag declared by two
+fields, is refused when the file is compiled, at the field's line.
+
+`-- --help` (or `-h`) lists the declared flags with their types, bounds and
+defaults, and boots nothing; after a flag that takes a value it is that
+value instead (`-- --note -h`). The first `--` after a source file starts the
+program's words, so `revl run --plan -- app.rvl` still ends revl's options. A program flag given before `--` (`revl run app.rvl
+--profile prod`) is not one of revl's options, so it is refused with a pointer
+to `--`. The composition's file list stays the host's: choosing a different
+file from a flag is done in the program, by reading the field.
 
 Only the declared names are read: program code has no way to read the process
 environment. Host bodies are trusted code and can still read it themselves.

@@ -1030,8 +1030,8 @@ boot component HarnessBoot provides env: Env {
   name, type, optional bound, optional default, optional source. `revl run`
   reads only the declared variables, with the same type, bound and default
   rules, and refuses a field that also arrives through the `--env` file.
-  `from arg "--flag"` is reserved for a program flag; a `Secret[T]` field may
-  not be `from arg`. `from`, `env`, `arg` and `not` are contextual in this slot
+  `from arg "--flag"` reads a program flag, given after `--` on `revl run` and
+  `revl serve`; a `Secret[T]` field may not be `from arg`. `from`, `env`, `arg` and `not` are contextual in this slot
   only, and a source is legal only in a boot component.
 - **At most one** boot component per composition (two contracts cannot both be
   the exhaustive one), and a boot component **cannot be spawned** (a spawn's
