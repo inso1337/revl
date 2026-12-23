@@ -150,6 +150,11 @@
 //        and `post_json_streamed`. A vendored copy under the old stamp cannot
 //        read a server-sent-events reply as it arrives, so its author is still
 //        writing the request as a host `@py` body.
+//  19 -> `stdlib/list.rvl` gains the stable sort by key (issue #4146):
+//        `list_sort_by_int` and `list_sort_by_str`. A vendored copy under the
+//        old stamp sorts only `List[Str]`, so its author is still hand-writing
+//        one sort per record type. The same step adds `stdlib/int.rvl` (issue
+//        #4147): `int_min`, `int_max`, `int_abs` and `int_clamp`.
 pub fn stdlib_version() -> Str {
-  return "18"
+  return "19"
 }

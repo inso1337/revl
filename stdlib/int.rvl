@@ -1,0 +1,39 @@
+// The revl stdlib INT module (issue #4147, docs/stdlib-int.md).
+//
+// The four small `Int` helpers every port writes again: the smaller of two, the
+// larger of two, the magnitude, and a value held inside a range. Pure revl over
+// `<`, `>` and unary minus, first-order and not generic, so it compiles and runs
+// on EVERY backend (py/ts/rs/go/java/wasm), executed on each by
+// tests/test_int_stdlib.py. It is its own module, not part of stdlib/list.rvl,
+// so a file that needs only these does not import generic or function-taking
+// helpers that the java and wasm tiers refuse.
+//
+//     use "stdlib/int.rvl" { int_min, int_max, int_abs, int_clamp }
+
+// The smaller of `a` and `b`. Total.
+pub fn int_min(a: Int, b: Int) -> Int {
+  if (b < a) { return b }
+  return a
+}
+
+// The larger of `a` and `b`. Total.
+pub fn int_max(a: Int, b: Int) -> Int {
+  if (b > a) { return b }
+  return a
+}
+
+// The magnitude of `a`. The smallest `Int` (-2^63) has no positive counterpart
+// in range, so `int_abs` of it FAULTS with `revl: Int overflow`, as any other
+// arithmetic that leaves the range does (docs/arithmetic.md); on wasm the fault
+// is a trap without a message. Every other `Int` answers.
+pub fn int_abs(a: Int) -> Int {
+  if (a < 0) { return -a }
+  return a
+}
+
+// `x` held inside `lo..hi`, both ends included. Total. When the range is empty
+// (`lo > hi`) the answer is `hi`, whatever `x` is: the lower bound is applied
+// first and the upper bound last, `int_min(int_max(x, lo), hi)`.
+pub fn int_clamp(x: Int, lo: Int, hi: Int) -> Int {
+  return int_min(int_max(x, lo), hi)
+}
