@@ -1,0 +1,38 @@
+// A call to a function with no result, used as a value. The frontend accepts
+// each of these; the reference refuses them by name ("cannot bind a void
+// expression", "void expression used as an argument", "record field .. is
+// void", "list element is void", "void operand in unary expression"), and the
+// port names each site.
+//
+// The last two are different: for `return note(n)` the reference emits a bare
+// `return` and leaves the call out of the module. The port does not mirror
+// that; it names the site.
+type Point = { x: Int, y: Int }
+
+fn note(n: Int) { }
+
+fn take(u: Int) -> Int { return u }
+
+fn bound(n: Int) -> Int {
+  let u = note(n)
+  return n
+}
+
+fn bound_match(n: Int, o: Opt[Int]) -> Int {
+  let u = match o { Some(v) => note(v), None => note(n) }
+  return n
+}
+
+fn argument(n: Int) -> Int { return take(note(n)) }
+
+fn field(n: Int) -> Point { return { x: note(n), y: 1 } }
+
+fn updated(n: Int, p: Point) -> Point { return { p | x = note(n) } }
+
+fn element(n: Int) -> List[Int] { return [note(n)] }
+
+fn negated(n: Int) -> Int { return -note(n) }
+
+fn returned(n: Int) -> Int { return note(n) }
+
+fn returned_bare(n: Int) { return note(n) }
