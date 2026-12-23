@@ -201,11 +201,10 @@ def test_a_nesting_past_the_depth_cap_is_a_port_only_miss(emitted, tmp_path, mon
     key = unit_cache.unit_key(text, str(unit))
     got = emitted["unit_key"](text, str(unit), unit_cache.compiler_digest(), os.getcwd())
     program = unit_cache._Encoder().value(revl_parser.Parser(text, str(unit)).parse())
-    deep: object = 1
-    for _ in range(2000):
-        deep = [deep]
-    program["n"][1]["filename"] = deep
+    program["n"][1]["filename"] = "<deep>"  # spliced below: 3.11's json.dumps recurses
     blob = json.dumps({"key": key, "program": program}, separators=(",", ":"))
+    assert blob.count('"<deep>"') == 1
+    blob = blob.replace('"<deep>"', "[" * 2000 + "1" + "]" * 2000)
     assert _reference_hit(tmp_path, blob, key)
     assert emitted["entry_hit"](blob, len(blob.encode()), got, CLASSES, FROZEN) is False
 
