@@ -7458,7 +7458,6 @@ def _assert_message_is_str(stmt, type_env: dict, types: dict, filename: str) -> 
         raise mismatch(filename, getattr(message, "line", 0) or getattr(stmt, "line", 0),
                        "`assert` message", "Str", t)
 
-
 # ------------------------------------- item 485: `List` index bounds (#938)
 #
 # `["a"][5]`, and `xs[0 - 1]` with `xs` a list literal in scope, are indexes

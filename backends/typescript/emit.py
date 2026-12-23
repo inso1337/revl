@@ -4643,7 +4643,6 @@ def _ts_assert_message(node: dict, ctx, holds: str) -> str:
     return (f' + (({holds}) ? "" : "\\n  message: " + ('
             f'{_expr(message, ctx)}))')
 
-
 _TS_INT_ARITH = {
     "div_trunc": "revlDivTrunc",
     "div_floor": "revlDivFloor",

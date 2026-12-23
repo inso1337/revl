@@ -6115,7 +6115,6 @@ def _emit_assert(node: dict, out: "_Lines", indent: int, prefix: str = "") -> No
     shown = repr(prefix + _assert_head(node, node.get("source") or rendered))
     out.add(indent, f"assert {rendered}, {shown}{_assert_message_suffix(node)}")
 
-
 def _assert_message_suffix(node: dict) -> str:
     """`assert cond, msg`: the Python text appending the author's message to
     the failure text, or empty when the step has none. It sits in the
