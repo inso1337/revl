@@ -51,6 +51,7 @@ from .refusal import refusals
 from . import lifecycle
 from . import diagnostics
 from . import taint
+from . import _run_outcome
 from . import why_runtime
 from ._run_backends import KNOWN_BACKENDS, RUNNABLE_BACKENDS  # noqa: F401 - re-exported
 
@@ -1490,6 +1491,9 @@ class _Driver:
         # (at boot or at teardown), in transition order, so the run's exit
         # code can say the composition failed and name them.
         self._failed_fibers: list[str] = []
+        # issue #4128: components left PENDING behind a FAILED one -> the
+        # failed component(s) each waits on.
+        self._blocked: dict[str, list[str]] = {}
 
     # -- backwards replay (docs/replay.md) ---------------------------------
 
@@ -2252,6 +2256,19 @@ class _Driver:
         # the `_revl_transport_fault` marker and only when the named provider is
         # live, so a run with no such fault is byte-identical.
         await self._withdraw_transport_faulted()
+        self._note_blocked()
+
+    def _note_blocked(self) -> None:
+        """Issue #4128: remember the components PENDING behind a FAILED one.
+        Read once a load has settled, because teardown (or a withdrawal)
+        disposes the waiting fibers and the state is gone."""
+        states = {name: self.FiberState(fiber.state).name
+                  for name, fiber in self.fibers.items()}
+        failed = [name for name, state in states.items() if state == "FAILED"]
+        if failed:
+            self._blocked.update(_run_outcome.waits_on_failed(
+                self.ir, failed,
+                [name for name, state in states.items() if state == "PENDING"]))
 
     def _arm_liveness_monitor(self) -> None:
         """Create and start the production silence observer for the generation
@@ -2925,12 +2942,11 @@ class _Driver:
         FAILED (at boot or at teardown) or an inverse that failed to replay is
         not a success -- the caller reads the exit code as exactly that, so
         return nonzero and name what failed on stderr (the `cause` line above
-        already carries the error itself)."""
+        already carries the error itself). A component left PENDING behind a
+        FAILED one is named with it (issue #4128)."""
         if not self._failed_fibers and not self._compensation_residue:
             return 0
-        problems = []
-        if self._failed_fibers:
-            problems.append("component(s) FAILED: " + ", ".join(self._failed_fibers))
+        problems = _run_outcome.describe(self._failed_fibers, self._blocked)
         if self._compensation_residue:
             names = sorted({r.get("component") for r in self._compensation_residue
                             if isinstance(r, dict) and r.get("component")})
