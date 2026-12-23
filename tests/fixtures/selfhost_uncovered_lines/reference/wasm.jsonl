@@ -66,7 +66,7 @@
 
 ["function", "refuse-ui-transaction-units-fail-closed-frontend-absent", "_refuse_ui_transaction_units", 2, 2]
 
-["reason", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "Remaining arms cover invalid/void operand refusals and legacy List +. Float numeric operations are covered by float_scalar.rvl and Str ordering by readers.rvl; a Str ordered against a non-Str is refused by emit_wasm_refusals/str_ordering_mixed.rvl, and equality over a record by emit_wasm_refusals/operand_type_sites.rvl. The frontend rejects List + (only numeric or Str +). Item 458 short-circuit lowering is reached by shortcircuit.rvl and arith.rvl; its void-operand refusal stays unrun."]
+["reason", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "Remaining arms cover invalid/void operand refusals and legacy List +. Float numeric operations are covered by float_scalar.rvl and Str ordering by readers.rvl; the frontend rejects a Str ordered against a non-Str, so that refusal is reached only by a retyped IR in tests/test_selfhost_emit_wasm.py, and equality over a record by emit_wasm_refusals/operand_type_sites.rvl. The frontend rejects List + (only numeric or Str +). Item 458 short-circuit lowering is reached by shortcircuit.rvl and arith.rvl; its void-operand refusal stays unrun."]
 
 ["function", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "_V3Emitter._bin_expr", 12, 12]
 

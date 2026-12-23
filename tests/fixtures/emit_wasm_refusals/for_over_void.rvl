@@ -1,8 +1,10 @@
-// `for (x of g())` where `g` has no result. The frontend accepts it; the
+// `for (x of g())` where `g` declares no result. The frontend refuses it when
+// `g` returns nothing (issue #4161), and accepts this `g`, which returns a value
+// it does not declare. This tier reads the declaration alone: the
 // reference refuses it ("`for .. of` iterates a List, got None"). The port
 // walked the missing value as a list and emitted the loop with no marker; it
 // names the site now.
-fn note(n: Int) { }
+fn note(n: Int) { return n }
 
 fn walked(n: Int) -> Int {
   var k = 0

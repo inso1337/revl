@@ -68,6 +68,10 @@ from .typecheck import (
     infer_ir_memo,
     infer_ir_memo_active,
     infer_ir,
+    refuse_mixed_list,
+    refuse_mixed_list_node,
+    refuse_no_result,
+    refuse_no_result_node,
     mismatch,
     pin_hole,
     null_error,
@@ -2587,6 +2591,31 @@ def _lower_fns(program: Program, filename: str, types: dict | None = None,
     return fns
 
 
+def _returns_a_value(body) -> bool:
+    """Whether a statement list holds a `return` that carries an expression."""
+    for stmt in body or ():
+        if isinstance(stmt, ReturnStmt):
+            if stmt.expr is not None:
+                return True
+        elif isinstance(stmt, IfStmt):
+            if _returns_a_value(stmt.then) or _returns_a_value(stmt.otherwise):
+                return True
+        elif isinstance(stmt, (WhileStmt, ForStmt)):
+            if _returns_a_value(stmt.body):
+                return True
+    return False
+
+
+def _declares_no_result(decl) -> bool:
+    """Whether a call of `decl` has nothing to give (issue #4161): a `fn` that
+    declares no result type and never writes `return e`. One that does write it
+    has a result the declaration does not state, and an `extern` with no result
+    type returns whatever its host body returns (HOST-METHOD, roadmap 75(b));
+    both stay unknown."""
+    return (isinstance(decl, FnDecl) and decl.returns is None
+            and not _returns_a_value(decl.body))
+
+
 def _signature_table(program: Program, types: dict | None = None) -> dict:
     """{name: {"params": [type...], "returns": type|None, "tparams": set}} for
     fns + externs.
@@ -2633,6 +2662,7 @@ def _signature_table(program: Program, types: dict | None = None) -> dict:
             "tparams": tparams,
             "defaults": defaults,
             "required": required,
+            "no_result": _declares_no_result(decl),
         }
         # issue #3004: a default expression belongs to the CALLEE's module, so
         # it resolves its bare names in the callee's namespace (a private
@@ -7862,6 +7892,9 @@ def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: l
             # this local instead (issue #2590).
             type_env[stmt.name] = inferred
             actual_declared = None
+            refuse_mixed_list(stmt.value, type_env, types, filename)
+            refuse_no_result(stmt.value, inferred, type_env, types, filename,
+                             f"`let {stmt.name}`")
         lowered_value = _lower_pure_expr(stmt.value, scope, callables, alias_fns, filename, type_env, types)
         # an annotated `let x: Float = 3` is a coercion site too (docs/arithmetic.md)
         _mark_widen(declared, actual_declared, lowered_value)
@@ -7927,6 +7960,8 @@ def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: l
             refuse_nested_widening(
                 value, declared, inferred, type_env, types, filename,
                 f"assignment to `{stmt.name}` (a `{render_type(declared)}` variable)")
+        refuse_no_result(value, inferred, type_env, types, filename,
+                         f"assignment to `{stmt.name}`", declared)
         if inferred is not None and declared is None:
             type_env[stmt.name] = inferred
         lowered_value = _lower_pure_expr(value, scope, callables, alias_fns, filename, type_env, types)
@@ -7997,6 +8032,9 @@ def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: l
         if iter_diag is not None and parse_type(iter_diag)[0] != "List":
             raise RevlError(filename, stmt.line,
                             f"`for ... of` iterates a `List[...]`, got `{render_type(iter_diag)}`")
+        refuse_mixed_list(stmt.iterable, type_env, types, filename)
+        refuse_no_result(stmt.iterable, iter_diag, type_env, types, filename,
+                         "the iterable of `for`")
         iterable = _lower_pure_expr(stmt.iterable, scope, callables, alias_fns, filename, type_env, types)
         inner_scope = dict(scope)
         inner_type_env = dict(type_env)
@@ -11157,6 +11195,22 @@ def _refuse_block_arm_stmt(stmt, filename: str):
     )
 
 
+def _refuse_no_value(value, t: str | None, env: Env, stmt) -> None:
+    """Issue #4161: an assignment takes a value, and a call with no result has
+    none. `t` is the inferred type of the lowered `value`."""
+    refuse_no_result_node(value, t, env.type_env, env.types, env.services,
+                          env.filename, stmt.line, f"assignment to `{stmt.name}`")
+
+
+def _refuse_untyped_let(value, t: str | None, env: Env, stmt) -> None:
+    """Issue #4161: the initialiser of a `let` with no annotation, in a
+    component body. The `fn` body's twin is in `_lower_pure_stmt`."""
+    refuse_mixed_list_node(value, env.type_env, env.types, env.services,
+                           env.filename, stmt.line)
+    refuse_no_result_node(value, t, env.type_env, env.types, env.services,
+                          env.filename, stmt.line, f"`let {stmt.name}`")
+
+
 def _lower_component_block_arm(expr, env: Env, scope: dict[str, str],
                                callables: set, pure_only: bool = False) -> dict:
     """Lower a statement-block match arm (`=> { let x = …; expr }`) inside a
@@ -11197,6 +11251,7 @@ def _lower_component_block_arm(expr, env: Env, scope: dict[str, str],
                 inferred = infer_ir(value, env.type_env, env.types, env.services)
                 if inferred is not None:
                     env.type_env[safe] = inferred
+                _refuse_untyped_let(value, inferred, env, st)
             stmts.append({"step": "let", "name": safe, "value": value,
                           "mutable": bool(st.mutable)})
         tail = _lower_component_pure_expr(expr.tail, env, inner, callables, pure_only)
@@ -12221,6 +12276,7 @@ def _lower_component_setup_stmt(stmt, env: Env, scope: dict[str, str], callables
         value = _lower_component_pure_expr(stmt.value, env, scope, callables,
                                            pure_only=True)
         inferred = _sweep(value, stmt.line)
+        _refuse_untyped_let(value, inferred, env, stmt)
         if inferred is not None:
             env.type_env[safe] = inferred
         _note_provision_alias(safe, value, env)
@@ -12248,7 +12304,7 @@ def _lower_component_setup_stmt(stmt, env: Env, scope: dict[str, str], callables
             stmt.op[:-1], ExprVar(stmt.name, stmt.line), stmt.value, stmt.line)
         value = _lower_component_pure_expr(assigned, env, scope, callables,
                                            pure_only=True)
-        _sweep(value, stmt.line)
+        _refuse_no_value(value, _sweep(value, stmt.line), env, stmt)
         out.append({"step": "assign", "name": scope[stmt.name], "value": value})
     elif isinstance(stmt, ExprStmt):
         expr = _lower_component_pure_expr(stmt.expr, env, scope, callables,
@@ -16850,8 +16906,10 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                 env.type_env[safe] = ms.type
                 _pin_empty_literal(ms.type, value)
                 _pin_record_expected(ms.type, value, env.types)
-            elif swept is not None:
-                env.type_env[safe] = swept
+            else:
+                _refuse_untyped_let(value, swept, env, ms)
+                if swept is not None:
+                    env.type_env[safe] = swept
             out.append({"step": "let", "name": safe, "value": value,
                         "mutable": bool(ms.mutable)})
 
@@ -16870,7 +16928,8 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
             value = ms.value if ms.op == "=" else ExprBin(
                 ms.op[:-1], ExprVar(ms.name, ms.line), ms.value, ms.line)
             assigned = _lower_expr(value, env, mode="setup")
-            _sweep(assigned, ms.line)  # item 404
+            assigned_t = _sweep(assigned, ms.line)  # item 404
+            _refuse_no_value(assigned, assigned_t, env, ms)
             out.append({"step": "assign", "name": method_locals[ms.name],
                         "value": assigned})
 
@@ -17123,6 +17182,11 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                         filename, ms.line,
                         f"`for ... of` iterates a `List[...]`, got "
                         f"`{render_type(iter_t)}`")
+                refuse_mixed_list_node(iter_node, env.type_env, env.types,
+                                       env.services, filename, ms.line)
+                refuse_no_result_node(iter_node, iter_t, env.type_env, env.types,
+                                      env.services, filename, ms.line,
+                                      "the iterable of `for`")
                 _check_rebind(ms.bind, ms.line)
                 saved_params = env.params
                 saved_tenv = env.type_env

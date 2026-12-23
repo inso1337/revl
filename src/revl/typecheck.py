@@ -1394,6 +1394,8 @@ def mismatch(filename: str, line: int, where: str,
             "reason": "T1: a `Principal` is the only key to user-scoped data, "
                       "and `Auth.validate` is its sole producer",
         }
+    elif actual == "Unit":
+        hint = NO_RESULT_HINT
     if extra_hint is not None:
         hint = f"{hint} — {extra_hint}" if hint else extra_hint
     expected, actual = render_type(expected), render_type(actual)
@@ -1651,7 +1653,302 @@ def null_error(filename: str, line: int) -> RevlError:
     )
 
 
+# ------------------------------------ issue #4161: a call with no result
+
+NO_RESULT_HINT = ("a function declared without a result gives no value: call it "
+                  "as a statement, or declare the result it returns (`-> T`)")
+
+
+TERNARY_COND_WHERE = "the condition of `? :`"
+SCRUTINEE_WHERE = "the operand of `match`"
+
+
+def call_returns(sig: dict) -> str | None:
+    """The type of a call through the signature row `sig`, before any type
+    argument is substituted.
+
+    A declaration with no result type returns nothing, and docs/holes.md reads
+    it as one written `-> Unit`, so the call has the type `Unit` and every
+    check of a known type applies to it. The row says so (`no_result`,
+    `lower._signature_table`) rather than this reading `returns is None`: a
+    `fn` that declares no result and still writes `return e` has a result the
+    declaration does not state, and stays unknown."""
+    returns = sig["returns"]
+    if returns is None and sig.get("no_result"):
+        return "Unit"
+    return returns
+
+
+def _mentions_unit(name: str | None) -> bool:
+    """Whether a `Unit` is asked for somewhere in this type, which is what
+    makes a call with no result the value the position wants
+    (`Ok(note(n))` as a `Result[Unit, Str]`)."""
+    if not name or "Unit" not in name:
+        return False
+    fields = structural_fields(name)
+    if fields is not None:
+        return any(_mentions_unit(t) for t in fields.values())
+    head, args = parse_type(name)
+    return head == "Unit" or any(_mentions_unit(a) for a in args)
+
+
+def no_result_error(filename: str, line: int, where: str, call: str) -> RevlError:
+    """`where` needs a value of any type, and `call` has none to give."""
+    return RevlError(
+        filename, line,
+        f"{where} expects a value, got `Unit`: {call} returns no result",
+        hint=NO_RESULT_HINT, code="T1", category="type-mismatch",
+        expected="a value", actual="Unit")
+
+
+def _field_type(expected: str | None, name: str, types: dict) -> str | None:
+    """The type field `name` is held to in a record literal for `expected`."""
+    if expected is None:
+        return None
+    fields = structural_fields(expected) or nominal_record_fields(expected, types)
+    return (fields or {}).get(name)
+
+
+def _element_type(expected: str | None) -> str | None:
+    head, args = parse_type(expected)
+    return args[0] if head == "List" and args else None
+
+
+def no_result_call(expr, t: str | None, tenv: dict, types: dict,
+                   expected: str | None = None) -> str | None:
+    """How a refusal names the call with no result that `expr`, of the inferred
+    type `t`, evaluates to, or None when `expr` has a value (or an unknown one).
+    A position whose declared type `expected` asks for a `Unit` takes the call.
+
+    The branches of a conditional, the arms of a `match`, the payload of a
+    constructor, the elements of a list literal and the fields of a record
+    literal are looked through: each hands the call's missing value on."""
+    from .parser import (ExprBlockArm, ExprCall, ExprField, ExprIf, ExprList,
+                         ExprMatch, ExprRecord, ExprVar)
+    if _mentions_unit(expected):
+        return None
+
+    def inner(sub, env, want=None):
+        return no_result_call(sub, infer_ast(sub, env, types), env, types, want)
+
+    if isinstance(expr, ExprList):
+        want = _element_type(expected)
+        return next(filter(None, (inner(e, tenv, want) for e in expr.items)), None)
+    if isinstance(expr, ExprRecord):
+        return next(filter(None, (
+            inner(v, tenv, _field_type(expected, name, types))
+            for name, v in expr.fields)), None)
+    if t is not None and not _mentions_unit(t):
+        return None
+    if isinstance(expr, ExprCall):
+        if isinstance(expr.callee, ExprField):
+            return None
+        name = expr.callee.name if isinstance(expr.callee, ExprVar) else None
+        if t == "Unit":
+            return f"`{name}(...)`" if name is not None else "this call"
+        if t is not None and expr.args and name not in tenv \
+                and name in (types.get(CASES_KEY) or {}):
+            return inner(expr.args[0], tenv)
+        return None
+    if isinstance(expr, ExprIf):
+        return inner(expr.then, tenv) or inner(expr.otherwise, tenv)
+    if isinstance(expr, ExprBlockArm):
+        env = dict(tenv)
+        for stmt in expr.stmts:
+            _extend_arm_tenv(stmt, env, types, None)
+        return inner(expr.tail, env)
+    if isinstance(expr, ExprMatch):
+        for _pattern, bind, body in expr.arms:
+            env = dict(tenv)
+            if bind is not None:
+                bind_local(env, bind, None)
+            call = inner(body, env)
+            if call:
+                return call
+    return None
+
+
+def refuse_no_result(expr, t: str | None, tenv: dict, types: dict,
+                     filename: str | None, where: str,
+                     expected: str | None = None) -> None:
+    """Refuse `expr` in a position that needs a value when it is a call that
+    returns none. A position whose declared type asks for a `Unit` takes it."""
+    if filename:
+        call = no_result_call(expr, t, tenv, types, expected)
+        if call:
+            raise no_result_error(filename, getattr(expr, "line", 0), where, call)
+
+
+def no_result_node(node, t: str | None, tenv: dict, types: dict,
+                   services: dict, expected: str | None = None) -> str | None:
+    """The lowered-IR twin of `no_result_call`."""
+    if not isinstance(node, dict) or _mentions_unit(expected):
+        return None
+
+    def inner(sub, env, want=None):
+        return no_result_node(sub, infer_ir(sub, env, types, services), env,
+                              types, services, want)
+
+    kind = node.get("kind")
+    if kind == "list":
+        want = _element_type(expected)
+        return next(filter(None, (inner(e, tenv, want)
+                                  for e in node.get("items") or [])), None)
+    if kind == "record":
+        return next(filter(None, (
+            inner(v, tenv, _field_type(expected, name, types))
+            for name, v in node.get("fields") or [])), None)
+    if t is not None and not _mentions_unit(t):
+        return None
+    callee = node.get("callee") if isinstance(node.get("callee"), dict) else {}
+    if kind == "adt" or (kind == "call" and callee.get("kind") == "var"
+                         and callee.get("name") in (types.get(CASES_KEY) or {})):
+        args = node.get("args") or []
+        return inner(args[0], tenv) if args and t is not None else None
+    if kind in ("fn", "call"):
+        name = node.get("name") if kind == "fn" else (
+            surface_name(callee["id"]) if callee.get("kind") == "name" else None)
+        # a service method is not a `fn`: `let _ = emit s.op(x)` stays admitted
+        return f"`{name}(...)`" if t == "Unit" and name is not None else None
+    if kind == "if":
+        return inner(node.get("then"), tenv) or inner(node.get("else"), tenv)
+    if kind == "do":
+        env = dict(tenv)
+        for st in node.get("stmts") or []:
+            bind_local(env, st.get("name"),
+                       infer_ir(st.get("value"), env, types, services))
+        return inner(node.get("tail"), env)
+    if kind == "match":
+        for arm in node.get("arms") or []:
+            env = dict(tenv)
+            if arm.get("bind") is not None:
+                bind_local(env, arm["bind"], arm.get("payload_type"))
+            call = inner(arm.get("body"), env)
+            if call:
+                return call
+    return None
+
+
+def refuse_no_result_node(node, t: str | None, tenv: dict, types: dict,
+                          services: dict, filename: str | None, line: int,
+                          where: str, expected: str | None = None) -> None:
+    """The lowered-IR twin of `refuse_no_result`."""
+    if filename:
+        call = no_result_node(node, t, tenv, types, services, expected)
+        if call:
+            raise no_result_error(filename, line, where, call)
+
+
 # ------------------------------------------------------- AST inference
+
+def _mixed_numeric(a: str | None, b: str | None) -> bool:
+    """`Int32` beside another numeric type: the pair arithmetic refuses to mix
+    (docs/arithmetic.md, "Sized integers")."""
+    return a in _NUMERIC and b in _NUMERIC and a != b and "Int32" in (a, b)
+
+
+_WIDTH_HINT = ("convert explicitly — `.to_int()` widens an Int32 to Int, "
+               "`.to_int32()` narrows an Int to Int32 (docs/arithmetic.md)")
+
+
+def _refuse_mixed_order(op: str, lt: str | None, rt: str | None,
+                        filename: str | None, line: int) -> None:
+    """An order needs two values of one kind (issue #4161). A `Str` has none
+    with a number, and `Int32` beside `Int` or `Float` is the pair arithmetic
+    refuses; `Int` against `Float` widens in both."""
+    if not filename or not lt or not rt:
+        return
+    if (lt == "Str") != (rt == "Str"):
+        raise RevlError(
+            filename, line,
+            f"`{op}` cannot order `{render_type(lt)}` against "
+            f"`{render_type(rt)}`",
+            hint="both operands must be numbers or both `Str`: parse a `Str` "
+                 "with `.to_int()`, or render a number with `.to_str()`",
+            code="T1", category="type-mismatch", expected=lt, actual=rt)
+    if _mixed_numeric(lt, rt):
+        raise RevlError(
+            filename, line,
+            f"`{op}` does not mix `{render_type(lt)}` and `{render_type(rt)}`",
+            hint=_WIDTH_HINT, code="T1", category="type-mismatch",
+            expected=lt, actual=rt)
+
+
+def _refuse_needle_width(method: str, elem: str | None, needle: str | None,
+                         filename: str | None, line: int) -> None:
+    """A search compares its needle with each element, so a number of another
+    width is not widened into the element type (issue #4161)."""
+    if filename and _mixed_numeric(elem, needle):
+        raise mismatch(filename, line, f"builtin `{method}` argument", elem,
+                       needle, extra_hint=_WIDTH_HINT)
+
+
+def _refuse_mixed_items(items: list, filename: str, line: int) -> None:
+    """`items`: the inferred element types of one list literal."""
+    first = next((t for t in items if t in _NUMERIC), None)
+    for t in items:
+        if _mixed_numeric(first, t):
+            raise RevlError(
+                filename, line,
+                f"a list literal does not mix `{render_type(first)}` and "
+                f"`{render_type(t)}`",
+                hint=_WIDTH_HINT, code="T1", category="type-mismatch",
+                expected=first, actual=t)
+
+
+def refuse_mixed_list(expr, tenv: dict, types: dict, filename: str | None) -> None:
+    """Refuse a list literal of `Int32` beside another numeric type where no
+    type is declared for it (issue #4161): a `let` without an annotation, the
+    receiver of a method, an indexed or an iterated literal. Its element type
+    would follow from the order written. Where a type is declared (an
+    argument, a return, an annotated `let`) each element widens to it."""
+    from .parser import ExprIf, ExprList
+    if not filename:
+        return
+    if isinstance(expr, ExprList):
+        for item in expr.items:
+            refuse_mixed_list(item, tenv, types, filename)
+        _refuse_mixed_items([infer_ast(e, tenv, types) for e in expr.items],
+                            filename, expr.line)
+    elif isinstance(expr, ExprIf):
+        refuse_mixed_list(expr.then, tenv, types, filename)
+        refuse_mixed_list(expr.otherwise, tenv, types, filename)
+
+
+def refuse_mixed_list_node(node, tenv: dict, types: dict, services: dict,
+                           filename: str | None, line: int) -> None:
+    """The lowered-IR twin of `refuse_mixed_list`."""
+    if not filename or not isinstance(node, dict):
+        return
+    if node.get("kind") == "list":
+        items = node.get("items") or []
+        for item in items:
+            refuse_mixed_list_node(item, tenv, types, services, filename, line)
+        _refuse_mixed_items([infer_ir(e, tenv, types, services) for e in items],
+                            filename, line)
+    elif node.get("kind") == "if":
+        for branch in ("then", "else"):
+            refuse_mixed_list_node(node.get(branch), tenv, types, services,
+                                   filename, line)
+
+
+def _refuse_no_member(name: str, target: str | None, filename: str,
+                      line: int) -> None:
+    """A field read on a `Result`, or on a call with no result: neither has
+    fields (issue #4161)."""
+    head = parse_type(target)[0]
+    if head not in ("Result", "Unit"):
+        return
+    message = f"field access `.{name}` expects a record, got `{render_type(target)}`"
+    hint = NO_RESULT_HINT
+    if head == "Result":
+        message += ": a `Result` has no fields"
+        hint = ("`match` on it to read the `Ok` or the `Err` payload, or bind "
+                "the `Ok` payload with `try` (syntax-2.0 §2)")
+    raise RevlError(filename, line, message, hint=hint, code="T1",
+                    category="type-mismatch", expected="a record",
+                    actual=render_type(target))
+
 
 def _binop_type(op: str, lt: str | None, rt: str | None,
                 filename: str | None, line: int, types: dict | None = None):
@@ -1683,11 +1980,17 @@ def _binop_type(op: str, lt: str | None, rt: str | None,
             inner = nested_widening(lt, rt, types)
             if inner:
                 raise nested_widening_error(filename, line, op, lt, rt, inner)
+            if lt == rt == "Unit":
+                raise mismatch(filename, line, f"operand of `{op}`", "a value", lt)
         return "Bool"
     if op in ("<", "<=", ">", ">="):
         for t in (lt, rt):
+            if filename and t == "Unit":
+                raise mismatch(filename, line, f"operand of `{op}`",
+                               "Int, Float, Int32 or Str", t)
             if filename and t and parse_type(t)[0] not in _NUMERIC | {"Str"}:
                 raise RevlError(filename, line, f"`{op}` cannot order `{render_type(t)}` values")
+        _refuse_mixed_order(op, lt, rt, filename, line)
         return "Bool"
     if op in ("&&", "||"):
         for t in (lt, rt):
@@ -2305,6 +2608,8 @@ def builtin_check(method: str, target_type: str | None, arg_types: list,
                 and not compatible(expected, actual, types):
             raise mismatch(filename, line, f"builtin `{method}` argument", expected, actual,
                            why=unresolved_nominal_reason(expected, actual, types))
+        if spec == "@member":
+            _refuse_needle_width(method, expected, actual, filename, line)
     if ret == "@self":
         return target_type
     if ret == "@elem":
@@ -2498,7 +2803,11 @@ def infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> str
     operator/branch/argument mismatches raise; without it, never raises."""
     memo = _INFER_MEMO.get()
     if memo is None or filename is not None:
-        return _infer_ast(expr, tenv, types, filename)
+        result = _infer_ast(expr, tenv, types, filename)
+        if filename and result is None and type(expr).__name__ == "ExprField":
+            _refuse_no_member(expr.name, infer_ast(expr.target, tenv, types),
+                              filename, expr.line)
+        return result
     key = (id(expr), id(tenv), id(types))
     hit = memo.get(key)
     if hit is not None and hit[0] is expr and hit[1] is tenv and hit[2] is types:
@@ -2556,7 +2865,8 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
         # and `${n(Box(1, 2))}` were admitted). The template itself is a Str.
         for kind, part in expr.parts:
             if kind == "expr":
-                infer_ast(part, tenv, types, filename)
+                refuse_no_result(part, infer_ast(part, tenv, types, filename),
+                                 tenv, types, filename, "`${...}`")
         return "Str"
     from .parser import ExprDecode, ExprEncode
     if isinstance(expr, ExprDecode):
@@ -2607,6 +2917,9 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
     if isinstance(expr, ExprBin):
         lt = infer_ast(expr.left, tenv, types, filename)
         rt = infer_ast(expr.right, tenv, types, filename)
+        if expr.op == "??":
+            refuse_no_result(expr.right, rt, tenv, types, filename,
+                             "the fallback of `??`", lt)
         return _binop_type(expr.op, lt, rt, filename, line, types)
     if isinstance(expr, ExprUn):
         t = infer_ast(expr.operand, tenv, types, filename)
@@ -2734,6 +3047,9 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
     if isinstance(expr, ExprIndex):
         target = infer_ast(expr.target, tenv, types, filename)
         it = infer_ast(expr.index, tenv, types, filename)
+        refuse_no_result(expr.target, target, tenv, types, filename,
+                         "index `[...]`")
+        refuse_mixed_list(expr.target, tenv, types, filename)
         thead, targs = parse_type(target)
         if filename and thead == "Opt":
             raise opt_escape_error(filename, line, "index `[...]`", target,
@@ -2768,10 +3084,15 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
             return "Str"
         return None
     if isinstance(expr, ExprIf):
-        infer_ast(expr.cond, tenv, types, filename)
+        refuse_no_result(expr.cond, infer_ast(expr.cond, tenv, types, filename),
+                         tenv, types, filename, TERNARY_COND_WHERE)
         a = infer_ast(expr.then, tenv, types, filename)
         b = infer_ast(expr.otherwise, tenv, types, filename)
-        if filename and a and b and join(a, b, types) is None:
+        # a branch with no result has nothing to disagree with: the position
+        # decides whether a value was needed (issue #4161)
+        if filename and a and b and join(a, b, types) is None \
+                and not no_result_call(expr.then, a, tenv, types) \
+                and not no_result_call(expr.otherwise, b, tenv, types):
             raise RevlError(filename, line,
                             f"ternary branches disagree: `{render_type(a)}` vs `{render_type(b)}`")
         return join(a, b, types)
@@ -2984,10 +3305,12 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
                                                why=unresolved_nominal_reason(p, a, types))
                         for i, (p, a, arg) in enumerate(
                                 zip(params, arg_types, expr.args)):
+                            refuse_no_result(arg, a, tenv, types, filename,
+                                             f"argument {i + 1} of `{name}(...)`", p)
                             refuse_nested_widening(
                                 arg, p, a, tenv, types, filename,
                                 f"argument {i + 1} of `{name}(...)`")
-                    return sig["returns"]
+                    return call_returns(sig)
                 # generic: instantiate the signature against this call's
                 # arguments rather than letting every `T` position pass
                 subst: dict = {}
@@ -3004,9 +3327,12 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
                 _check_arrow_args(expr.args, inst, tenv, types, filename,
                                   f"`{name}(...)`")
                 for i, (p, a, arg) in enumerate(zip(inst, arg_types, expr.args)):
+                    refuse_no_result(arg, a, tenv, types, filename,
+                                     f"argument {i + 1} of `{name}(...)`",
+                                     params[i])
                     refuse_nested_widening(arg, p, a, tenv, types, filename,
                                            f"argument {i + 1} of `{name}(...)`")
-                return substitute(sig["returns"], subst)
+                return substitute(call_returns(sig), subst)
         if isinstance(expr.callee, ExprField):
             # a constructor form (`Map.new()`, `Pool.open(..)`) infers the
             # *family* — that is what lets receiver-form calls on the bound
@@ -3045,6 +3371,9 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
                                  filename)
             receiver_name = (expr.callee.target.name
                              if isinstance(expr.callee.target, ExprVar) else None)
+            refuse_mixed_list(expr.callee.target, tenv, types, filename)
+            refuse_no_result(expr.callee.target, target_t, tenv, types, filename,
+                             f"the receiver of `{expr.callee.name}`")
             return builtin_check(expr.callee.name, target_t, arg_types, filename,
                                  line, types, receiver_name=receiver_name)
         # any other callee expression: an arrow applied in place, a function
@@ -3057,6 +3386,8 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
     if isinstance(expr, ExprMatch):
         result = None
         scrutinee_t = infer_ast(expr.scrutinee, tenv, types, filename)
+        refuse_no_result(expr.scrutinee, scrutinee_t, tenv, types, filename,
+                         SCRUTINEE_WHERE)
         spec = _scrutinee_spec(types, scrutinee_t)
         # Index the variant's case table once (name -> payload) instead of
         # rescanning `spec["cases"]` for every arm — O(arms + cases), not
@@ -3513,6 +3844,8 @@ def call_function_value(expr, fn_type: str, what: str, arg_types: list,
     result = function_value_result(what, params, returns, arg_types, types,
                                    filename, line)
     for i, (p, a, arg) in enumerate(zip(params, arg_types, expr.args)):
+        refuse_no_result(arg, a, tenv, types, filename,
+                         f"argument {i + 1} of {what}", p)
         refuse_nested_widening(arg, p, a, tenv, types, filename,
                                f"argument {i + 1} of {what}")
     return result
@@ -3803,7 +4136,8 @@ def check_ast(expr, expected: str | None, tenv: dict, types: dict,
             expr, ehead, eargs, tenv, types, filename):
         return
     if isinstance(expr, ExprIf):
-        infer_ast(expr.cond, tenv, types, filename)
+        refuse_no_result(expr.cond, infer_ast(expr.cond, tenv, types, filename),
+                         tenv, types, filename, TERNARY_COND_WHERE)
         check_ast(expr.then, expected, tenv, types, filename, where)
         check_ast(expr.otherwise, expected, tenv, types, filename, where)
         return
@@ -3815,6 +4149,8 @@ def check_ast(expr, expected: str | None, tenv: dict, types: dict,
         # passes. Per-arm check-position closes that hole while staying silent
         # where an arm's type is genuinely unknown.
         scrutinee_t = infer_ast(expr.scrutinee, tenv, types, filename)
+        refuse_no_result(expr.scrutinee, scrutinee_t, tenv, types, filename,
+                         SCRUTINEE_WHERE)
         spec = _scrutinee_spec(types, scrutinee_t)
         # Index the variant's case table once (name -> payload) instead of
         # rescanning `spec["cases"]` for every arm — O(arms + cases), not
@@ -3969,7 +4305,13 @@ def infer_ir(node, tenv: dict, types: dict, services: dict,
     `_infer_ir`. Memoised inside `infer_ir_memo()` (issue #3457)."""
     memo = _INFER_IR_MEMO.get()
     if memo is None or filename is not None or not isinstance(node, dict):
-        return _infer_ir(node, tenv, types, services, filename, line)
+        result = _infer_ir(node, tenv, types, services, filename, line)
+        if filename and result is None and isinstance(node, dict) \
+                and node.get("kind") == "field":
+            _refuse_no_member(node.get("name"),
+                              infer_ir(node.get("target"), tenv, types, services),
+                              filename, line)
+        return result
     try:
         key = (id(node), id(types), id(services), tuple(tenv.items()))
         hit = memo.get(key)
@@ -4027,7 +4369,9 @@ def _infer_ir(node, tenv: dict, types: dict, services: dict,
                         if isinstance(p, (list, tuple)) and len(p) == 2
                         and p[0] == "expr"]
         for operand in operands:
-            infer_ir(operand, tenv, types, services, filename, line)
+            t = infer_ir(operand, tenv, types, services, filename, line)
+            refuse_no_result_node(operand, t, tenv, types, services, filename,
+                                  line, "`${...}`")
         return "Str"
     if kind == "hole":
         # a lowered hole always carries the type it was admitted with
@@ -4123,6 +4467,8 @@ def _infer_ir(node, tenv: dict, types: dict, services: dict,
         for i, (p, a) in enumerate(zip(sig["params"], args)):
             at = infer_ir(a, tenv, types, services, filename, line)
             if unify(p, at, subst, types):
+                refuse_no_result_node(a, at, tenv, types, services, filename, line,
+                                      f"argument {i + 1} of `{name}(...)`", p)
                 continue
             if filename:
                 raise mismatch(filename, line, f"argument {i + 1} of `{name}(...)`",
@@ -4130,10 +4476,15 @@ def _infer_ir(node, tenv: dict, types: dict, services: dict,
                                why=unresolved_nominal_reason(
                                    substitute(p, subst), at, types))
             return None
-        return substitute(sig["returns"], subst)
+        return substitute(call_returns(sig), subst)
     if kind == "builtin":
         target_t = infer_ir(node.get("target"), tenv, types, services, filename, line)
         args = [infer_ir(a, tenv, types, services, filename, line) for a in node.get("args") or []]
+        refuse_mixed_list_node(node.get("target"), tenv, types, services,
+                               filename, line)
+        refuse_no_result_node(node.get("target"), target_t, tenv, types, services,
+                              filename, line,
+                              f"the receiver of `{node.get('method')}`")
         return builtin_check(node.get("method"), target_t, args, filename, line,
                              types)
     if kind == "maplit":
@@ -4268,6 +4619,9 @@ def _infer_ir(node, tenv: dict, types: dict, services: dict,
     if kind == "bin":
         lt = infer_ir(node.get("left"), tenv, types, services, filename, line)
         rt = infer_ir(node.get("right"), tenv, types, services, filename, line)
+        if node.get("op") == "??":
+            refuse_no_result_node(node.get("right"), rt, tenv, types, services,
+                                  filename, line, "the fallback of `??`", lt)
         return _binop_type(node.get("op"), lt, rt, filename, line, types)
     if kind == "un":
         # item 404: bring the lowered-node unary checks to parity with
@@ -4411,6 +4765,10 @@ def _infer_ir(node, tenv: dict, types: dict, services: dict,
     if kind == "index":
         target = infer_ir(node.get("target"), tenv, types, services, filename, line)
         it = infer_ir(node.get("index"), tenv, types, services, filename, line)
+        refuse_no_result_node(node.get("target"), target, tenv, types, services,
+                              filename, line, "index `[...]`")
+        refuse_mixed_list_node(node.get("target"), tenv, types, services,
+                               filename, line)
         thead, targs = parse_type(target)
         if filename and thead == "Opt":
             raise opt_escape_error(filename, line, "index `[...]`", target,
@@ -4513,7 +4871,9 @@ def check_ir(node, expected: str | None, tenv: dict, types: dict,
                      filename, line, f"element of `{expected}`")
         return
     if kind == "if":
-        infer_ir(node.get("cond"), tenv, types, services, filename, line)
+        cond_t = infer_ir(node.get("cond"), tenv, types, services, filename, line)
+        refuse_no_result_node(node.get("cond"), cond_t, tenv, types, services,
+                              filename, line, TERNARY_COND_WHERE)
         check_ir(node.get("then"), expected, tenv, types, services, filename,
                  line, where)
         check_ir(node.get("else"), expected, tenv, types, services, filename,
@@ -4523,7 +4883,10 @@ def check_ir(node, expected: str | None, tenv: dict, types: dict,
         # per-arm check position, for the reason `check_ast` gives: the JOIN of
         # disagreeing arms is None (unknown), so one `compatible` on the joined
         # type passes silently where each arm individually would be refused.
-        infer_ir(node.get("scrutinee"), tenv, types, services, filename, line)
+        scrutinee_t = infer_ir(node.get("scrutinee"), tenv, types, services,
+                               filename, line)
+        refuse_no_result_node(node.get("scrutinee"), scrutinee_t, tenv, types,
+                              services, filename, line, SCRUTINEE_WHERE)
         for arm in node.get("arms") or []:
             inner = dict(tenv)
             bind = arm.get("bind")

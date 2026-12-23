@@ -1,5 +1,7 @@
-// A call to a function with no result, used as a value. The frontend accepts
-// each of these; the reference refuses them by name ("cannot bind a void
+// A call to a function that declares no result, used as a value. The frontend
+// refuses each of these when the function returns nothing (issue #4161), and
+// accepts this `note`, which returns a value it does not declare. This tier
+// reads the declaration alone: the reference refuses them by name ("cannot bind a void
 // expression", "void expression used as an argument", "record field .. is
 // void", "list element is void", "void operand in unary expression"), and the
 // port names each site.
@@ -9,7 +11,7 @@
 // that; it names the site.
 type Point = { x: Int, y: Int }
 
-fn note(n: Int) { }
+fn note(n: Int) { return n }
 
 fn take(u: Int) -> Int { return u }
 

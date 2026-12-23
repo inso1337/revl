@@ -507,10 +507,6 @@ def test_a_reader_helper_is_pulled_alone(emitted, reference, tmp_path, source, h
     ("index_of_no_equality_inferred.rvl",
      "indexOf is not lowerable on this tier yet for List .* 'List\\[Point\\]'",
      "<<UNSUPPORTED-BUILTIN:indexOf>>"),
-    ("index_of_needle_width.rvl", "indexOf needle is 'Int32' but the List carries 'Int'",
-     "<<UNSUPPORTED-BUILTIN:indexOf>>"),
-    ("str_ordering_mixed.rvl", "relational operator '<' is only lowerable",
-     "<<UNSUPPORTED-RELATIONAL:Str:Int>>"),
     ("total_form_record_field.rvl", "unsupported builtin method 'checked_div_trunc'",
      "<<UNSUPPORTED-BUILTIN-TYPE:checked_div_trunc>>"),
     ("total_form_inferred_nested.rvl", "unsupported builtin method 'checked_div_trunc'",
@@ -613,19 +609,15 @@ EMPTY_LIST = "an untyped empty list literal needs an expected List type"
         "list_equality": (EQUALITY, "<<UNSUPPORTED-EQUALITY:List[Int]:List[Int]>>"),
         "opt_equality": (EQUALITY, "<<UNSUPPORTED-EQUALITY:Opt[Int]:"),
         "variant_inequality": (EQUALITY, "<<UNSUPPORTED-EQUALITY:Shape:Shape>>"),
-        "mixed_width_order": ("relational operator '<' is only lowerable for Int/Int32/Float/Str",
-                              "<<UNSUPPORTED-RELATIONAL:Int:Int32>>"),
     }),
     # `_list_type` under `_infer_type`: a literal whose type has to be inferred.
     ("inferred_literal_sites.rvl", {
         "empty_field": (EMPTY_LIST, "<<UNSUPPORTED-BUILTIN-TYPE:empty-list>>"),
         "empty_branch": (EMPTY_LIST, "<<UNSUPPORTED-BUILTIN-TYPE:empty-list>>"),
-        "mixed_items": ("all list elements must have the same type on this tier",
-                        "<<UNSUPPORTED-BUILTIN-TYPE:list-elements>>"),
         "branch_types": ("if branches must have the same type on this tier",
                          "<<UNSUPPORTED-BUILTIN-TYPE:if-branches>>"),
     }),
-    # A call to a function with no result, used as a value. `note` and `take`
+    # A call to a function that declares no result, used as a value. `note` and `take`
     # are the helpers the sites call, and lower.
     ("void_value_sites.rvl", {
         "note": None, "take": None,
@@ -673,7 +665,7 @@ def test_every_refused_site_is_named(emitted, reference, tmp_path, name, sites):
 
 
 def test_a_for_over_a_call_with_no_result_is_named(emitted, reference):
-    """`for (x of g())` with a result-less `g`: the reference refuses it, and
+    """`for (x of g())` where `g` declares no result: the reference refuses it, and
     the port walked the missing value as a list. It names the site and emits
     no loop."""
     ir = compile_files([str(ROOT / "tests" / "fixtures" / "emit_wasm_refusals"
@@ -717,15 +709,34 @@ def test_a_document_with_nothing_to_lower_is_named(emitted, reference):
     assert emitted["emit_wasm_src"](ir) == "<<UNSUPPORTED-EMPTY-DOCUMENT>>\n"
 
 
-def test_a_field_read_on_a_result_is_named(emitted, reference):
-    """The frontend accepts `r.n` on a `Result`; the reference refuses it and
-    the port emitted a slot read. It is named now."""
-    ir = compile_files([str(ROOT / "tests" / "fixtures" / "emit_wasm_refusals"
-                            / "field_read_on_result.rvl")])
-    with pytest.raises(reference.EmitError,
-                       match="field access on non-record type 'Result\\[Int, Str\\]'"):
+@pytest.mark.parametrize("source, param, ty, reason, marker", [
+    ("type R = { n: Int }\nfn f(r: R) -> Int { return r.n }", 0, "Result[Int, Str]",
+     "field access on non-record type 'Result\\[Int, Str\\]'",
+     "<<UNSUPPORTED-FIELD:Result[Int, Str].n>>"),
+    ("fn f(xs: List[Int], x: Int) -> Int { return xs.indexOf(x) }", 1, "Int32",
+     "indexOf needle is 'Int32' but the List carries 'Int'",
+     "<<UNSUPPORTED-BUILTIN:indexOf>>"),
+    ("fn f(a: Str, b: Str) -> Bool { return a < b }", 1, "Int",
+     "relational operator '<' is only lowerable", "<<UNSUPPORTED-RELATIONAL:Str:Int>>"),
+    ("fn f(a: Int, b: Int) -> Bool { return a < b }", 1, "Int32",
+     "relational operator '<' is only lowerable for Int/Int32/Float/Str",
+     "<<UNSUPPORTED-RELATIONAL:Int:Int32>>"),
+    ("fn f(a: Int, b: Int) -> Int { let xs = [a, b]\n return xs.length() }", 1, "Int32",
+     "all list elements must have the same type on this tier",
+     "<<UNSUPPORTED-BUILTIN-TYPE:list-elements>>"),
+])
+def test_an_ill_typed_document_is_still_named(emitted, reference, tmp_path, source,
+                                              param, ty, reason, marker):
+    """The frontend refuses each of these since issue #4161, so no source
+    reaches the emitters with one. The document is the well-typed program with
+    one parameter retyped, and both emitters still refuse it by name."""
+    path = tmp_path / "typed.rvl"
+    path.write_text(source, encoding="utf-8")
+    ir = compile_files([str(path)])
+    ir["functions"][0]["params"][param]["type"] = ty
+    with pytest.raises(reference.EmitError, match=reason):
         reference.emit(ir)
-    assert "<<UNSUPPORTED-FIELD:Result[Int, Str].n>>" in emitted["emit_wasm_src"](ir)
+    assert marker in emitted["emit_wasm_src"](ir)
 
 
 def test_an_inferred_total_division_is_named(emitted, reference, tmp_path):
