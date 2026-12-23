@@ -5995,6 +5995,8 @@ def _fn_stmt(node: dict, out: "_Lines", indent: int) -> None:
         out.add(indent, _expr(node["expr"]))
     elif step == "assert":
         _emit_assert(node, out, indent)
+    elif step == "defer":
+        out.add(indent, _defer_line(node))
     else:
         raise EmitError(f"unsupported fn statement step {step!r}")
 
@@ -6429,12 +6431,75 @@ def _emit_externs(externs: list, crossings: dict | None = None,
     return out
 
 
+# issue #3461: a test's `defer` calls run when its body ends, last first, and
+# every one runs even when an earlier one raised. A deferred call that raises
+# fails a passing test; after a failure its text follows the failure's, one
+# line each. A stop
+# signal (a BaseException that is not an Exception) still runs them, then
+# propagates unchanged.
+_DEFER_HARNESS = '''
+def _revl_run_deferred(deferred, failure):
+    raised = []
+    while deferred:
+        source, call = deferred.pop()
+        try:
+            call()
+        except Exception as error:
+            raised.append(f"deferred `{source}` raised {type(error).__name__}: {error}")
+    if not raised or (failure is not None and not isinstance(failure, Exception)):
+        return
+    if failure is None:
+        raise AssertionError("\\n".join(raised))
+    if isinstance(failure, AssertionError):
+        head = str(failure).strip() or "assertion failed"
+    else:
+        head = f"{type(failure).__name__}: {failure}"
+    raise AssertionError("\\n".join([head] + raised)) from failure
+'''
+
+
+def _uses_defer(test: dict) -> bool:
+    """True iff a test body holds a `defer` step (issue #3461). The parser
+    admits one only at the top of the body, so the top level is the whole
+    answer; a test without one is emitted byte-identical to before."""
+    return any(step.get("step") == "defer" for step in test.get("body") or [])
+
+
+def _defer_line(step: dict) -> str:
+    """Register one `defer` step's call; `_revl_run_deferred` runs it."""
+    return f"_revl_deferred.append(({step.get('source') or ''!r}, lambda: {_expr(step['call'])}))"
+
+
+def _emit_deferring_body(out: "_Lines", indent: int, steps, render) -> None:
+    """A test body at `indent`; with a `defer` step, wrapped so the deferred
+    calls it reached run when it ends (issue #3461). `render(step, indent)`."""
+    if not any(step.get("step") == "defer" for step in steps or ()):
+        _emit_block(out, indent, steps, lambda step: render(step, indent))
+        return
+    # `finally`, so a `return` in the body still runs the deferred calls;
+    # the failure, if any, is kept for the report
+    out.add(indent, "_revl_deferred = []")
+    out.add(indent, "_revl_failure = None")
+    out.add(indent, "try:")
+    _emit_block(out, indent + 1, steps, lambda step: render(step, indent + 1))
+    out.add(indent, "except BaseException as _revl_raised:")
+    out.add(indent + 1, "_revl_failure = _revl_raised")
+    out.add(indent + 1, "raise")
+    out.add(indent, "finally:")
+    out.add(indent + 1, "_revl_run_deferred(_revl_deferred, _revl_failure)")
+
+
 def _emit_tests(tests: list) -> "_Lines":
     out = _Lines()
     out.add(0, "REVL_TESTS = []")
     out.add(0)
     if any(test.get("lifecycle") for test in tests):
         out.extend(_emit_lifecycle_harness())
+    if any(_uses_defer(test) for test in tests):
+        for line in _DEFER_HARNESS.strip("\n").split("\n"):
+            out.add(0, line)
+        out.add(0)
+        out.add(0)
     for index, test in enumerate(tests):
         fn_name = f"test_{index}"
         if test.get("lifecycle"):
@@ -6443,7 +6508,8 @@ def _emit_tests(tests: list) -> "_Lines":
             out.add(0)
             continue
         out.add(0, f"def {fn_name}():")
-        _fn_block(test.get("body"), out, 1)
+        _emit_deferring_body(out, 1, test.get("body"),
+                             lambda step, indent: _fn_stmt(step, out, indent))
         out.add(0)
         out.add(0, f"REVL_TESTS.append(({test['name']!r}, {fn_name}))")
         out.add(0)
@@ -6694,8 +6760,8 @@ def _emit_lifecycle_test(test: dict, fn_name: str) -> "_Lines":
     out.add(2, "_revl_set_trace(_revl_events.append)")
     out.add(2, "try:")
     out.add(3, "_revl_baseline = _revl_residue(_revl_root)")
-    _emit_block(out, 3, test.get("body"),
-                lambda step: _lifecycle_step(out, 3, step, where))
+    _emit_deferring_body(out, 3, test.get("body"),
+                         lambda step, indent: _lifecycle_step(out, indent, step, where))
     out.add(2, "finally:")
     out.add(3, "_revl_set_trace(None)")
     if uses_abort:
@@ -6769,6 +6835,8 @@ def _lifecycle_step(out: "_Lines", indent: int, step: dict, where: str) -> None:
         # the same rendering as a plain test's assert: source position, the
         # failed `&&` operand and both values of a comparison
         _emit_assert(step, out, indent, where + ": ")
+    elif kind == "defer":
+        out.add(indent, _defer_line(step))
     else:  # pragma: no cover — the lowerer emits nothing else
         raise EmitError(f"{where}: unknown lifecycle step {kind!r}")
 

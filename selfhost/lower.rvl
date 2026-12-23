@@ -25084,6 +25084,93 @@ fn config_type_parse_scan(ts: List[Token]) -> Verd {
   return best
 }
 
+// ------------------------------------------------ `defer` (issue #3461)
+// `defer <call>` at the top of a `test` or `lifecycle test` body is the
+// reference's `DeferStmt`, and every check there reads it as the call it
+// carries: lowering infers and lowers the call, and the G4 walk visits it. The
+// gate's readers know no such statement, so `undefer` drops the `defer` word of
+// every WELL-PLACED one before they run, and what is left is the call, read as
+// an expression statement. A `defer` anywhere else, or over an operand that is
+// not a call, is kept, and `stmt_parse_scan` refuses it with the reference's
+// sentence (`defer_refusal`).
+
+// `Parser._at_defer`: `defer` heads a statement only when the next token, on
+// the same line, can begin its operand.
+fn at_defer(ts: List[Token], i: Int) -> Bool {
+  if (!ati(ts, i, "defer")) { return false }
+  let n = tkc(ts, i + 1)
+  return n.line == tkc(ts, i).line
+    && (n.kind == "ident" || n.kind == "int" || n.kind == "float" || n.kind == "string")
+}
+
+fn defer_operand_is_call(ts: List[Token], i: Int) -> Bool {
+  let r = expr_at(ts, i + 1)
+  if (is_bad(r.e) || r.i <= i + 1) { return false }
+  return match r.e { Call(_) => true, _ => false, }
+}
+
+// The index of every `defer` word `undefer` drops: at a statement head, at the
+// top of a plain or lifecycle test body, over a call.
+fn defer_drops(ts: List[Token]) -> List[Int] {
+  var out: List[Int] = []
+  var depth = 0
+  var body = false
+  var pending = false
+  var i = 0
+  while (i < ts.length()) {
+    let k = ts[i].kind
+    if ((depth == 0) && atw(ts, i, "test")) {
+      pending = !(at_word(ts, i - 1, "prop") || at_word(ts, i - 1, "fault"))
+    }
+    if (k == "{") {
+      if (depth == 0) {
+        body = pending
+        pending = false
+      }
+      depth += 1
+    }
+    if (k == "}") { depth -= 1 }
+    if ((depth == 1) && body && at_defer(ts, i) && sp_stmt_head(ts, i)
+        && defer_operand_is_call(ts, i)) {
+      out = out.push(i)
+    }
+    i += 1
+  }
+  return out
+}
+
+fn undefer(ts: List[Token]) -> List[Token] {
+  let drops = defer_drops(ts)
+  if (drops.length() == 0) { return ts }
+  var out: List[Token] = []
+  var prev = 0
+  for (d of drops) {
+    out = out.concat(ts.slice(prev, d))
+    prev = d + 1
+  }
+  return out.concat(ts.slice(prev, ts.length()))
+}
+
+// The reference's refusal of a `defer` `undefer` kept, or "" where the
+// reference's `_fn_stmt` is not what reads the statement. `kinds` is
+// `stmt_parse_scan`'s frame stack at the `defer`.
+fn defer_refusal(ts: List[Token], i: Int, kinds: List[Str]) -> Str {
+  let top = kinds.length() == 0 ? "" : kinds[kinds.length() - 1]
+  if (!contains(["fn", "method", "amethod", "test", "ltest", "other"], top)) { return "" }
+  if ((kinds.length() == 1) && ((top == "test") || (top == "ltest"))) {
+    if (ati(ts, i + 1, "call") && atk(ts, i + 2, "ident")) {
+      return "a witnessed `call` cannot be deferred: `defer` takes a call to a function"
+    }
+    let r = expr_at(ts, i + 1)
+    return "`defer` takes a call, found `".concat(span_text(ts, i + 1, r.i)).concat("`")
+  }
+  // a block in a `lifecycle test` is itself refused by the reference
+  // ("expected a lifecycle statement"), before its `defer` is read
+  if (kinds[0] == "ltest") { return "" }
+  if (kinds[0] == "test") { return "`defer` stands at the top of a test body, not inside a block" }
+  return "`defer` is only allowed in a `test` or `lifecycle test` body"
+}
+
 // The first statement-level parse error of `ts` the reference parser raises
 // and `parse_prog` does not, as a verdict.
 fn stmt_parse_scan(ts: List[Token]) -> Verd {
@@ -25132,6 +25219,10 @@ fn stmt_parse_scan(ts: List[Token]) -> Verd {
     if ((k == ")") || (k == "]")) { pd -= 1 }
     if ((top == "provide") && atw(ts, i, "fn")) { async_fn = atw(ts, i - 1, "async") }
     let ln = t.line
+    if (head && at_defer(ts, i)) {
+      let dv = defer_refusal(ts, i, kinds)
+      if (dv != "") { return mk_verd(tagged("TEST_FORM", dv), ln) }
+    }
     if (atw(ts, i, "fail") && ((top == "fn") || (top == "method") || (top == "amethod") || (top == "test"))) {
       return mk_verd(tagged("BAD", "`fail` is only allowed in a component activation body (A8)"), ln)
     }
@@ -25214,7 +25305,7 @@ fn stmt_parse_scan(ts: List[Token]) -> Verd {
 // it collects anything; `compile.rvl` runs this over every used module, whose
 // checks it cannot judge alone (issue #2359).
 pub fn parse_refusal(src: Str) -> Str {
-  let ts = lex_src(src)
+  let ts = undefer(lex_src(src))
   let fgn = foreign_scan_ts(ts)
   if (fgn != "") { return tagged("FOREIGN", fgn) }
   if (nesting_depth(ts) > nesting_limit()) { return tagged("BAD", too_deep_msg()) }
@@ -25402,7 +25493,8 @@ fn lex_dollar_scan(ts: List[Token]) -> Verd {
 }
 
 pub fn admit_src(src: Str) -> Str {
-  let ts = lex_src(src)
+  // issue #3461: a well-placed `defer` is read as the call it carries
+  let ts = undefer(lex_src(src))
   // issue #3402: a lexer-stage refusal runs ahead of every parse-stage one,
   // including the item-384 foreign redirect (the reference lexes before it
   // parses at all).
@@ -25466,7 +25558,7 @@ pub fn admit_src(src: Str) -> Str {
 // a newline — no refusal message carries that sequence, so the test splits on
 // it unambiguously.
 pub fn admit_all(src: Str) -> Str {
-  let ts = lex_src(src)
+  let ts = undefer(lex_src(src))
   let lxd = lex_dollar_scan(ts)
   if (lxd.v != "") { return fmt_all([lxd]) }
   let fgn = foreign_scan_ts(ts)
@@ -26392,7 +26484,7 @@ pub fn admit_ambient(src: Str, manifest: Str) -> Str {
   // parse / foreign-construct / nesting refusals abort before any composition
   // reasoning, exactly as `admit_src`: a running manifest cannot rescue a text
   // that does not parse, so these ride alone with no line.
-  let ts = lex_src(src)
+  let ts = undefer(lex_src(src))
   let fgn = foreign_scan_ts(ts)
   if (fgn != "") { return tagged("FOREIGN", fgn) }
   if (nesting_depth(ts) > nesting_limit()) { return tagged("BAD", too_deep_msg()) }
@@ -36172,10 +36264,25 @@ fn lir_one_stmt(ts: List[Token], i: Int, hi: Int, env: List[Bind],
       .concat(lir_expr(binE, env, al)).concat("}")
     return mk_one(js, assign_env(env, name, binE), muts, r.i)
   }
+  // issue #3461: `defer <call>` (the gate admits one only at the top of a test
+  // body) -> the reference's `_defer_step`
+  if (at_defer(ts, i)) {
+    let d = expr_at(ts, i + 1)
+    if (is_bad(d.e) || d.i <= i + 1) { return mk_one("", env, muts, hi) }
+    return mk_one(lir_defer_step(ts, i, d.i, lir_expr(d.e, env, al)), env, muts, d.i)
+  }
   let r = expr_at(ts, i)
   if (is_bad(r.e) || r.i <= i) { return mk_one("", env, muts, hi) }
   return mk_one("{\"step\":\"expr\",\"expr\":".concat(lir_expr(r.e, env, al)).concat("}"),
                 env, muts, r.i)
+}
+
+// `{"step": "defer", "call": …, "line": …, "source": …}` for the `defer` at `i`
+// whose call ends before `e`.
+fn lir_defer_step(ts: List[Token], i: Int, e: Int, call: Str) -> Str {
+  return "{\"step\":\"defer\",\"call\":".concat(call)
+    .concat(",\"line\":").concat(tkc(ts, i).line.to_str())
+    .concat(",\"source\":").concat(jstr(span_text(ts, i + 1, e))).concat("}")
 }
 
 // ------------------------------------------------------------ destructuring
@@ -38010,6 +38117,11 @@ fn lir_life_step(ts: List[Token], i: Int, hi: Int, env: List[Bind],
   }
   if (ati(ts, i, "abort")) {
     return life_step("{\"step\": \"abort\"}", i + 1, env)
+  }
+  if (at_defer(ts, i)) {
+    let d = expr_at(ts, i + 1)
+    if (is_bad(d.e) || d.i <= i + 1) { return life_fail(env) }
+    return life_step(lir_defer_step(ts, i, d.i, lir_expr(d.e, env, al)), d.i, env)
   }
   if (t.kind == "kw" && t.text == "let") {
     if (!atk(ts, i + 1, "ident") || !atk(ts, i + 2, "=")) { return life_fail(env) }

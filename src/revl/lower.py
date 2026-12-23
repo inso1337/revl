@@ -135,6 +135,7 @@ from .parser import (
     ComponentDecl,
     ConfigField,
     ContinueStmt,
+    DeferStmt,
     EffectStmt,
     EmitExpr,
     EmitStmt,
@@ -7178,6 +7179,13 @@ def _lower_fault_tests(program: Program, components: list, filename: str) -> lis
         units.append(unit)
     return units
 
+def _defer_step(stmt: DeferStmt, call: dict) -> dict:
+    """The IR step of `defer <call>` (issue #3461). A backend runs the calls of
+    the `defer` steps its test body reached, last first, when the body ends;
+    `source` is quoted when a deferred call raises."""
+    return {"step": "defer", "call": call, "line": stmt.line, "source": stmt.source}
+
+
 def _lower_lifecycle_body(decl: TestDecl, program: Program, services: dict, filename: str,
                           callables: set, types: dict) -> list:
     """Lower a `lifecycle test` body (syntax-2.0 §7.1).
@@ -7267,6 +7275,12 @@ def _lower_lifecycle_body(decl: TestDecl, program: Program, services: dict, file
             provided.clear()
         elif isinstance(stmt, ResidueStmt):
             body.append({"step": "assert_no_residue"})
+        elif isinstance(stmt, DeferStmt):
+            # issue #3461: a pure call over this test's `let` bindings, run when
+            # the body ends and before the composition is torn down
+            infer_ast(stmt.call, type_env, types, filename)
+            body.append(_defer_step(stmt, _lower_pure_expr(
+                stmt.call, scope, callables, {}, filename, type_env, types)))
         elif isinstance(stmt, AssertStmt):
             expr = stmt.expr
             if isinstance(expr, ExprVar) and expr.name not in scope:
@@ -8015,6 +8029,11 @@ def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: l
     elif isinstance(stmt, ExprStmt):
         infer_ast(stmt.expr, type_env, types, filename)
         body.append({"step": "expr", "expr": _lower_pure_expr(stmt.expr, scope, callables, alias_fns, filename, type_env, types)})
+    elif isinstance(stmt, DeferStmt):
+        # issue #3461: the parser admits `defer` only at the top of a test body
+        infer_ast(stmt.call, type_env, types, filename)
+        body.append(_defer_step(stmt, _lower_pure_expr(
+            stmt.call, scope, callables, alias_fns, filename, type_env, types)))
     elif isinstance(stmt, AssertStmt):
         _bool_cond(stmt.expr, type_env, types, filename, "assert")
         body.extend(_assert_steps(

@@ -192,6 +192,18 @@ OTHER_CODES = {
                "host's receipt-signing key",
     },
 
+    # ---- the compiler's verdicts about a test
+    "TEST_FORM": {
+        "category": "usage",
+        "guarantee": "test-only forms stay inside tests: `defer` is admitted "
+                     "only where `revl test` runs it, with the shape the "
+                     "grammar gives it (syntax-2.0 §7)",
+        "meaning": "a test-only form was written outside a test body, or "
+                   "with a shape the form does not take (issue #3461)",
+        "fix": "move the statement to the top of a `test` or `lifecycle "
+               "test` body, or give the form its one shape: `defer f(x)`",
+    },
+
     # ---- the gate's verdicts about a run
     "COMPILER_FAULT": {
         "category": "gate",

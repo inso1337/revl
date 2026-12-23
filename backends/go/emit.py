@@ -13184,6 +13184,20 @@ def _dedup_colour_erased_poly_externs(ir: dict) -> dict:
     return ir
 
 
+def _refuse_test_defer(ir: dict) -> None:
+    """A test body's `defer` (issue #3461) is lowered on py and ts only. This
+    tier says so by name (TIER_REFUSED) rather than dropping the call."""
+    for test in ir.get("tests") or []:
+        if any(step.get("step") == "defer" for step in test.get("body") or []):
+            error = EmitError(
+                f"test {test.get('name')!r}: `defer` is not lowered on the go "
+                f"tier (TIER_REFUSED). This check is not available on the `go` "
+                f"tier yet: run it on py or ts, or drop the form for this tier.")
+            # coded, so a caller reads the refusal without parsing its text
+            error.code = "TIER_REFUSED"
+            raise error
+
+
 def emit(ir: dict, package: str = "emitted", package_name: str | None = None,
          record: bool = False) -> str:
     # Restore the per-emit component-tier globals on the way out so they never
@@ -13201,6 +13215,7 @@ def _emit(ir: dict, package: str = "emitted", package_name: str | None = None,
     if package_name is not None:
         package = package_name
     ir = _dedup_colour_erased_poly_externs(ir)  # item 388, stage 6
+    _refuse_test_defer(ir)
     # item 322 Slice 1: `record=True` wires the witnessed teardown to a durable
     # WAL sink (the go host recording channel) so a crash BEFORE commit is
     # recoverable by `revl recover`. It is OFF by default and gated everywhere

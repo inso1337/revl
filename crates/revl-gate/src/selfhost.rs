@@ -1915,6 +1915,13 @@ fn value_has(v: Value, name: String) -> bool {
         }
 }
 
+fn value_has_key(v: Value, name: String) -> bool {
+    match v.downcast::<serde_json::Value>() {
+            Ok(j) => j.get(name.as_str()).is_some(),
+            Err(_) => false,
+        }
+}
+
 fn value_keys(v: Value) -> Vec<String> {
     // Field names in the host map's INSERTION order — exactly `list(d.keys())`
         // on the @py side. serde_json preserves insertion order ONLY with its
@@ -26577,6 +26584,89 @@ fn config_type_parse_scan(ts: Vec<Token>) -> Verd {
     return best;
 }
 
+fn at_defer(ts: &[Token], i: i64) -> bool {
+    if (!ati(ts, i, "defer")) {
+        return false;
+    }
+    let n = tkc(ts, (i).checked_add(1i64).expect("revl: Int overflow"));
+    return ((n.line == tkc(ts, i).line) && ((((n.kind == "ident") || (n.kind == "int")) || (n.kind == "float")) || (n.kind == "string")));
+}
+
+fn defer_operand_is_call(ts: Vec<Token>, i: i64) -> bool {
+    let r = expr_at(ts.clone(), (i).checked_add(1i64).expect("revl: Int overflow"));
+    if (is_bad(r.e.clone()) || (r.i <= (i).checked_add(1i64).expect("revl: Int overflow"))) {
+        return false;
+    }
+    return match r.e.clone() {
+    Expr::Call(_) => true,
+    _ => false,
+};
+}
+
+fn defer_drops(ts: Vec<Token>) -> Vec<i64> {
+    let mut out: Vec<i64> = vec![];
+    let mut depth = 0i64;
+    let mut body = false;
+    let mut pending = false;
+    let mut i = 0i64;
+    while (i < ts.revl_length()) {
+        let k = (ts)[(i) as usize].kind.clone();
+        if ((depth == 0i64) && atw(&ts, i, "test")) {
+            pending = (!(at_word(&ts, (i).checked_sub(1i64).expect("revl: Int overflow"), "prop") || at_word(&ts, (i).checked_sub(1i64).expect("revl: Int overflow"), "fault")));
+        }
+        if (k == "{") {
+            if (depth == 0i64) {
+                body = pending;
+                pending = false;
+            }
+            depth = (depth).checked_add(1i64).expect("revl: Int overflow");
+        }
+        if (k == "}") {
+            depth = (depth).checked_sub(1i64).expect("revl: Int overflow");
+        }
+        if (((((depth == 1i64) && body) && at_defer(&ts, i)) && sp_stmt_head(&ts, i)) && defer_operand_is_call(ts.clone(), i)) {
+            out.push(i);
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return out;
+}
+
+fn undefer(ts: Vec<Token>) -> Vec<Token> {
+    let drops = defer_drops(ts.clone());
+    if (drops.revl_length() == 0i64) {
+        return ts;
+    }
+    let mut out: Vec<Token> = vec![];
+    let mut prev = 0i64;
+    for d in drops {
+        out.extend((ts.revl_slice(prev, d)).iter().cloned());
+        prev = (d).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return out.revl_concat(&ts.revl_slice(prev, ts.revl_length()));
+}
+
+fn defer_refusal(ts: Vec<Token>, i: i64, kinds: &[String]) -> String {
+    let top = if (kinds.revl_length() == 0i64) { String::from("") } else { (kinds)[((kinds.revl_length()).checked_sub(1i64).expect("revl: Int overflow")) as usize].clone() };
+    if (!contains__m2(&(vec![String::from("fn"), String::from("method"), String::from("amethod"), String::from("test"), String::from("ltest"), String::from("other")]), &top)) {
+        return String::from("");
+    }
+    if ((kinds.revl_length() == 1i64) && ((top == "test") || (top == "ltest"))) {
+        if (ati(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), "call") && atk(&ts, (i).checked_add(2i64).expect("revl: Int overflow"), "ident")) {
+            return String::from("a witnessed `call` cannot be deferred: `defer` takes a call to a function");
+        }
+        let r = expr_at(ts.clone(), (i).checked_add(1i64).expect("revl: Int overflow"));
+        return (String::from("`defer` takes a call, found `").revl_concat(&span_text(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), r.i))).revl_concat("`");
+    }
+    if ((kinds)[(0i64) as usize] == "ltest") {
+        return String::from("");
+    }
+    if ((kinds)[(0i64) as usize] == "test") {
+        return String::from("`defer` stands at the top of a test body, not inside a block");
+    }
+    return String::from("`defer` is only allowed in a `test` or `lifecycle test` body");
+}
+
 fn stmt_parse_scan(ts: Vec<Token>) -> Verd {
     let tv = first_parse_verd(config_type_parse_scan(ts.clone()), pt_types_scan(ts.clone()));
     if (tv.v != "") {
@@ -26642,6 +26732,12 @@ fn stmt_parse_scan(ts: Vec<Token>) -> Verd {
             async_fn = atw(&ts, (i).checked_sub(1i64).expect("revl: Int overflow"), "async");
         }
         let ln = t.line;
+        if (head && at_defer(&ts, i)) {
+            let dv = defer_refusal(ts.clone(), i, &kinds);
+            if (dv != "") {
+                return mk_verd(tagged("TEST_FORM", &dv), ln);
+            }
+        }
         if (atw(&ts, i, "fail") && ((((top == "fn") || (top == "method")) || (top == "amethod")) || (top == "test"))) {
             return mk_verd(tagged("BAD", "`fail` is only allowed in a component activation body (A8)"), ln);
         }
@@ -26710,7 +26806,7 @@ fn stmt_parse_scan(ts: Vec<Token>) -> Verd {
 }
 
 pub fn parse_refusal(src: String) -> String {
-    let ts = lex_src(src.clone());
+    let ts = undefer(lex_src(src.clone()));
     let fgn = foreign_scan_ts(&ts);
     if (fgn != "") {
         return tagged("FOREIGN", &fgn);
@@ -26873,7 +26969,7 @@ fn lex_dollar_scan(ts: &[Token]) -> Verd {
 }
 
 pub fn admit_src(src: String) -> String {
-    let ts = lex_src(src.clone());
+    let ts = undefer(lex_src(src.clone()));
     let lxd = lex_dollar_scan(&ts);
     if (lxd.v != "") {
         return lxd.v;
@@ -26921,7 +27017,7 @@ pub fn admit_src(src: String) -> String {
 }
 
 pub fn admit_all(src: String) -> String {
-    let ts = lex_src(src.clone());
+    let ts = undefer(lex_src(src.clone()));
     let lxd = lex_dollar_scan(&ts);
     if (lxd.v != "") {
         return fmt_all(&(vec![lxd.clone()]));
@@ -27403,7 +27499,7 @@ pub fn admit_ambient(src: String, manifest: String) -> String {
     if man.halted {
         return tagged("HALTED", "admission against a halted composition is refused (item 443)");
     }
-    let ts = lex_src(src.clone());
+    let ts = undefer(lex_src(src.clone()));
     let fgn = foreign_scan_ts(&ts);
     if (fgn != "") {
         return tagged("FOREIGN", &fgn);
@@ -36462,11 +36558,22 @@ fn lir_one_stmt(ts: Vec<Token>, i: i64, hi: i64, env: Vec<Bind>, muts: Vec<Strin
         let js = (((String::from("{\"step\":\"assign\",\"name\":").revl_concat(&jstr(&predeclared_mangle(name.clone())))).revl_concat(",\"value\":")).revl_concat(&lir_expr(binE.clone(), env.clone(), al.clone()))).revl_concat("}");
         return mk_one(js, assign_env(env, name, binE), muts, r.i);
     }
+    if at_defer(&ts, i) {
+        let d = expr_at(ts.clone(), (i).checked_add(1i64).expect("revl: Int overflow"));
+        if (is_bad(d.e.clone()) || (d.i <= (i).checked_add(1i64).expect("revl: Int overflow"))) {
+            return mk_one(String::from(""), env, muts, hi);
+        }
+        return mk_one(lir_defer_step(&ts, i, d.i, &lir_expr(d.e.clone(), env.clone(), al)), env.clone(), muts, d.i);
+    }
     let r = expr_at(ts.clone(), i);
     if (is_bad(r.e.clone()) || (r.i <= i)) {
         return mk_one(String::from(""), env, muts, hi);
     }
     return mk_one((String::from("{\"step\":\"expr\",\"expr\":").revl_concat(&lir_expr(r.e.clone(), env.clone(), al))).revl_concat("}"), env.clone(), muts, r.i);
+}
+
+fn lir_defer_step(ts: &[Token], i: i64, e: i64, call: &str) -> String {
+    return (((((String::from("{\"step\":\"defer\",\"call\":").revl_concat(&call)).revl_concat(",\"line\":")).revl_concat(&(tkc(ts, i).line).to_string())).revl_concat(",\"source\":")).revl_concat(&jstr(&span_text(ts, (i).checked_add(1i64).expect("revl: Int overflow"), e)))).revl_concat("}");
 }
 
 fn pat_none(i: i64) -> PatR {
@@ -38078,6 +38185,13 @@ fn lir_life_step(ts: Vec<Token>, i: i64, hi: i64, env: Vec<Bind>, al: std::colle
     }
     if ati(&ts, i, "abort") {
         return life_step(String::from("{\"step\": \"abort\"}"), (i).checked_add(1i64).expect("revl: Int overflow"), env);
+    }
+    if at_defer(&ts, i) {
+        let d = expr_at(ts.clone(), (i).checked_add(1i64).expect("revl: Int overflow"));
+        if (is_bad(d.e.clone()) || (d.i <= (i).checked_add(1i64).expect("revl: Int overflow"))) {
+            return life_fail(env);
+        }
+        return life_step(lir_defer_step(&ts, i, d.i, &lir_expr(d.e.clone(), env.clone(), al)), d.i, env.clone());
     }
     if ((t.kind == "kw") && (t.text == "let")) {
         if ((!atk(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), "ident")) || (!atk(&ts, (i).checked_add(2i64).expect("revl: Int overflow"), "="))) {

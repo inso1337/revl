@@ -10781,6 +10781,19 @@ def _dedup_colour_erased_poly_externs(ir: dict) -> dict:
     return ir
 
 
+def _refuse_test_defer(ir: dict) -> None:
+    """A test body's `defer` (issue #3461) is lowered on py and ts only. This
+    tier says so by name (TIER_REFUSED) rather than dropping the call."""
+    for test in ir.get("tests") or []:
+        if any(step.get("step") == "defer" for step in test.get("body") or []):
+            error = EmitError(
+                f"test {test.get('name')!r}: `defer` is not lowered on the java "
+                f"tier (TIER_REFUSED). This check is not available on the `java` "
+                f"tier yet: run it on py or ts, or drop the form for this tier.")
+            # coded, so a caller reads the refusal without parsing its text
+            error.code = "TIER_REFUSED"
+            raise error
+
 
 def _refuse_codec(ir: dict) -> None:
     """Issue #3611: `decode`/`encode` run on the py and ts tiers. This tier has
@@ -10821,6 +10834,7 @@ def emit(ir: dict, package_name: str = "revl", record: bool = False) -> str:
     if not isinstance(ir, dict):
         raise EmitError("IR document must be a dict")
     ir = _dedup_colour_erased_poly_externs(ir)  # item 388, stage 6
+    _refuse_test_defer(ir)
     _refuse_holes(ir)
     _refuse_codec(ir)
     _refuse_deferred_emissions(ir)
