@@ -1,0 +1,248 @@
+// The shared table for stdlib/url.rvl (issue #4039). The `test` blocks run it on
+// every tier (`revl test --backend all`); tests/test_url_stdlib.py reads the same
+// rows from here and compares the hosts with Python's urllib and node's URL.
+use "stdlib/url.rvl" { url_split, Url }
+
+// `want` is the whole answer as one line:
+//   scheme|userinfo|host|port|path|query|fragment    with `-` for an absent part
+//   !reason                                          for an Err, without "url: "
+pub type Row = { url: Str, want: Str }
+
+fn part(o: Opt[Str]) -> Str {
+  return match o { Some(s) => s, None => "-" }
+}
+
+fn port_part(o: Opt[Int]) -> Str {
+  return match o { Some(n) => n.to_str(), None => "-" }
+}
+
+fn show(u: Url) -> Str {
+  return [u.scheme, part(u.userinfo), u.host, port_part(u.port), u.path,
+          part(u.query), part(u.fragment)].join("|")
+}
+
+pub fn answer(url: Str) -> Str {
+  return match url_split(url) {
+    Ok(u) => show(u),
+    Err(why) => "!".concat(why.slice(5, why.length())),
+  }
+}
+
+fn row(url: Str, want: Str) -> Row { return { url: url, want: want } }
+
+// A revl string has no escape for a control character, so they are built.
+fn chr(code: Int) -> Str { return code.to_char() }
+
+fn no_host() -> Str { return "!no host" }
+fn bad_char() -> Str {
+  return "!the host has a character other than a-z, 0-9, '-', '.' and '_'"
+}
+fn bad_number() -> Str {
+  return "!the host is a number but not a plain a.b.c.d IPv4 address"
+}
+fn bad_v6() -> Str { return "!the host in brackets is not a plain IPv6 address" }
+fn bad_port() -> Str { return "!the port is not a number from 0 to 65535" }
+fn no_slashes() -> Str { return "!no // after the scheme" }
+fn backslash() -> Str { return "!a backslash before the query" }
+fn control() -> Str { return "!a control character inside the URL" }
+
+fn shape_rows() -> List[Row] {
+  return [
+    row("http://ok.example/", "http|-|ok.example|-|/|-|-"),
+    row("http://ok.example", "http|-|ok.example|-||-|-"),
+    row("https://u:p@ok.example:8443/a/b?x=1&y=2#top",
+        "https|u:p|ok.example|8443|/a/b|x=1&y=2|top"),
+    row("HTTP://OK.Example/Path", "http|-|ok.example|-|/Path|-|-"),
+    row("postgres://U:p@DB.Example:5432/app", "postgres|U:p|db.example|5432|/app|-|-"),
+    row("ws://my_host-1/", "ws|-|my_host-1|-|/|-|-"),
+    row("http://ok.example/?#", "http|-|ok.example|-|/||"),
+    row("http://ok.example/a%20b/../c", "http|-|ok.example|-|/a%20b/../c|-|-"),
+    row(`http://ok.example/${chr(233)}?${chr(233)}`, `http|-|ok.example|-|/${chr(233)}|${chr(233)}|-`),
+    // `?` and `#` end the authority before any `/`
+    row("http://ok.example?@evil.test/", "http|-|ok.example|-||@evil.test/|-"),
+    row("http://ok.example#@evil.test/", "http|-|ok.example|-||-|@evil.test/"),
+    row("http://ok.example#a?b", "http|-|ok.example|-||-|a?b"),
+    row("http://ok.example/@evil.test", "http|-|ok.example|-|/@evil.test|-|-"),
+  ]
+}
+
+fn userinfo_rows() -> List[Row] {
+  return [
+    row("http://evil.test@ok.example/", "http|evil.test|ok.example|-|/|-|-"),
+    row("http://ok.example@evil.test/", "http|ok.example|evil.test|-|/|-|-"),
+    row("http://ok.example:80@evil.test:81/", "http|ok.example:80|evil.test|81|/|-|-"),
+    row("http://a@b@ok.example/", "http|a@b|ok.example|-|/|-|-"),
+    row("http://@ok.example/", "http||ok.example|-|/|-|-"),
+    row("http://u:p#x@ok.example/", bad_port()),
+    row("http://[::1]@ok.example/", "!a bracket in the userinfo"),
+    row("http://[@ok.example/", "!a bracket in the userinfo"),
+    row("http://]@ok.example/", "!a bracket in the userinfo"),
+    row(`http://${chr(65312)}ok.example/`, bad_char()),
+    row(`http://${chr(65312)}@ok.example/`, "!a non-ASCII character in the userinfo"),
+    row(`http://${chr(233)}@ok.example/`, "!a non-ASCII character in the userinfo"),
+    row("http://u@/", no_host()),
+  ]
+}
+
+fn text_rows() -> List[Row] {
+  return [
+    row("http://ok.example\\@evil.test/", backslash()),
+    row("http://evil.test\\@ok.example/", backslash()),
+    row("http://ok.example\\evil", backslash()),
+    row("http://\\ok.example/", backslash()),
+    row("http:\\\\ok.example/", no_slashes()),
+    row("http://ok.example/a\\b", backslash()),
+    row("http://ok.example/?a\\b#\\", "http|-|ok.example|-|/|a\\b|\\"),
+    row(`ht${chr(9)}tp:/${chr(10)}/o${chr(13)}k.exa${chr(13)}${chr(10)}mple:8${chr(9)}0/a${chr(10)}b`, "http|-|ok.example|80|/ab|-|-"),
+    row(`http://ok.example${chr(10)}`, "http|-|ok.example|-||-|-"),
+    row(` ${chr(9)}${chr(1)}http://ok.example/`, "http|-|ok.example|-|/|-|-"),
+    row(`http://ok.example/a ${chr(1)} `, "http|-|ok.example|-|/a|-|-"),
+    row("http://ok.example/a b", "http|-|ok.example|-|/a b|-|-"),
+    row("http://ok.example ", bad_char()),
+    row(`http://ok.example${chr(1)}`, control()),
+    row(`http://ok${chr(127)}.example/`, control()),
+    row(`http://ok.example/a${chr(1)}b`, control()),
+    row("http://o k/", bad_char()),
+  ]
+}
+
+fn missing_rows() -> List[Row] {
+  return [
+    row("", "!no scheme"),
+    row("ok.example", "!no scheme"),
+    row("//ok.example/", "!no scheme"),
+    row("1http://ok.example/", "!no scheme"),
+    row("ok.example:80/", no_slashes()),
+    row("mailto:a@ok.example", no_slashes()),
+    row("http:ok.example/", no_slashes()),
+    row("http:/ok.example/", no_slashes()),
+    row("http:///ok.example/", no_host()),
+    row("http://", no_host()),
+    row("http://:80/", no_host()),
+    row("postgres:///app", no_host()),
+    row("file:///etc/hosts", "!a file URL has no host to connect to"),
+    row("file://localhost/etc/hosts", "!a file URL has no host to connect to"),
+  ]
+}
+
+fn name_rows() -> List[Row] {
+  return [
+    row("http://ok.example./", "http|-|ok.example.|-|/|-|-"),
+    row("http://./", "!the host has an empty label"),
+    row("http://ok..example/", "!the host has an empty label"),
+    row("http://ok.example../", "!the host has an empty label"),
+    row("http://ok%2eexample/", bad_char()),
+    row("http://ok.example%00/", bad_char()),
+    row(`http://${chr(233)}.example/`, bad_char()),
+    row(`http://${chr(65359)}k.example/`, bad_char()),
+    row(`http://ok${chr(12290)}example/`, bad_char()),
+    row("http://a.example,b.example/", bad_char()),
+    row("http://xn--9ca.example/", "http|-|xn--9ca.example|-|/|-|-"),
+    row("http://xn--a/", "http|-|xn--a|-|/|-|-"),
+  ]
+}
+
+fn ipv4_rows() -> List[Row] {
+  return [
+    row("http://127.0.0.1:80/", "http|-|127.0.0.1|80|/|-|-"),
+    row("http://255.255.255.255/", "http|-|255.255.255.255|-|/|-|-"),
+    row("http://1.example/", "http|-|1.example|-|/|-|-"),
+    row("http://a.0xg/", "http|-|a.0xg|-|/|-|-"),
+    row("http://127.1/", bad_number()),
+    row("http://0x7f.1/", bad_number()),
+    row("http://0X7F000001/", bad_number()),
+    row("http://2130706433/", bad_number()),
+    row("http://0177.0.0.1/", bad_number()),
+    row("http://127.0.0.1./", bad_number()),
+    row("http://256.0.0.1/", bad_number()),
+    row("http://1.2.3.4.5/", bad_number()),
+    row("http://a.1/", bad_number()),
+    row("http://a.0x/", bad_number()),
+  ]
+}
+
+fn ipv6_rows() -> List[Row] {
+  return [
+    row("http://[::1]/", "http|-|[::1]|-|/|-|-"),
+    row("http://u@[::1]:0/", "http|u|[::1]|0|/|-|-"),
+    row("http://[::]/", "http|-|[::]|-|/|-|-"),
+    row("http://[0:0:0:0:0:0:0:1]/", "http|-|[::1]|-|/|-|-"),
+    row("http://[2001:DB8::00a0]/", "http|-|[2001:db8::a0]|-|/|-|-"),
+    row("http://[1:0:0:2:0:0:0:3]/", "http|-|[1:0:0:2::3]|-|/|-|-"),
+    row("http://[1:0:0:2:3:0:0:4]/", "http|-|[1::2:3:0:0:4]|-|/|-|-"),
+    row("http://[1::2:3:4:5:6:7]/", "http|-|[1:0:2:3:4:5:6:7]|-|/|-|-"),
+    row("http://[1:2:3:4:5:6::]/", "http|-|[1:2:3:4:5:6::]|-|/|-|-"),
+    row("http://[::ffff:127.0.0.1]/", "http|-|[::ffff:7f00:1]|-|/|-|-"),
+    row("http://[fe80::1%25en0]/", bad_v6()),
+    row("http://[fe80::1%en0]/", bad_v6()),
+    row("http://[::ffff:127.1]/", bad_v6()),
+    row("http://[::127.0.0.01]/", bad_v6()),
+    row("http://[127.0.0.1::]/", bad_v6()),
+    row("http://[1:2:3:4:5:6:7]/", bad_v6()),
+    row("http://[1:2:3:4:5:6:7:8:9]/", bad_v6()),
+    row("http://[1:2:3:4::5:6:7:8]/", bad_v6()),
+    row("http://[1::2::3]/", bad_v6()),
+    row("http://[:::1]/", bad_v6()),
+    row("http://[1:2:3:4:5:6:7:]/", bad_v6()),
+    row("http://[12345::]/", bad_v6()),
+    row("http://[v1.x]/", bad_v6()),
+    row("http://[]/", bad_v6()),
+    row("http://[::1/", bad_v6()),
+    row("http://[::1]x/", "!text between the host and the port"),
+    row("http://ok.example[::1]/", bad_port()),
+    row("http://::1/", bad_port()),
+  ]
+}
+
+fn port_rows() -> List[Row] {
+  return [
+    row("http://ok.example:/", "http|-|ok.example|-|/|-|-"),
+    row("http://ok.example:0/", "http|-|ok.example|0|/|-|-"),
+    row("http://ok.example:80", "http|-|ok.example|80||-|-"),
+    row("http://ok.example:0080/", "http|-|ok.example|80|/|-|-"),
+    row("http://ok.example:65535/", "http|-|ok.example|65535|/|-|-"),
+    row("http://ok.example:65536/", bad_port()),
+    row("http://ok.example:99999999999999999999999/", bad_port()),
+    row("http://ok.example:x/", bad_port()),
+    row("http://ok.example:8x/", bad_port()),
+    row("http://ok.example:+80/", bad_port()),
+    row("http://ok.example:-1/", bad_port()),
+    row("http://ok.example: 80/", bad_port()),
+    row("http://ok.example:80:81/", bad_port()),
+    row(`http://ok.example:${chr(65304)}/`, bad_port()),
+  ]
+}
+
+pub fn table() -> List[Row] {
+  return shape_rows().concat(userinfo_rows()).concat(text_rows())
+    .concat(missing_rows()).concat(name_rows()).concat(ipv4_rows())
+    .concat(ipv6_rows()).concat(port_rows())
+}
+
+// The rows whose answer is not the one wanted, or "". A Str and not a list, so a
+// comparison with an empty list literal is not needed: rust and wasm refuse one.
+fn wrong(rows: List[Row]) -> Str {
+  var out: List[Str] = []
+  for (r of rows) {
+    let got = answer(r.url)
+    if (got != r.want) {
+      out = out.push(r.url.concat(" gave ").concat(got))
+    }
+  }
+  return out.join("; ")
+}
+
+test "url_split: scheme, path, query and fragment" { assert wrong(shape_rows()) == "" }
+test "url_split: userinfo" { assert wrong(userinfo_rows()) == "" }
+test "url_split: backslashes, line breaks and control characters" { assert wrong(text_rows()) == "" }
+test "url_split: a missing scheme, // or host" { assert wrong(missing_rows()) == "" }
+test "url_split: host names" { assert wrong(name_rows()) == "" }
+test "url_split: IPv4 forms" { assert wrong(ipv4_rows()) == "" }
+test "url_split: IPv6 forms" { assert wrong(ipv6_rows()) == "" }
+test "url_split: ports" { assert wrong(port_rows()) == "" }
+
+test "url_split: a refusal never holds the userinfo" {
+  assert answer("http://user:hunter2@ok.example:x/") == bad_port()
+  assert answer("http://user:hunter2@127.1/") == bad_number()
+  assert answer("http://user:hunter2@\\/") == backslash()
+}

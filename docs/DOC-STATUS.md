@@ -177,6 +177,7 @@ regenerated rather than edited.
 | stdlib-list.md | current | 14 |  |
 | stdlib-memory.md | current | 0 |  |
 | stdlib-str.md | current | 12 |  |
+| stdlib-url.md | current | 0 |  |
 | stdlib-value.md | current | 27 |  |
 | stdlib-version.md | needs-work | 0 |  |
 | strings.md | needs-work | 44 |  |

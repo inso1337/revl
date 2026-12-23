@@ -150,6 +150,10 @@
 //        and `post_json_streamed`. A vendored copy under the old stamp cannot
 //        read a server-sent-events reply as it arrives, so its author is still
 //        writing the request as a host `@py` body.
+//  19 -> adds `stdlib/url.rvl` (issue #4039): `Url` and `url_split`, the one
+//        URL splitter for allow-list checks, which refuses a URL whose host two
+//        HTTP clients read differently. A vendored copy under the old stamp has
+//        no splitter, so its author is still cutting the host out by hand.
 pub fn stdlib_version() -> Str {
-  return "18"
+  return "19"
 }
