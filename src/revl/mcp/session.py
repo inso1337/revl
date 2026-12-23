@@ -1502,10 +1502,7 @@ class Session:
         # `snapshot` is a persist re-admittable bundle (None when the generation
         # was loaded without sources — an undo to it is then refused, never
         # rehydrated past the gate). See docs/generation-history.md.
-        self._history: list[dict] = []
-        # issue #2586: component -> realm set as last admitted, kept after the
-        # component is withdrawn (see `_record_generation`).
-        self._former_realms: dict[str, frozenset[str]] = {}
+        self._history, self._former_realms = [], {}  # #2586: _record_generation
         # the server-side working source an agent edits with `revl_edit`
         # (deltas, not documents — docs/mcp-bridge.md, roadmap item 50). None
         # means "no uncommitted edits": the working source re-derives from
@@ -2423,8 +2420,7 @@ class Session:
         # issue #2690: a fresh load is a fresh unit of work, so the attempt
         # count restarts even though the generation number does not.
         self._load_epoch += 1
-        self._history = []
-        self._former_realms = {}
+        self._history, self._former_realms = [], {}
         # item 473: a fresh driver has recorded nothing and a fresh session has
         # sealed nothing, so the producer starts at the origin of both
         # populations. Armed here, before activation, because the load's own
@@ -6706,8 +6702,7 @@ class Session:
         # is at 0, and the next `load` moves it to 1 alongside the generation
         # (design 460 §3).
         self._surface_epoch = 0
-        self._history = []
-        self._former_realms = {}
+        self._history, self._former_realms = [], {}
         # item 246: the class map, the outstanding-ticket table, and the approval
         # ledger are session-scoped — a new session starts with none, so a token
         # minted in one session can never be replayed in a later one over the same
