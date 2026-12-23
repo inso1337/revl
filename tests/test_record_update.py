@@ -25,7 +25,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "tests"))
 
+from _load_by_path import load_by_path  # noqa: E402
 from revl import RevlError, compile_source  # noqa: E402
 
 POINT = "type Point = { x: Int, y: Int }\n"
@@ -176,11 +178,7 @@ def _emits_record_update(tier: str) -> bool:
     backend = ROOT / "backends" / tier
     sys.path.insert(0, str(backend))
     try:
-        spec = importlib.util.spec_from_file_location(
-            f"emit_ru_doc_{tier}", backend / "emit.py")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = module
-        spec.loader.exec_module(module)
+        module = load_by_path(f"emit_ru_doc_{tier}", backend / "emit.py")
         try:
             module.emit(compile_source(POINT + MOVE))
         except ValueError as exc:
