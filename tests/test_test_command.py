@@ -702,7 +702,7 @@ def test_summary_of_a_backend_that_emitted_nothing_still_states_collected(
     # matters most: tests were collected and none ran
     source = _write_rvl(tmp_path, "two.rvl",
                         'test "a" { assert true }\ntest "b" { assert true }\n')
-    ir = compile_source(source.read_text(), str(source))
+    ir = compile_source(source.read_text(encoding="utf-8"), str(source))
     monkeypatch.setattr(test_module._emitter("python"), "emit",
                         lambda _ir: "REVL_TESTS = []\n")
     verdict, line = test_module.run_py(ir)
