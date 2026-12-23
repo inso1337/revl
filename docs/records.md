@@ -148,8 +148,11 @@ The rust and java refusals name the tier and point here; nothing half-emits. An
 unverified emitter is worse than a loud refusal on a tier whose contract is
 byte-exact output.
 
-One narrower limit: go refuses an update whose base is an applied generic record
-(`Box[Int]`). wasm does not lower a generic record type at all.
+One narrower limit: go refuses an update when it cannot infer the base's declared
+record type. That covers an applied generic record (`Box[Int]`) and some inline
+bases such as `o ?? q`; for the latter, do the update in a helper `fn` that takes
+the record as a parameter.
+wasm does not lower a generic record type at all.
 `tests/test_record_update.py` emits an update on every tier and compares the
 result with the row above.
 

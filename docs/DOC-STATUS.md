@@ -167,7 +167,7 @@ regenerated rather than edited.
 | schedule-testing.md | needs-work | 0 |  |
 | seam-deadlines.md | needs-work | 15 |  |
 | selfhost-compile.md | stale-fixed | 0 |  |
-| selfhost-findings.md | live-owned (not audited) | 246 |  |
+| selfhost-findings.md | live-owned (not audited) | 245 |  |
 | service-compat.md | needs-work | 17 |  |
 | signals-and-queries.md | needs-work | 44 |  |
 | stability.md | needs-work | 0 |  |

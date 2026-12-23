@@ -216,14 +216,18 @@ def test_documented_tier_lists_match_the_row():
     refusing = names([t for t in TIERS if row[t] == "refused"])
     text = (ROOT / "docs" / "records.md").read_text(encoding="utf-8")
     flat = " ".join(text.split())
-    assert f"record update implemented ({emitting} emitters" in flat, (
-        f"docs/records.md status line must list the emitting tiers: {emitting}")
+    status = f"record update implemented ({emitting} emitters"
+    status += f"; {refusing} refuse it, §6)" if refusing else ")"
+    assert status in flat, f"docs/records.md status line must say: {status}"
     section = " ".join(_section_6().split())
     assert f"Record update is emitted on {emitting}." in section, (
         f"docs/records.md §6 must say: Record update is emitted on {emitting}.")
     if refusing:
         assert f"It is refused on {refusing}." in section, (
             f"docs/records.md §6 must say: It is refused on {refusing}.")
+    else:
+        assert "It is refused on" not in section, (
+            "every tier emits a record update: drop the refusal sentence in §6")
 
 
 # ------------------------------------------------- block arms (§4, deferred)
