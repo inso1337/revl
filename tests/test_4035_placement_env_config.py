@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from revl import placement as placement_mod  # noqa: E402
+from revl.run import _env_seating  # noqa: E402
 
 APP = """\
 service Env { fn name() -> Str }
@@ -116,7 +117,8 @@ def test_only_the_process_hosting_the_boot_component_gets_the_values(
     monkeypatch.setattr(placement_mod, "_preflight", lambda *a, **k: None)
     monkeypatch.setattr(placement_mod.subprocess, "Popen", _Popen)
     with pytest.raises(_Captured):
-        placement_mod.run_placement([app], place, once=True, env_path=env_file)
+        placement_mod.run_placement([app], place, once=True,
+                                    seat_env=_env_seating(env_file))
     assert specs["a"]["config"] == {"B": ENV}
     assert TOKEN not in json.dumps(specs["b"])
     assert TOKEN not in json.dumps(argvs)
@@ -134,7 +136,7 @@ def test_the_environment_contract_refuses_before_any_process(
                         lambda *a, **k: pytest.fail("a process was spawned"))
     app, place, env_file = _write(tmp_path, env, config=config)
     assert placement_mod.run_placement([app], place, once=True,
-                                       env_path=env_file) == 1
+                                       seat_env=_env_seating(env_file)) == 1
     err = capsys.readouterr().err
     assert needle in err
     assert TOKEN not in err and "nope-4035" not in err
