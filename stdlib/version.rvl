@@ -150,6 +150,9 @@
 //        and `post_json_streamed`. A vendored copy under the old stamp cannot
 //        read a server-sent-events reply as it arrives, so its author is still
 //        writing the request as a host `@py` body.
+//  19 -> the `stdlib/value.rvl` record readers answer for a `Map` on ts as they
+//        do on py (issue #4113). A vendored copy under the old stamp reads a
+//        `Map` as an empty record on ts, with no error.
 pub fn stdlib_version() -> Str {
-  return "18"
+  return "19"
 }
