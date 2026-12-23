@@ -5,8 +5,9 @@ blocks hold every tier to the same answers. This file runs them on each tier,
 and holds the hosts of the same table against two URL readers that HTTP clients
 use: Python's `urllib.parse.urlsplit` (RFC 3986) and node's `URL` (WHATWG).
 
-  * Where `url_split` answers `Ok`, both readers must name that host. The one
-    exception is listed in `ACCEPTED_DIFFERENCES`.
+  * Where `url_split` answers `Ok`, both readers must name that host. For the
+    rows in `MAY_REFUSE` a reader may refuse the URL instead, and must never
+    name another host.
   * Where it answers `Err` and a reader still names a host, the row is listed in
     `REFUSED` with what each reader says, so a new disagreement is seen here.
 """
@@ -33,11 +34,10 @@ from revl.test import RUNNERS  # noqa: E402
 
 TABLE = ROOT / "tests" / "fixtures" / "stdlib_url_table.rvl"
 
-#: Accepted by `url_split`, and read differently by one client:
-#: (Python's host, node's host), `None` for a refusal.
-ACCEPTED_DIFFERENCES = {
-    # not valid punycode: node refuses the URL, so it connects nowhere
-    "http://xn--a/": ("xn--a", None),
+#: Accepted by `url_split`, and refused by some versions of a reader.
+MAY_REFUSE = {
+    # not valid punycode: node 22 and 25 refuse the URL, node 26 reads `xn--a`
+    "http://xn--a/",
 }
 
 #: Refused by `url_split` although a client reads a host: (Python's, node's).
@@ -65,6 +65,9 @@ REFUSED = {
     "http:///ok.example/": (None, "ok.example"),
     "http:\\\\ok.example/": (None, "ok.example"),
     "http://[::1]@ok.example/": (None, "ok.example"),
+    "http://[@ok.example/": (None, "ok.example"),
+    "http://]@ok.example/": (None, "ok.example"),
+    "http://\uff20@ok.example/": (None, "ok.example"),
     # only Python reads a host
     "//ok.example/": ("ok.example", None),
     "file://localhost/etc/hosts": ("localhost", None),
@@ -78,13 +81,14 @@ REFUSED = {
     "http://[fe80::1%25en0]/": ("fe80::1%25en0", None),
     "http://[fe80::1%en0]/": ("fe80::1%en0", None),
     "http://[v1.x]/": ("v1.x", None),
-    # both read one host, and url_split is stricter: the path differs, or the
-    # name is not one a resolver can look up
+    # both read one host, and url_split is stricter: the path differs, the name
+    # is not one a resolver can look up, or the userinfo is not ASCII
     "http://ok.example/a\\b": ("ok.example", "ok.example"),
     "http://ok.example/a\x01b": ("ok.example", "ok.example"),
     "http://./": (".", "."),
     "http://ok..example/": ("ok..example", "ok..example"),
     "http://ok.example../": ("ok.example..", "ok.example.."),
+    "http://\u00e9@ok.example/": ("ok.example", "ok.example"),
     "http://a.example,b.example/": ("a.example,b.example",
                                     "a.example,b.example"),
 }
@@ -186,9 +190,16 @@ def test_every_accepted_host_is_the_one_both_clients_read(rows, node_hosts):
     accepted = [(url, host, node) for (url, host), node
                 in zip(rows, node_hosts) if host is not None]
     assert len(accepted) > 40
-    differ = {url: (_python_host(url), node) for url, host, node in accepted
-              if not (_same(_python_host(url), host) and _same(node, host))}
-    assert differ == ACCEPTED_DIFFERENCES
+    assert MAY_REFUSE <= {url for url, _, _ in accepted}
+    differ = {}
+    for url, host, node_host in accepted:
+        for client, read in (("python", _python_host(url)),
+                             ("node", node_host)):
+            if read is None and url in MAY_REFUSE:
+                continue
+            if not _same(read, host):
+                differ[url, client] = (host, read)
+    assert differ == {}
 
 
 def test_every_refusal_a_client_would_still_connect_for_is_listed(

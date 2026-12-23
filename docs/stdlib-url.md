@@ -54,7 +54,7 @@ What it accepts and changes:
 
 | case | example | why |
 |---|---|---|
-| a backslash before the query | `http://ok.example\@evil.test/` | node connects to `ok.example`, Python reads `evil.test` |
+| a backslash before the query | `http://ok.example\@evil.test/` | node reads `\` as `/` and connects to `ok.example`, Python reads `evil.test`; refused, not read the WHATWG way |
 | a space or control character touching or inside the host | `http://ok.example ` | node drops it, Python keeps it |
 | a percent-encoded host | `http://ok%2eexample/` | node decodes it, Python does not |
 | a non-ASCII host | `http://é.example/` | the clients map it to ASCII differently; write the `xn--` form |
@@ -63,6 +63,7 @@ What it accepts and changes:
 | no scheme | `//ok.example/`, `ok.example` | node refuses it |
 | an IPv6 zone or a future IP literal | `http://[fe80::1%25en0]/` | node refuses it |
 | a bracket in the userinfo | `http://[::1]@ok.example/` | Python refuses it |
+| a non-ASCII character in the userinfo | `http://＠@ok.example/` | Python refuses the ones that normalize to a separator; percent-encode it |
 | a port that is not 0 to 65535 | `http://ok.example:65536/` | both refuse it |
 | `file:` | `file://localhost/etc/hosts` | names no host to connect to |
 
@@ -80,8 +81,12 @@ letters, digits, `-`, `.` and `_` (`a.example,b.example`).
 - **The port.** Compare it too when the allow-list is about an origin.
 - **What the name resolves to.** The splitter does not look names up, so an
   allowed name can still point at a private address.
-- **`xn--` names.** They are not checked for valid punycode. node refuses an
-  invalid one, so no client connects to another host.
+- **`xn--` names.** They are not checked for valid punycode. For an invalid one
+  such as `http://xn--a/`, node 22 and 25 refuse the URL and node 26 reads the
+  same host, so no client connects to another host.
+- **Length.** Bound the input first if it can be very long. On wasm the time
+  grows with the square of the length: a 64 KB userinfo takes 10 to 15 seconds,
+  startup included.
 - **Paths.** `..` is not resolved and nothing is percent-decoded.
 
 `tests/fixtures/stdlib_url_table.rvl` is the table of answers every tier runs.

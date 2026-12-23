@@ -85,6 +85,16 @@ fn ascii_lower(s: Str) -> Str {
   return out
 }
 
+fn has_non_ascii(s: Str) -> Bool {
+  var i = 0
+  let n = s.length()
+  while (i < n) {
+    if (s.charCodeAt(i) > 127) { return true }
+    i += 1
+  }
+  return false
+}
+
 fn has_control(s: Str) -> Bool {
   var i = 0
   let n = s.length()
@@ -417,6 +427,10 @@ pub fn url_split(u: Str) -> Result[Url, Str] {
   let info = authority.slice(0, at + 1)
   if (info.indexOf("[") >= 0 || info.indexOf("]") >= 0) {
     return Err("url: a bracket in the userinfo")
+  }
+  // Python refuses some of these: U+FF20 normalizes to `@`.
+  if (has_non_ascii(info)) {
+    return Err("url: a non-ASCII character in the userinfo")
   }
   let place = ascii_lower(authority.slice(at + 1, authority.length()))
 

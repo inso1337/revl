@@ -75,6 +75,11 @@ fn userinfo_rows() -> List[Row] {
     row("http://@ok.example/", "http||ok.example|-|/|-|-"),
     row("http://u:p#x@ok.example/", bad_port()),
     row("http://[::1]@ok.example/", "!a bracket in the userinfo"),
+    row("http://[@ok.example/", "!a bracket in the userinfo"),
+    row("http://]@ok.example/", "!a bracket in the userinfo"),
+    row(`http://${chr(65312)}ok.example/`, bad_char()),
+    row(`http://${chr(65312)}@ok.example/`, "!a non-ASCII character in the userinfo"),
+    row(`http://${chr(233)}@ok.example/`, "!a non-ASCII character in the userinfo"),
     row("http://u@/", no_host()),
   ]
 }
