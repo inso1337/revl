@@ -1065,6 +1065,24 @@ def test_the_frontier_mirror_matches_the_rust(census):
             is not None
         # a root not followed by `.` is an ordinary word
         assert scan(f"fn {root}(x: Int) -> Int {{ return x }}") is None
+        # a lone `"` that is plain text (inside a backtick template, a
+        # single-quoted string or a host body) does not open a span that
+        # blanks the declined name after it (`frontier.rs`'s
+        # `a_quote_that_is_not_a_string_cannot_hide_a_gap`)
+        ext = f"extern emission[{root}.drag] fn dragit(s: Str) = @py {{ return None }}"
+        for quote in ('pub fn q() -> Str {{ return `"` }}',
+                      "pub fn q() -> Str {{ return '\"' }}",
+                      "extern fn h() -> Str = @py {{ return '\"' }}",
+                      "extern fn h() -> Str = @py {{ return '}}\"' }}",
+                      'pub fn q() -> Str {{ return `${{f("`")}}"` }}'):
+            q = quote.replace("{{", "{").replace("}}", "}")
+            for src in (f"{q}\n{ext}\n{q}\n", f"{q} {ext} {q}"):
+                assert scan(src) is not None, src
+        # and a real string still cannot trigger it, wherever it sits
+        assert scan('fn f() -> Str { return `${g(".ui.x")}` }') is None
+        assert scan(f'fn f() -> Str {{ return "{root}.click" }}') is None
+        assert scan(f"fn f() -> Str {{ return '{root}.click' }}") is None
+        assert scan(f'fn f() -> Str {{ return """a " {root}.click""" }}') is None
 
 
 def test_every_sibling_tool_is_loaded_relative_to_this_tool():

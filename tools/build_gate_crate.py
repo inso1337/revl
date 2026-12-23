@@ -2655,47 +2655,328 @@ fn level_items(text: &str) -> usize {
     worst
 }
 
-/// Blank out `"..."` string literals and `//` comments so their contents cannot
+/// Blank out revl string literals and `//` comments so their contents cannot
 /// trigger the scan. Replaced with spaces rather than deleted so byte offsets,
 /// and therefore the `.`-preceded member test, stay meaningful.
+///
+/// Delimited the way the reference lexer (`revl.lexer._scan`) delimits them,
+/// so a quote that is plain text cannot open a span that blanks the rest of
+/// the file and hides a declined name: a `"`/`'` string stops at a newline,
+/// and a backtick template's text and an `@backend { ... }` host body are
+/// skipped as units (kept, so they are still scanned: the conservative
+/// direction), the host body balanced with its own language's trivia and a
+/// `${...}` body read as revl source again.
 fn strip_literals(source: &str) -> String {
     let bytes = source.as_bytes();
-    let mut out = String::with_capacity(source.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                out.push(' ');
+    let mut out = bytes.to_vec();
+    // An abort cannot reach the top level: it is raised only inside `${...}`.
+    let _ = code(bytes, source, 0, &mut out, false, 0);
+    // Only whole characters are blanked, so `out` is still UTF-8.
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// How a quote in a [`Trivia`] table closes: `Escape` stops at a newline,
+/// `Raw` may span lines, `Char` is skipped only when it looks like a closed
+/// char/rune literal (it may be a Rust lifetime).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Quote {
+    Escape,
+    Raw,
+    Char,
+}
+
+/// The strings and comments a brace balance skips, as `revl.lexer._Trivia`
+/// tables them: per `@backend` for a host body (`_HOST_TRIVIA`), and for a
+/// `${...}` body the reference does not lex in place (`_REVL_TRIVIA`).
+struct Trivia {
+    strings: &'static [(u8, Quote)],
+    line_comments: &'static [&'static str],
+    block_comments: &'static [(&'static str, &'static str)],
+    triples: &'static [&'static str],
+}
+
+static C_FAMILY: Trivia = Trivia {
+    strings: &[(b'"', Quote::Escape), (b'\'', Quote::Char), (b'`', Quote::Raw)],
+    line_comments: &[],
+    block_comments: &[("/*", "*/")],
+    triples: &[],
+};
+
+static TS_TRIVIA: Trivia = Trivia {
+    strings: &[(b'"', Quote::Escape), (b'\'', Quote::Escape), (b'`', Quote::Raw)],
+    line_comments: &[],
+    block_comments: &[("/*", "*/")],
+    triples: &[],
+};
+
+static PY_TRIVIA: Trivia = Trivia {
+    strings: &[(b'"', Quote::Escape), (b'\'', Quote::Escape)],
+    line_comments: &[],
+    block_comments: &[],
+    triples: &["\"\"\"", "\'\'\'"],
+};
+
+static WASM_TRIVIA: Trivia = Trivia {
+    strings: &[(b'"', Quote::Escape)],
+    line_comments: &[],
+    block_comments: &[("(;", ";)")],
+    triples: &[],
+};
+
+static REVL_TRIVIA: Trivia = Trivia {
+    strings: &[(b'"', Quote::Escape), (b'`', Quote::Raw)],
+    line_comments: &["//"],
+    block_comments: &[],
+    triples: &[],
+};
+
+/// `revl.lexer._INLINE_INTERP_DEPTH`: how many template levels the reference
+/// lexes `${...}` bodies in place before it falls back to a brace balance.
+const INLINE_INTERP_DEPTH: usize = 190;
+
+fn host_trivia(backend: &[u8]) -> &'static Trivia {
+    match backend {
+        b"ts" | b"typescript" | b"node" | b"js" => &TS_TRIVIA,
+        b"py" | b"python" => &PY_TRIVIA,
+        b"wasm" => &WASM_TRIVIA,
+        _ => &C_FAMILY,
+    }
+}
+
+fn starts(b: &[u8], i: usize, pat: &str) -> bool {
+    i <= b.len() && b[i..].starts_with(pat.as_bytes())
+}
+
+fn find(b: &[u8], from: usize, pat: &str) -> Option<usize> {
+    let p = pat.as_bytes();
+    if from > b.len() {
+        return None;
+    }
+    b[from..].windows(p.len()).position(|w| w == p).map(|k| from + k)
+}
+
+fn blank(out: &mut [u8], from: usize, to: usize) {
+    for byte in &mut out[from..to] {
+        *byte = b' ';
+    }
+}
+
+fn utf8_width(lead: u8) -> usize {
+    if lead >= 0xF0 {
+        4
+    } else if lead >= 0xE0 {
+        3
+    } else if lead >= 0xC0 {
+        2
+    } else {
+        1
+    }
+}
+
+/// The byte width of the character at `k` when python's `str.isspace` holds
+/// for it (what may separate `@py` from its `{`), else 0.
+fn space_width(src: &str, k: usize) -> usize {
+    match src.get(k..).and_then(|s| s.chars().next()) {
+        Some(ch) if ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch) => ch.len_utf8(),
+        _ => 0,
+    }
+}
+
+/// `revl.lexer._char_literal_end`: `b[i]` is `'`.
+fn char_end(b: &[u8], i: usize) -> Option<usize> {
+    let n = b.len();
+    let mut j = i + 1;
+    if j >= n || b[j] == b'\n' {
+        return None;
+    }
+    if b[j] == b'\\' {
+        j += 2;
+        while j < n && b[j] != b'\'' && b[j] != b'\n' {
+            j += 1;
+        }
+        return if j < n && b[j] == b'\'' { Some(j + 1) } else { None };
+    }
+    let w = utf8_width(b[j]);
+    if b[j] != b'\'' && j + w < n && b[j + w] == b'\'' {
+        Some(j + w + 1)
+    } else {
+        None
+    }
+}
+
+/// `revl.lexer._skip_trivia`: the index past a string or comment at `i`, or
+/// `i` when none starts there.
+fn skip_trivia(b: &[u8], i: usize, tv: &Trivia) -> usize {
+    let n = b.len();
+    for (open, close) in tv.block_comments {
+        if starts(b, i, open) {
+            return find(b, i + open.len(), close).map_or(n, |e| e + close.len());
+        }
+    }
+    for open in tv.line_comments {
+        if starts(b, i, open) {
+            return find(b, i, "\n").unwrap_or(n);
+        }
+    }
+    for triple in tv.triples {
+        if starts(b, i, triple) {
+            let mut j = i + triple.len();
+            while j < n && !starts(b, j, triple) {
+                j += if b[j] == b'\\' { 2 } else { 1 };
+            }
+            return if j < n { j + triple.len() } else { n };
+        }
+    }
+    match tv.strings.iter().find(|(q, _)| *q == b[i]).map(|(_, m)| *m) {
+        None => i,
+        Some(Quote::Char) => char_end(b, i).unwrap_or(i),
+        Some(mode) => {
+            let mut j = i + 1;
+            while j < n {
+                if b[j] == b'\\' {
+                    j += 2;
+                } else if b[j] == b[i] {
+                    return j + 1;
+                } else if mode == Quote::Escape && b[j] == b'\n' {
+                    return j;
+                } else {
+                    j += 1;
+                }
+            }
+            n
+        }
+    }
+}
+
+/// `revl.lexer._match_brace`: `b[k]` is `{`; the index of the `}` closing it.
+fn match_brace(b: &[u8], k: usize, tv: &Trivia) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = k;
+    while i < b.len() {
+        match b[i] {
+            b'{' => {
+                depth += 1;
                 i += 1;
             }
-            continue;
-        }
-        if b == b'"' {
-            out.push(' ');
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    out.push(' ');
-                    out.push(' ');
-                    i += 2;
-                    continue;
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
                 }
-                let end = bytes[i] == b'"';
-                out.push(' ');
                 i += 1;
-                if end {
+            }
+            _ => {
+                let j = skip_trivia(b, i, tv);
+                i = if j > i { j } else { i + 1 };
+            }
+        }
+    }
+    None
+}
+
+/// revl source from `i`, read as `revl.lexer._scan` reads it, with its strings
+/// and `//` comments blanked in `out`. With `interp` it is a `${...}` body: it
+/// returns `(at the closing brace, true)`, or `Err(where)` where the reference
+/// gives up lexing the body in place (a single or triple quote in it).
+fn code(
+    b: &[u8],
+    src: &str,
+    mut i: usize,
+    out: &mut [u8],
+    interp: bool,
+    depth: usize,
+) -> Result<(usize, bool), usize> {
+    let n = b.len();
+    let mut braces = 1usize;
+    while i < n {
+        let c = b[i];
+        if interp && c == b'}' {
+            if braces == 1 {
+                return Ok((i, true));
+            }
+            braces -= 1;
+            i += 1;
+        } else if interp && c == b'{' {
+            braces += 1;
+            i += 1;
+        } else if interp && (c == b'\'' || starts(b, i, "\"\"\"")) {
+            return Err(i);
+        } else if starts(b, i, "//") {
+            let end = find(b, i, "\n").unwrap_or(n);
+            blank(out, i, end);
+            i = end;
+        } else if starts(b, i, "\"\"\"") {
+            let end = find(b, i + 3, "\"\"\"").map_or(n, |e| e + 3);
+            blank(out, i, end);
+            i = end;
+        } else if c == b'"' || c == b'\'' {
+            // `\` escapes only the quote and itself; a newline leaves the
+            // string unterminated, which the reference refuses.
+            let mut j = i + 1;
+            while j < n && b[j] != c && b[j] != b'\n' {
+                let escape = b[j] == b'\\' && j + 1 < n && (b[j + 1] == c || b[j + 1] == b'\\');
+                j += if escape { 2 } else { 1 };
+            }
+            let end = if j < n && b[j] == c { j + 1 } else { j };
+            blank(out, i, end);
+            i = end;
+        } else if c == b'`' {
+            i = template(b, src, i + 1, out, depth);
+        } else if c == b'@' && i + 1 < n && (b[i + 1].is_ascii_alphabetic() || b[i + 1] == b'_') {
+            let mut j = i + 1;
+            while j < n && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
+                j += 1;
+            }
+            let mut k = j;
+            while k < n {
+                let w = space_width(src, k);
+                if w == 0 {
                     break;
                 }
+                k += w;
             }
-            continue;
+            if k < n && b[k] == b'{' {
+                i = match_brace(b, k, host_trivia(&b[i + 1..j])).map_or(n, |p| p + 1);
+            } else {
+                i += 1;
+            }
+        } else {
+            i += 1;
         }
-        // Non-ASCII bytes are copied through byte-wise; they can never start or
-        // continue an ASCII word, so the scan is unaffected and offsets hold.
-        out.push(b as char);
-        i += 1;
     }
-    out
+    Ok((i, false))
+}
+
+/// A backtick template from just past its opening backtick, read as
+/// `revl.lexer._lex_template` reads it; the index past its closing backtick.
+fn template(b: &[u8], src: &str, mut i: usize, out: &mut [u8], depth: usize) -> usize {
+    let n = b.len();
+    while i < n {
+        let c = b[i];
+        if c == b'\\' && i + 1 < n && (b[i + 1] == b'`' || b[i + 1] == b'\\') {
+            i += 2;
+        } else if c == b'`' {
+            return i + 1;
+        } else if c == b'$' && i + 1 < n && b[i + 1] == b'{' {
+            let mut close = None;
+            if depth < INLINE_INTERP_DEPTH {
+                match code(b, src, i + 2, out, true, depth + 1) {
+                    Ok((_, false)) => return n,
+                    Ok((j, true)) => close = Some(j),
+                    // the reference balances this body as raw text instead
+                    Err(at) => out[i + 2..at].copy_from_slice(&b[i + 2..at]),
+                }
+            }
+            let close = match close.or_else(|| match_brace(b, i + 1, &REVL_TRIVIA)) {
+                Some(p) => p,
+                None => return n,
+            };
+            i = close + 1;
+        } else {
+            i += 1;
+        }
+    }
+    n
 }
 
 #[cfg(test)]
@@ -2735,6 +3016,33 @@ mod tests {
         // a field called `ui` is an ordinary name and costs no frontier gap.
         assert_eq!(scan("fn f() -> Int { let ui = 1 return ui }"), None);
         assert_eq!(scan("fn f(screen: Int) -> Int { return screen }"), None);
+    }
+
+    #[test]
+    fn a_quote_that_is_not_a_string_cannot_hide_a_gap() {
+        // A `"` inside a backtick template, a single-quoted string or a host
+        // body is text to the reference lexer. It used to open a span here
+        // that blanked everything up to the next `"`, across lines, so two of
+        // them around a declined name walked the source out of the frontier.
+        if let Some(root) = EXCLUDED_CAPABILITY_ROOTS.first() {
+            let ext = format!("extern emission[{}.drag] fn dragit(s: Str) = @py {{ return None }}", root);
+            for q in [
+                "pub fn q() -> Str { return `\"` }",
+                "pub fn q() -> Str { return '\"' }",
+                "extern fn h() -> Str = @py { return '\"' }",
+                "extern fn h() -> Str = @py { return '}\"' }",
+                "pub fn q() -> Str { return `${f(\"`\")}\"` }",
+            ] {
+                for src in [format!("{}\n{}\n{}\n", q, ext, q), format!("{} {} {}", q, ext, q)] {
+                    assert!(scan(&src).is_some(), "expected a gap in {}", src);
+                }
+            }
+            // and a real string still cannot trigger it, wherever it sits
+            assert_eq!(scan("fn f() -> Str { return `${g(\".ui.x\")}` }"), None);
+            assert_eq!(scan(&format!("fn f() -> Str {{ return \"{}.click\" }}", root)), None);
+            assert_eq!(scan(&format!("fn f() -> Str {{ return '{}.click' }}", root)), None);
+            assert_eq!(scan(&format!("fn f() -> Str {{ return \"\"\"a \" {}.click\"\"\" }}", root)), None);
+        }
     }
 
     #[test]

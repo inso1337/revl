@@ -294,33 +294,216 @@ def make_frontier_scan(keywords, builtins, max_bytes: int = 262144,
     excluded_builtins = set(builtins)
     excluded_roots = set(capability_roots)
 
-    def _strip_literals(raw: bytes) -> bytes:
-        """`"..."` and `//` blanked to spaces — replaced, not deleted, so the
-        `.`-preceded member test still sees the right neighbouring byte."""
-        out = bytearray()
-        i, n = 0, len(raw)
+    # The trivia a brace balance skips, tabled as `revl.lexer` tables it:
+    # (strings keyed by opening byte -> "escape" | "raw" | "char", line
+    # comments, block comments, triple-quote openers). `revl_trivia`
+    # delimits a `${...}` body the reference does not lex in place; the
+    # others delimit `@backend { ... }` host bodies (`_HOST_TRIVIA`).
+    c_family = ({0x22: "escape", 0x27: "char", 0x60: "raw"}, (),
+                ((b"/*", b"*/"),), ())
+    ts_trivia = ({0x22: "escape", 0x27: "escape", 0x60: "raw"}, (),
+                 ((b"/*", b"*/"),), ())
+    py_trivia = ({0x22: "escape", 0x27: "escape"}, (), (),
+                 (b'"""', b"'''"))
+    revl_trivia = ({0x22: "escape", 0x60: "raw"}, (b"//",), (), ())
+    host_trivia = {b"rust": c_family, b"go": c_family, b"java": c_family,
+                   b"ts": ts_trivia, b"typescript": ts_trivia,
+                   b"node": ts_trivia, b"js": ts_trivia,
+                   b"py": py_trivia, b"python": py_trivia,
+                   b"wasm": ({0x22: "escape"}, (), ((b"(;", b";)"),), ())}
+    # `str.isspace` beyond ASCII: what may separate `@py` from its `{`.
+    wide_spaces = frozenset((0x85, 0xA0, 0x1680, *range(0x2000, 0x200B),
+                             0x2028, 0x2029, 0x202F, 0x205F, 0x3000))
+    # `revl.lexer._INLINE_INTERP_DEPTH`
+    inline_interp_depth = 190
+
+    class _Abort(Exception):
+        """A `${...}` body the reference does not lex in place (it holds a
+        single or triple quote); `at` is how far the in-place scan got."""
+
+        def __init__(self, at: int):
+            super().__init__(at)
+            self.at = at
+
+    def _utf8_width(lead: int) -> int:
+        return (4 if lead >= 0xF0 else 3 if lead >= 0xE0
+                else 2 if lead >= 0xC0 else 1)
+
+    def _space_width(raw: bytes, k: int) -> int:
+        b = raw[k]
+        if b < 0x80:
+            return 1 if 0x09 <= b <= 0x0D or 0x1C <= b <= 0x20 else 0
+        w = _utf8_width(b)
+        try:
+            ch = raw[k:k + w].decode("utf-8")
+        except UnicodeDecodeError:
+            return 0
+        return w if len(ch) == 1 and ord(ch) in wide_spaces else 0
+
+    def _char_end(raw: bytes, i: int, n: int):
+        j = i + 1
+        if j >= n or raw[j] == 0x0A:
+            return None
+        if raw[j] == 0x5C:
+            j += 2
+            while j < n and raw[j] not in (0x27, 0x0A):
+                j += 1
+            return j + 1 if j < n and raw[j] == 0x27 else None
+        w = _utf8_width(raw[j])
+        if raw[j] != 0x27 and j + w < n and raw[j + w] == 0x27:
+            return j + w + 1
+        return None
+
+    def _skip_trivia(raw: bytes, i: int, n: int, tv) -> int:
+        strings, line_comments, block_comments, triples = tv
+        for opener, closer in block_comments:
+            if raw.startswith(opener, i):
+                end = raw.find(closer, i + len(opener))
+                return n if end < 0 else end + len(closer)
+        for opener in line_comments:
+            if raw.startswith(opener, i):
+                end = raw.find(b"\n", i)
+                return n if end < 0 else end
+        for triple in triples:
+            if raw.startswith(triple, i):
+                j = i + len(triple)
+                while j < n and not raw.startswith(triple, j):
+                    j += 2 if raw[j] == 0x5C else 1
+                return j + len(triple) if j < n else n
+        mode = strings.get(raw[i])
+        if mode == "char":
+            end = _char_end(raw, i, n)
+            return i if end is None else end
+        if mode is None:
+            return i
+        j = i + 1
+        while j < n:
+            if raw[j] == 0x5C:
+                j += 2
+            elif raw[j] == raw[i]:
+                return j + 1
+            elif mode == "escape" and raw[j] == 0x0A:
+                return j
+            else:
+                j += 1
+        return n
+
+    def _match_brace(raw: bytes, k: int, tv):
+        n, depth, i = len(raw), 0, k
         while i < n:
-            if raw[i] == 0x2F and i + 1 < n and raw[i + 1] == 0x2F:
-                while i < n and raw[i] != 0x0A:
-                    out.append(0x20)
-                    i += 1
-                continue
-            if raw[i] == 0x22:
-                out.append(0x20)
+            if raw[i] == 0x7B:
+                depth += 1
                 i += 1
-                while i < n:
-                    if raw[i] == 0x5C and i + 1 < n:
-                        out += b"  "
-                        i += 2
-                        continue
-                    closing = raw[i] == 0x22
-                    out.append(0x20)
+            elif raw[i] == 0x7D:
+                depth -= 1
+                if depth == 0:
+                    return i
+                i += 1
+            else:
+                j = _skip_trivia(raw, i, n, tv)
+                i = j if j > i else i + 1
+        return None
+
+    def _code(raw: bytes, i: int, out: bytearray, interp: bool, depth: int):
+        """revl source from `i` read as `revl.lexer._scan` reads it, its
+        strings and `//` comments blanked in `out`. Template text and host
+        bodies stay as written (scanned: the conservative direction) but are
+        delimited as the reference delimits them, so a quote in them is
+        text. With `interp` this is a `${...}` body: it returns at the `}`
+        closing it, and raises `_Abort` where the reference falls back to a
+        brace balance."""
+        n = len(raw)
+        braces = 1
+        while i < n:
+            c = raw[i]
+            if interp and c == 0x7D:
+                if braces == 1:
+                    return i, True
+                braces -= 1
+                i += 1
+            elif interp and c == 0x7B:
+                braces += 1
+                i += 1
+            elif interp and (c == 0x27 or raw.startswith(b'"""', i)):
+                raise _Abort(i)
+            elif raw.startswith(b"//", i):
+                end = raw.find(b"\n", i)
+                end = n if end < 0 else end
+                out[i:end] = b" " * (end - i)
+                i = end
+            elif raw.startswith(b'"""', i):
+                end = raw.find(b'"""', i + 3)
+                end = n if end < 0 else end + 3
+                out[i:end] = b" " * (end - i)
+                i = end
+            elif c in (0x22, 0x27):
+                # `\` escapes only the quote and itself; a newline leaves
+                # the string unterminated, which the reference refuses
+                j = i + 1
+                while j < n and raw[j] != c and raw[j] != 0x0A:
+                    j += (2 if raw[j] == 0x5C and j + 1 < n
+                          and raw[j + 1] in (c, 0x5C) else 1)
+                end = j + 1 if j < n and raw[j] == c else j
+                out[i:end] = b" " * (end - i)
+                i = end
+            elif c == 0x60:
+                i = _template(raw, i + 1, out, depth)
+            elif (c == 0x40 and i + 1 < n and _is_word(raw[i + 1])
+                  and not 48 <= raw[i + 1] <= 57):
+                j = i + 1
+                while j < n and _is_word(raw[j]):
+                    j += 1
+                k = j
+                while k < n and (w := _space_width(raw, k)):
+                    k += w
+                if k < n and raw[k] == 0x7B:
+                    p = _match_brace(raw, k,
+                                     host_trivia.get(raw[i + 1:j], c_family))
+                    i = n if p is None else p + 1
+                else:
                     i += 1
-                    if closing:
-                        break
-                continue
-            out.append(raw[i])
-            i += 1
+            else:
+                i += 1
+        return i, False
+
+    def _template(raw: bytes, i: int, out: bytearray, depth: int) -> int:
+        """A backtick template from just past its opening backtick, read as
+        `revl.lexer._lex_template` reads it; returns the index past it."""
+        n = len(raw)
+        while i < n:
+            c = raw[i]
+            if c == 0x5C and i + 1 < n and raw[i + 1] in (0x60, 0x5C):
+                i += 2
+            elif c == 0x60:
+                return i + 1
+            elif c == 0x24 and i + 1 < n and raw[i + 1] == 0x7B:
+                close = None
+                if depth < inline_interp_depth:
+                    try:
+                        j, closed = _code(raw, i + 2, out, True, depth + 1)
+                    except _Abort as abort:
+                        out[i + 2:abort.at] = raw[i + 2:abort.at]
+                    else:
+                        if not closed:
+                            return n
+                        close = j
+                if close is None:
+                    close = _match_brace(raw, i + 1, revl_trivia)
+                    if close is None:
+                        return n
+                i = close + 1
+            else:
+                i += 1
+        return n
+
+    def _strip_literals(raw: bytes) -> bytes:
+        """revl strings and `//` comments blanked to spaces (replaced, not
+        deleted, so the `.`-preceded member test still sees the right
+        neighbouring byte), read with the reference lexer's delimitation:
+        a quote inside a backtick template or a host body is text, and a
+        string stops at a newline."""
+        out = bytearray(raw)
+        _code(raw, 0, out, False, 0)
         return bytes(out)
 
     def _is_word(byte: int) -> bool:
