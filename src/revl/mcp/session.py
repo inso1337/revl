@@ -26,7 +26,6 @@ import copy
 import dataclasses
 import functools
 import hashlib
-import importlib.util
 import io
 import marshal
 import os
@@ -48,6 +47,7 @@ from ..plain import plain as _plain_sentence
 from ..refusal import refusals
 from ..taint import REDACTED_SECRET
 from ..typecheck import compatible
+from ..unit_cache import compiler_digest, has_sources
 from . import arg_check as _arg_check
 from . import operator as _operator
 from . import quorum as _quorum
@@ -1015,16 +1015,13 @@ class _RenderCache:
     documents a session loaded or swapped in (issue #3383).
 
     The key is everything the render and the compile read: the document (as
-    `_ir_bytes`), a digest of the emitter (`_emitter_digest`: its module text
-    and the interpreter version), and the emitter module and its `emit`
-    function (held, compared by identity, so a reloaded or replaced emitter
-    misses). The two digests make the key comparable across processes (issue
-    #3423): `Session.export_render` names them, and `Session.offer_render`
-    refuses a render whose emitter digest is not this process's own. The
-    compile reads only the text, the file name (renamed on reuse,
-    `run.renamed_code`) and the process's own interpreter flags. Nothing about a
-    generation is kept: each one still gets its own module and namespace, and
-    every gate still runs on every swap.
+    `_ir_bytes`), a digest of the emitter (`_emitter_digest`), and the emitter
+    module and its `emit` function (held, compared by identity, so a reloaded or
+    replaced emitter misses). The two digests mean the same thing in another
+    process (issue #3423). The compile reads only the text, the file name
+    (renamed on reuse, `run.renamed_code`) and the process's own interpreter
+    flags. Nothing about a generation is kept: each one still gets its own
+    module and namespace, and every gate still runs on every swap.
 
     A class of its own and not a dict, so `_LoadCheckpoint` leaves it as it is:
     what it holds is right for its key whether or not the load that rendered it
@@ -1089,60 +1086,25 @@ def _same_key(held: tuple, key: tuple) -> bool:
             and held[2] is key[2] and held[3] is key[3])
 
 
-# `from revl.x import ...` and `from revl import x, y` in the emitter's text:
-# the revl modules a render reads besides the emitter itself.
-_EMITTER_REVL_IMPORT = re.compile(
-    r"^[ \t]*from[ \t]+revl(?:\.([\w.]+))?[ \t]+import[ \t]+([\w, \t]+)",
-    re.MULTILINE)
-
-
-def _emitter_reads(text: str) -> list[str]:
-    """The revl module names the emitter's own text imports, sorted."""
-    names: set[str] = set()
-    for sub, imported in _EMITTER_REVL_IMPORT.findall(text):
-        if sub:
-            names.add(f"revl.{sub}")
-        else:
-            names.update(f"revl.{part.strip()}"
-                         for part in imported.split(",") if part.strip())
-    return sorted(names)
-
-
-def _read_bytes(path) -> bytes | None:
-    try:
-        with open(path, "rb") as handle:
-            return handle.read()
-    except (OSError, TypeError):
-        return None
-
-
 @functools.lru_cache(maxsize=4)
 def _emitter_digest(emitter, _emit) -> bytes:
-    """A digest of what a render reads besides the document: the emitter
-    module's own text, the text of each revl module that text imports (not
-    what those import in turn), and the interpreter version (issue #3423).
-    Two processes running the same revl digest alike, so a render one of them
-    made can be handed to the other. An emitter with no readable file digests
-    to a value no other process can name.
+    """A digest of what a render and its compile read besides the document
+    (issue #3423): the emitter module's text, every `.py` of the revl package
+    with the Python version (`compiler_digest`) and the `-O` level. Without
+    readable sources it is random, so no other process can name it.
 
-    Computed once per emitter module and `emit` function, at its first use, so
-    a later edit on disk does not change what this process says it renders
-    with; a reloaded or replaced emitter is digested afresh."""
-    text = _read_bytes(getattr(emitter, "__file__", None))
-    if text is None:
-        return hashlib.sha256(
-            f"unreadable emitter {id(emitter)} in {os.getpid()}".encode()
-        ).digest()
-    hasher = hashlib.sha256(sys.version.encode("utf-8") + b"\0" + text)
-    for name in _emitter_reads(text.decode("utf-8", "replace")):
-        try:
-            spec = importlib.util.find_spec(name)
-        except (ImportError, ValueError):
-            spec = None
-        read = _read_bytes(spec.origin if spec is not None else None)
-        hasher.update(b"\0" + name.encode("utf-8") + b"\0"
-                      + (read if read is not None else b"missing"))
-    return hasher.digest()
+    The files are read at first use, once per process (the emitter's text once
+    per `emit` function), so a revl replaced on disk while a process runs is
+    not detected."""
+    try:
+        with open(emitter.__file__, "rb") as handle:
+            text = handle.read()
+    except (AttributeError, OSError, TypeError):
+        text = None
+    if text is None or not has_sources():
+        return os.urandom(32)
+    head = f"{compiler_digest()}\0optimize={sys.flags.optimize}\0"
+    return hashlib.sha256(head.encode() + text).digest()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2978,7 +2940,8 @@ class Session:
         }
 
     def offer_render(self, ir: dict, source: str, code=None, *,
-                     emitter: str | None = None) -> dict:
+                     emitter: str | None = None,
+                     document: str | None = None) -> dict:
         """Hand this session the text (and code) a host already built for `ir`,
         so the next load or swap of that document skips the render (and, with
         `code`, the compile too) (issue #3597).
@@ -2993,45 +2956,50 @@ class Session:
         bytes `export_render` carries (decoded from its base64); bytes that do
         not decode to a code object are refused and nothing is kept.
 
-        `emitter` is the hex emitter digest of the process that rendered
-        `source` (issue #3423, `export_render`'s `emitter`). When given it must
-        be this process's own, or the offer is refused and nothing is kept: a
-        render by another revl is not what this one would render. When None,
-        the host vouches for the emitter too, as an in-process hand-over does.
+        `emitter` and `document` are the hex digests `export_render` names
+        (issue #3423). One that is given must be this process's own emitter's,
+        or that of `ir`, or the offer is refused before `code` is decoded and
+        nothing is kept. One left None is vouched for by the host, as in an
+        in-process hand-over.
 
         Host-only: no MCP tool and no HTTP route reaches this method. `code`
         is executed by the load or swap that picks it up, and marshal is not
-        safe on hostile bytes, so a caller must only offer a render it trusts.
-        The digest check catches another revl version, not a forged bundle:
-        whoever can write the bundle can write the digest.
+        safe on hostile bytes, so a caller must only offer a render it trusts:
+        whoever can write the bundle can write its digests. `code` is not
+        checked against `source`: a host that offers code of another text gets
+        that code run while the history records `source`.
 
         The host vouches that `source` is what the py emitter renders for `ir`;
         the session keys it on the document but does not re-render to check.
         The generation that runs it records `renderOffered`, the sha256 of
         `source`, in its history entry. Returns that digest and whether `ir`
         had a key (a document that cannot be keyed is not kept)."""
-        if not isinstance(source, str):
-            raise SessionError("offer_render: `source` must be the module text")
+        try:
+            digest = hashlib.sha256(str.encode(source, "utf-8")).hexdigest()
+        except (TypeError, UnicodeEncodeError) as exc:
+            raise SessionError("offer_render: `source` must be the module text "
+                               f"({exc})") from exc
         emit = _backend()[0]
+        key = _RenderCache.key(emit, ir)
         if emitter is not None and emitter != _emitter_digest(
                 emit, getattr(emit, "emit", None)).hex():
             raise SessionError(
                 "offer_render: the render was made by another emitter (its "
                 "digest is not this process's own), so nothing is kept")
+        if document is not None and (key is None or document != key[0].hex()):
+            raise SessionError("offer_render: the render was made of another "
+                               "document than `ir`, so nothing is kept")
         if isinstance(code, (bytes, bytearray)):
             try:
                 code = marshal.loads(code)
-            except (ValueError, EOFError, TypeError) as exc:
+            except (ValueError, EOFError, TypeError, SystemError) as exc:
                 raise SessionError(
                     f"offer_render: `code` is not marshalled code ({exc})"
                 ) from exc
-            if not isinstance(code, types.CodeType):
-                raise SessionError(
-                    "offer_render: `code` is marshalled data but not a code "
-                    "object")
+            if code is None:
+                raise SessionError("offer_render: `code` is marshalled None")
         if code is not None and not isinstance(code, types.CodeType):
             raise SessionError("offer_render: `code` must be a code object")
-        key = _RenderCache.key(emit, ir)
         if code is None:
             try:
                 code = compile(source, "<revl-run offered>", "exec")
@@ -3039,7 +3007,6 @@ class Session:
                 raise SessionError(
                     f"offer_render: the offered source does not compile "
                     f"({exc})") from exc
-        digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
         self._renders.put(key, source, code, digest)
         return {"renderOffered": digest, "kept": key is not None}
 

@@ -19,6 +19,10 @@ import base64
 import builtins
 import importlib.util
 import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -207,3 +211,45 @@ def test_an_offer_without_an_emitter_digest_is_trusted_as_the_hosts_own(
     _swap(running, DOC)
     assert (counts.render, counts.compile) == (0, 0)
     assert running.call("counter", "next")["result"] == 7
+
+
+def _digest_in(root: Path, *flags: str) -> str:
+    """The emitter digest a fresh process running the revl at `root` names."""
+    return subprocess.check_output(
+        [sys.executable, *flags, "-c", "import sys; sys.path.insert(0, "
+         "sys.argv[1]); from revl.mcp.session import _RenderCache, _backend; "
+         "print(_RenderCache.key(_backend()[0], {})[1].hex())",
+         str(root / "src")], text=True).strip()
+
+
+def test_the_emitter_digest_moves_with_an_indirect_import(tmp_path):
+    """`cap_order` reaches the emitter only through `parallel`."""
+    repo = Path(__file__).resolve().parents[1]
+    own = _digest_in(repo)
+    shutil.copytree(repo / "src" / "revl", tmp_path / "src" / "revl",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    for name in ("backends", "stdlib", "pyproject.toml"):
+        (tmp_path / name).symlink_to(repo / name)
+    assert _digest_in(tmp_path) == own  # another checkout of the same revl
+    with open(tmp_path / "src/revl/cap_order.py", "a",
+              encoding="utf-8") as handle:
+        handle.write("# changed\n")
+    assert _digest_in(tmp_path) != own
+
+
+def test_the_emitter_digest_moves_with_the_optimize_flag():
+    """Code compiled under `-O` has no asserts, an extern body's included."""
+    repo = Path(__file__).resolve().parents[1]
+    assert _digest_in(repo, "-O") != _digest_in(repo)
+
+
+def test_a_bundle_of_another_document_is_refused(sessions):
+    helper, running = sessions
+    helper.load(compile_source(DOC), origin={"source": DOC})
+    bundle = helper.export_render(compile_source(DOC))
+    with pytest.raises(SessionError, match="another document"):
+        running.offer_render(
+            compile_source(_doc(1)), bundle["source"],
+            base64.b64decode(bundle["code"]), emitter=bundle["emitter"],
+            document=bundle["document"])
+    assert len(running._renders) == 0
