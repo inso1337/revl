@@ -6213,7 +6213,6 @@ export function revlRecordActivationComplete(): void {
   revlWalWrite(revlWALSink, { record: 'activation-complete', generation: 1, components: [] })
 }""".replace("__GUARANTEE__", json.dumps(_TS_WAL_GUARANTEE))
 
-
 def _ts_journalled_emission(public: str, inner: str, name: str, params: str,
                              arg_list: str, returns: str, is_async: bool,
                              exported: bool) -> list[str]:
@@ -6242,7 +6241,6 @@ def _ts_journalled_emission(public: str, inner: str, name: str, params: str,
         "}",
         "",
     ]
-
 
 def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None,
                      reached: Optional[set] = None,
