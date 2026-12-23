@@ -195,12 +195,13 @@ def _need_provider(tier: str) -> None:
         _need(tier, None if shutil.which(tool) else f"{tool} is not on PATH")
 
 
-def _run(tmp_path: Path, app: str, provider: str, probes) -> tuple[dict[str, str], str]:
+def _run(tmp_path: Path, app: str, provider: str, probes,
+         consumer: str = "ts") -> tuple[dict[str, str], str]:
     (tmp_path / "app.rvl").write_text(app, encoding="utf-8")
     listed = ", ".join(f'"{p}"' for p in probes)
     (tmp_path / "app.toml").write_text(
         f'[processes.prov]\nbackend = "{provider}"\ncomponents = ["P"]\n\n'
-        f'[processes.cons]\nbackend = "ts"\ncomponents = ["C"]\n'
+        f'[processes.cons]\nbackend = "{consumer}"\ncomponents = ["C"]\n'
         f"probe = [{listed}]\n", encoding="utf-8")
     proc = subprocess.run(
         [sys.executable, "-m", "revl", "run", "app.rvl", "--placement", "app.toml",
@@ -214,6 +215,48 @@ def _run(tmp_path: Path, app: str, provider: str, probes) -> tuple[dict[str, str
             value = m.group(2)
             out[m.group(1)] = (value[3:] if value.startswith("=> ") else value).strip("'\"")
     return out, text
+
+
+#: a qualifier stays in a field's or a payload's declared type; an extern builds
+#: the value, so nothing but the bridge converts it
+QUALIFIED_APP = """
+type Acc = Pro(Int) | Sta
+type Kept = { o: Untrusted[Opt[Acc]], u: Secret[Acc] }
+type Hid = Hide(Secret[Acc]) | Open
+extern pure fn mk(k: Int) -> Kept
+  = @py { return {"o": None, "u": Pro(k)} }
+  = @ts { return { o: undefined, u: { kind: "Pro", value: k } } as any }
+extern pure fn hid(k: Int) -> Hid
+  = @py { return Hide(Pro(k)) }
+  = @ts { return { kind: "Hide", value: { kind: "Pro", value: k } } as any }
+fn yes(n: Int) -> Int { if (n == 3) { return 1 } else { return 0 - 1 } }
+service S {
+  fn o(a: Kept) -> Int
+  fn u(a: Kept) -> Int
+  fn h(a: Hid) -> Int
+}
+service Ops {
+  fn o(k: Int) -> Int
+  fn u(k: Int) -> Int
+  fn h(k: Int) -> Int
+}
+component P provides s: S {
+  provide s {
+    fn o(a) { return match a.o { Some(v) => 0 - 1, None => 1 } }
+    fn u(a) { return match a.u { Pro(v) => yes(v), Sta => 0 - 1 } }
+    fn h(a) { return match a { Hide(x) => match x { Pro(v) => yes(v), Sta => 0 - 1 }, Open => 0 - 1 } }
+  }
+}
+component C requires s: S provides ops: Ops {
+  provide ops {
+    fn o(k) { return s.o(mk(k)) }
+    fn u(k) { return s.u(mk(k)) }
+    fn h(k) { return s.h(hid(k)) }
+  }
+}
+"""
+
+QUALIFIED_EXPECTED = {"ops.o(3)": "1", "ops.u(3)": "1", "ops.h(3)": "1"}
 
 
 PROVIDERS = ["py", "ts", "rust", "go"]
@@ -249,3 +292,11 @@ def test_a_result_argument_crosses(tmp_path, provider):
     _need_provider(provider)
     out, text = _run(tmp_path, RESULT_APP, provider, RESULT_EXPECTED)
     assert out == RESULT_EXPECTED, text[-3000:]
+
+
+@pytest.mark.parametrize("provider, consumer", [("py", "ts"), ("ts", "ts"), ("ts", "py")])
+def test_a_variant_under_a_qualifier_crosses(tmp_path, provider, consumer):
+    """`Secret[Acc]`, `Untrusted[Opt[Acc]]`: encoded and decoded as the base type."""
+    _need_provider("py" if "py" in (provider, consumer) else provider)
+    out, text = _run(tmp_path, QUALIFIED_APP, provider, QUALIFIED_EXPECTED, consumer)
+    assert out == QUALIFIED_EXPECTED, text[-3000:]

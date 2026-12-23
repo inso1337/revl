@@ -301,7 +301,12 @@ function typeHead(type: string): { head: string; args: string[] } {
   const t = type.trim()
   const open = t.indexOf('[')
   if (open < 0 || !t.endsWith(']')) return { head: t, args: [] }
-  return { head: t.slice(0, open).trim(), args: splitTypeArgs(t.slice(open + 1, -1)) }
+  const head = t.slice(0, open).trim()
+  const args = splitTypeArgs(t.slice(open + 1, -1))
+  // A qualifier marks a value and leaves its shape (`src/revl/taint.py` `_QUALIFIERS`).
+  const qualified = args.length === 1 ? /^(Untrusted|Trusted|Secret|Retained)$/.test(head)
+    : args.length === 2 && head === 'Retained'
+  return qualified ? typeHead(args[0]) : { head, args }
 }
 
 /** A generic type's parameters replaced by the arguments it was used with. */

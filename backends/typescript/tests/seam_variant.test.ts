@@ -12,6 +12,8 @@ const TYPES = {
   Holder: { kind: 'record', params: [], fields: { acc: 'Acc', tag: 'Tag' } },
   Box: { kind: 'variant', params: ['T'], cases: [{ name: 'Full', payload: 'T' }, { name: 'Void', payload: null }] },
   Gen: { kind: 'record', params: ['T'], fields: { item: 'T' } },
+  Kept: { kind: 'record', params: [], fields: { s: 'Secret[Acc]', o: 'Untrusted[Opt[Trusted[Acc]]]' } },
+  Hid: { kind: 'variant', params: [], cases: [{ name: 'Hide', payload: 'Retained[Secret[Acc], short]' }] },
   May: { kind: 'variant', params: [], cases: [{ name: 'Has', payload: 'Opt[Acc]' }] },
 }
 
@@ -36,6 +38,9 @@ const CASES: Array<[string, unknown, string, unknown]> = [
   ['a generic variant of a record', { kind: 'Full', value: { kind: 'x', value: 1n } }, 'Box[Tag]',
     { $kind: 'Full', $value: { kind: 'x', value: 1 } }],
   ['a generic record', { item: sta }, 'Gen[Acc]', { item: { $kind: 'Sta' } }],
+  ['qualified fields', { s: pro, o: undefined }, 'Kept', { s: { $kind: 'Pro', $value: 3 }, o: null }],
+  ['a qualified payload', { kind: 'Hide', value: pro }, 'Hid', { $kind: 'Hide', $value: { $kind: 'Pro', $value: 3 } }],
+  ['a list of a qualified type', [sta], 'List[Secret[Acc]]', [{ $kind: 'Sta' }]],
   ['a payload that is None', { kind: 'Has', value: undefined }, 'May', { $kind: 'Has', $value: null }],
 ]
 
