@@ -182,7 +182,7 @@ def test_toward_116_g_loop_length_recomputed_per_iteration():
     This is the O(n^2)-vs-O(n) complexity note, and it carries ZERO allocation
     evidence, so it is closed as a documented no-op rather than fixed."""
     src = _emit("loop_length")
-    body = _fn_body(src, "loop_length")
+    body = _fn_body(src, "revl_loop_length_borrowed")
 
     # the length is recomputed inside the `while` condition ...
     m = re.search(r"while \([^\n]*\.revl_length\(\)\)", body)
