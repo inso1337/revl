@@ -54,7 +54,7 @@ from ..gate import gate_version
 from .approval import ApprovalRequired
 from .http_guard import (DispatchLock, Exposure, Listener, check_exposure,
                          request_refusal)
-from .composed import ComposedServer
+from .composed import ComposedServer, stopping, unload_served
 from .session import ApprovalRefused, SessionError
 from .surface import AUTHORITY_CATEGORY, DeclaredTypes
 
@@ -1868,20 +1868,24 @@ def serve_http(ir: dict, config: dict | None = None, *,
     except KeyboardInterrupt:
         pass
     finally:
-        _stop = getattr(session, "stop_wall_clock", None)
-        if _stop is not None:
-            _stop()
-        if listener is not None:
-            listener.stop()
-        if listening is not None and listening.is_alive():
-            httpd.shutdown()
-        httpd.server_close()
-        if run_owner_loop is not None and getattr(session, "loaded", False):
+        with stopping():
+            _stop = getattr(session, "stop_wall_clock", None)
+            if _stop is not None:
+                _stop()
+            if listener is not None:
+                listener.stop()
+            if listening is not None and listening.is_alive():
+                httpd.shutdown()
+            httpd.server_close()
             # issue #3444: a SIGTERM reaches this `finally` on the main thread
             # with the loop stopped, so the composition is torn down LIFO here
-            # (its undo ran nowhere before) and the verdict is printed
-            report = session.unload()
-            print("revl serve --http: torn down, noResidue="
-                  f"{str(report.get('noResidue', False)).lower()}",
-                  file=sys.stderr)
-    return 0
+            # (its undo ran nowhere before) and the verdict is printed.
+            # issue #3437: a stop is a teardown, so every `undo` runs and the
+            # exit status says whether anything was left behind.
+            clean = True
+            if getattr(session, "loaded", False):
+                clean = unload_served(session, label="revl serve --http")
+                if run_owner_loop is not None:
+                    print("revl serve --http: torn down, noResidue="
+                          f"{str(clean).lower()}", file=sys.stderr)
+    return 0 if clean else 1

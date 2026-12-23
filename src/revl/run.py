@@ -2949,12 +2949,19 @@ class _Driver:
             print("\n== once — boot complete, tearing down ==")
             await self._teardown()
             return self._run_exit_code()
+        loop = asyncio.get_running_loop()
+        # issue #3437: SIGTERM and SIGINT end the hold like `:q` does, so the
+        # teardown below (every undo, then the residue proof) runs on the way a
+        # service manager, a container runtime or a closed terminal stops it.
+        # Armed before the banner: whatever signals on seeing it is heard.
+        stop = asyncio.Event()
+        restore = _stop_on_signals(loop, stop, self._signal_prior, self._signal_own)
         print("\n== live — call provided services (`:keys` to list, `:q` or Ctrl-D to quit) ==")
         if self.recorder is not None:
             print("   recording — `:timeline`, `:inspect k`, `:back k [!]`, "
                   "`:forward k`, `:bisect <expr>` (see docs/replay.md)")
         self._print_keys()
-        loop = asyncio.get_running_loop()
+        lines = _StdinLines(loop)
         # issue #3440: while the composition is held live, drive the timer
         # clock from the wall so `every` timers fire at run time. The pump is
         # a task on this loop, so a firing runs here exactly as a test-driven
@@ -2963,28 +2970,7 @@ class _Driver:
         pump_stop = asyncio.Event()
         pump = asyncio.ensure_future(self.runtime.pump_clock_from_wall(pump_stop))
         try:
-            while True:
-                try:
-                    line = (await loop.run_in_executor(None, input, "revl> ")).strip()
-                except (EOFError, KeyboardInterrupt):
-                    print()
-                    break
-                if not line:
-                    continue
-                if line in (":q", ":quit", ":exit"):
-                    break
-                if line in (":keys", ":help"):
-                    self._print_keys()
-                    continue
-                try:
-                    command = _replay_command(line)
-                except ValueError as exc:
-                    self._log("error", "usage", str(exc))
-                    continue
-                if command is not None:
-                    await self._replay(*command)
-                    continue
-                await self._eval(line)
+            await _until_stopped(self._repl(lines), stop)
         finally:
             pump_stop.set()
             pump.cancel()
@@ -2992,8 +2978,37 @@ class _Driver:
                 await pump
             except asyncio.CancelledError:
                 pass
-            await self._teardown()
+            try:
+                await self._teardown()
+            finally:
+                restore()
         return self._run_exit_code()
+
+    async def _repl(self, lines: "_StdinLines") -> None:
+        """The prompt loop of `hold_repl`: returns on `:q` or end of input."""
+        while True:
+            print("revl> ", end="", flush=True)
+            line = await lines.next()
+            if line is None:
+                print()
+                return
+            line = line.strip()
+            if not line:
+                continue
+            if line in (":q", ":quit", ":exit"):
+                return
+            if line in (":keys", ":help"):
+                self._print_keys()
+                continue
+            try:
+                command = _replay_command(line)
+            except ValueError as exc:
+                self._log("error", "usage", str(exc))
+                continue
+            if command is not None:
+                await self._replay(*command)
+                continue
+            await self._eval(line)
 
     # -- one-shot withdrawal (records the causal trace + runs the oracle) --
 
@@ -3019,19 +3034,14 @@ class _Driver:
         print("== load composition ==")
         await self._load(self.ir, module)
         paths = [Path(f).resolve() for f in files]
-        print(f"\n== watching {', '.join(p.name for p in paths)} — edit a source; Ctrl-C to quit ==")
-        seen = {p: p.stat().st_mtime_ns for p in paths if p.exists()}
         loop = asyncio.get_running_loop()
         stop = asyncio.Event()
-        try:
-            loop.add_signal_handler(signal.SIGINT, stop.set)
-            # issue #3445: the handler the runtime installs for itself is part
-            # of the baseline, so the teardown residue check catches only a
-            # handler a host body left behind, not this one
-            if self._baseline_signals is not None:
-                self._baseline_signals[signal.SIGINT] = signal.getsignal(signal.SIGINT)
-        except (NotImplementedError, RuntimeError):  # pragma: no cover — non-unix
-            pass
+        # issue #3445: the handlers found in place when the runtime's own stop
+        # handlers go in are kept, so the teardown residue check still sees a
+        # handler a host body installed at load
+        restore = _stop_on_signals(loop, stop, self._signal_prior, self._signal_own)
+        print(f"\n== watching {', '.join(p.name for p in paths)} — edit a source; Ctrl-C to quit ==")
+        seen = {p: p.stat().st_mtime_ns for p in paths if p.exists()}
         # issue #3440: the watched composition is held live, so the timer
         # clock is driven from the wall for the whole watch (same pump as
         # `hold_repl`; stopped before teardown so no firing outlives it)
@@ -3055,7 +3065,10 @@ class _Driver:
                 await pump
             except asyncio.CancelledError:
                 pass
-            await self._teardown()
+            try:
+                await self._teardown()
+            finally:
+                restore()
         return self._run_exit_code()
 
     async def _reload(self, files: list[str]) -> None:
@@ -3104,21 +3117,41 @@ class _Driver:
         as residue at teardown.
         """
         self._baseline_signals = _signal_handlers()
+        # the handlers `_stop_on_signals` found in place and will put back,
+        # and the handlers it installed itself
+        self._signal_prior = {}
+        self._signal_own: dict[int, list] = {}
 
     def _restore_signal_handlers(self) -> dict[int, object]:
         """Restore the process signal handlers a host body replaced (#3445).
 
         Returns the signals whose handler differed from the boot baseline,
         mapped to the baseline handler each was restored to, so the residue
-        proof can name them. Handlers the runtime itself installed after the
-        boot snapshot (watch mode's SIGINT) are folded into the baseline where
-        they are installed, so only a component's leftover is caught here.
+        proof can name them. A signal the runtime's own stop handler holds
+        (`_stop_on_signals`, issue #3437) is judged by the handler that was in
+        place when the stop handler went in: a host body's handler there is
+        residue, and the baseline, not that handler, is what the stop
+        handler's restore puts back.
         """
         baseline = self._baseline_signals
         if baseline is None:  # not the main thread: nothing to restore
             return {}
+        prior = getattr(self, "_signal_prior", None) or {}
+        own = getattr(self, "_signal_own", None) or {}
         changed: dict[int, object] = {}
         for sig, handler in baseline.items():
+            if sig in prior:
+                # a host body's handler from before the hold (the one found in
+                # place) or from during it (anything now in place that is not
+                # one of the runtime's own) is residue
+                try:
+                    now = signal.getsignal(sig)
+                except (ValueError, OSError, RuntimeError):
+                    now = None
+                if prior[sig] != handler or not any(now == h for h in own.get(sig, ())):
+                    prior[sig] = handler
+                    changed[sig] = handler
+                continue
             try:
                 if signal.getsignal(sig) == handler:
                     continue
@@ -3216,6 +3249,176 @@ class _Driver:
         if self.recorder is not None and self.wal_path is not None:
             self.recorder.close_wal(clean=True)
             self._export_receipts(failed=in_flight or bool(left))
+
+
+# --------------------------------------------------------------------------
+# stopping a held run (issue #3437)
+# --------------------------------------------------------------------------
+
+_STOP_SIGNALS = tuple(
+    getattr(signal, name) for name in ("SIGINT", "SIGTERM") if hasattr(signal, name))
+
+
+def _stop_on_signals(loop, stop: asyncio.Event, prior: dict | None = None,
+                     own: dict | None = None):
+    """Set `stop` on the first SIGINT or SIGTERM; a second one while the
+    teardown is still running forces the exit (128 + the signal), so a
+    teardown that hangs cannot make the process unstoppable. The forcing
+    handler is a plain signal handler, not a loop callback: a teardown stuck in
+    a blocking `undo` is not running the loop, which would never see the
+    signal. Returns the function that puts the previous handlers back. Where
+    the loop cannot take signal handlers (not the main thread, or not unix)
+    nothing is installed and the run is stopped by `:q` or end of input as
+    before. *prior*, when given, is filled with the handlers found in place
+    (and later put back), so the teardown residue check (issue #3445) can judge
+    them and replace a host body's leftover with the baseline. *own*, when
+    given, is filled with the handlers installed here, so that check can tell
+    them from a host body's."""
+    previous = prior if prior is not None else {}
+
+    def force_exit(signum, _frame) -> None:
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        finally:
+            os._exit(128 + signum)
+
+    def on_signal() -> None:
+        if stop.is_set():
+            return
+        stop.set()
+        for signum in previous:
+            signal.signal(signum, force_exit)
+            if own is not None:
+                own.setdefault(signum, []).append(force_exit)
+
+    for signum in _STOP_SIGNALS:
+        try:
+            before = signal.getsignal(signum)
+            loop.add_signal_handler(signum, on_signal)
+        except (NotImplementedError, RuntimeError, ValueError):  # pragma: no cover
+            continue
+        previous[signum] = before
+        if own is not None:
+            own.setdefault(signum, []).append(signal.getsignal(signum))
+
+    def restore() -> None:
+        for signum, before in previous.items():
+            try:
+                loop.remove_signal_handler(signum)
+                signal.signal(signum, before)
+            except (NotImplementedError, RuntimeError, ValueError,
+                    TypeError):  # pragma: no cover
+                pass
+    return restore
+
+
+async def _until_stopped(work, stop: asyncio.Event) -> None:
+    """Await the coroutine `work` until it ends or `stop` is set; a stop
+    cancels it. Its own exception, if any, is raised."""
+    task = asyncio.ensure_future(work)
+    waiter = asyncio.ensure_future(stop.wait())
+    try:
+        await asyncio.wait({task, waiter}, return_when=asyncio.FIRST_COMPLETED)
+        if not task.done():
+            print()
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            return
+        task.result()
+    finally:
+        waiter.cancel()
+        if not task.done():  # the caller itself was cancelled
+            task.cancel()
+
+
+class _StdinLines:
+    """The lines of stdin for the prompt, read by a daemon thread.
+
+    `input()` in the loop's default executor kept the process alive after the
+    run was told to stop: the executor's worker is joined at interpreter exit,
+    and it was parked in the read, so a signal was never acted on (#3437). A
+    daemon thread that reads the descriptor itself is neither joined nor
+    holding the `sys.stdin` buffer lock when the interpreter finalizes. `next`
+    returns the next line without its terminator, or None at end of input.
+
+    The thread reads only when the prompt asks for a line, and reads the
+    descriptor a byte at a time up to the newline, so nothing past the line is
+    taken: input a host body reads from stdin while a call runs is still there
+    for it, as it was with `input()`."""
+
+    def __init__(self, loop) -> None:
+        import threading  # noqa: PLC0415
+
+        self._loop = loop
+        self._queue: asyncio.Queue = asyncio.Queue()
+        self._wanted = threading.Semaphore(0)
+        self._started = False
+        self._ended = False
+
+    def _start(self) -> None:
+        import threading  # noqa: PLC0415
+
+        self._started = True
+        threading.Thread(target=self._pump, name="revl-stdin", daemon=True).start()
+
+    def _source(self):
+        try:
+            fd = sys.stdin.fileno()
+        except (AttributeError, ValueError, OSError):
+            fd = None
+        if fd is None:
+            # no descriptor to read (stdin replaced by an object): its own
+            # `readline` is all there is
+            while True:
+                line = sys.stdin.readline() if sys.stdin is not None else ""
+                if not line:
+                    return
+                yield line.rstrip("\r\n")
+        import codecs  # noqa: PLC0415
+
+        decoder = codecs.getincrementaldecoder(
+            getattr(sys.stdin, "encoding", None) or "utf-8")(errors="replace")
+        while True:
+            pending = ""
+            while True:
+                byte = os.read(fd, 1)
+                pending += decoder.decode(byte, final=not byte)
+                if not byte or pending.endswith("\n"):
+                    break
+            if pending.endswith("\n"):
+                yield pending[:-1].rstrip("\r")
+                continue
+            if pending:
+                yield pending
+            return
+
+    def _pump(self) -> None:
+        try:
+            for line in self._source():
+                self._loop.call_soon_threadsafe(self._queue.put_nowait, line)
+                self._wanted.acquire()
+        except Exception:  # noqa: BLE001 - an unreadable stdin is the end of input
+            pass
+        try:
+            self._loop.call_soon_threadsafe(self._queue.put_nowait, None)
+        except RuntimeError:  # the loop is already closed
+            pass
+
+    async def next(self) -> str | None:
+        if self._ended:
+            return None
+        if not self._started:
+            self._start()
+        else:
+            self._wanted.release()
+        line = await self._queue.get()
+        if line is None:
+            self._ended = True
+        return line
 
 
 # --------------------------------------------------------------------------
