@@ -249,8 +249,10 @@ function substitute(type: string, env: Record<string, string>): string {
   return `${head}[${args.map((a) => substitute(a, env)).join(', ')}]`
 }
 
-/** A Float's wire text: the non-finite words, and `-0.0` with its sign. */
-const floatText = (x: number): string => (Object.is(x, -0) ? '-0.0' : String(x))
+/** A Float's wire text, as py writes it: the non-finite words, the sign of zero,
+ *  and `3.0` for a whole number, which a py provider reads as an int without. */
+const floatText = (x: number): string =>
+  (Object.is(x, -0) ? '-0' : String(x)).replace(/^-?\d+$/, '$&.0')
 
 /** An object from its coded entries: the wire text, or an own-property record. */
 function objectOf(entries: Array<[string, unknown]>, out: boolean): unknown {
@@ -288,7 +290,7 @@ function crossUntyped(v: unknown, types: Record<string, any>, out: boolean, at: 
   }
   if (!out) return v
   if (v === null || v === undefined) return 'null'
-  if (typeof v === 'number') return floatText(v)
+  if (typeof v === 'number') return Object.is(v, -0) ? '-0.0' : String(v)
   if (typeof v === 'bigint') return v.toString()
   if (typeof v === 'string' || typeof v === 'boolean') return JSON.stringify(v)
   throw new SeamTypeError(`${at}a host value has no wire form`)

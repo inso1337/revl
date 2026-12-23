@@ -111,8 +111,9 @@ describe('encodeAs', () => {
     expect(() => encodeAs(deep, 'Value', TYPES, 'p')).toThrow('p: the value cannot be coded as Value')
   })
 
-  it('writes the non-finite words and the sign of zero as py does', () => {
-    expect(encodeAs([NaN, Infinity, -Infinity, -0, 3], 'List[Float]')).toBe('[NaN,Infinity,-Infinity,-0.0,3]')
+  it('writes a Float as py does', () => {
+    expect(encodeAs([NaN, Infinity, -Infinity, -0, 3, 2 ** 60, 1.5, 1e21], 'List[Float]'))
+      .toBe('[NaN,Infinity,-Infinity,-0.0,3.0,1152921504606847000.0,1.5,1e+21]')
   })
 
   it('writes every digit of an Int payload past 2^53', () => {

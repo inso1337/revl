@@ -20,6 +20,8 @@
 //=py,ts,rust ops.reply_float(3) => 1.5
 //=py,ts,rust ops.arg_whole(3) => 3
 //=py,ts,rust ops.reply_whole(3) => 3
+//=py,ts,rust ops.arg_square(3) => rounded
+//=py,ts,rust ops.reply_square(3) => rounded
 //=py,ts,rust ops.arg_bool(3) => yes
 //=py,ts,rust ops.reply_bool(3) => yes
 //=py,ts,rust ops.arg_str(3) => same
@@ -119,6 +121,8 @@ fn mk_float(k: Int) -> Float { return 1.5 }
 fn show_float(v: Float) -> Str { return ftext(v) }
 fn mk_whole(k: Int) -> Float { return 3.0 }
 fn show_whole(v: Float) -> Str { return ftext(v) }
+fn mk_square(k: Int) -> Float { return 94906267.0 }
+fn show_square(v: Float) -> Str { if (v * v == 9007199515875288.0) { return "rounded" } else { return "exact" } }
 fn mk_bool(k: Int) -> Bool { return k == 3 }
 fn show_bool(v: Bool) -> Str { return btext(v) }
 fn mk_str(k: Int) -> Str { return odd(k) }
@@ -184,6 +188,8 @@ service S {
   fn reply_float(k: Int) -> Float
   fn arg_whole(v: Float) -> Str
   fn reply_whole(k: Int) -> Float
+  fn arg_square(v: Float) -> Str
+  fn reply_square(k: Int) -> Float
   fn arg_bool(v: Bool) -> Str
   fn reply_bool(k: Int) -> Bool
   fn arg_str(v: Str) -> Str
@@ -250,6 +256,8 @@ service Ops {
   fn reply_float(k: Int) -> Str
   fn arg_whole(k: Int) -> Str
   fn reply_whole(k: Int) -> Str
+  fn arg_square(k: Int) -> Str
+  fn reply_square(k: Int) -> Str
   fn arg_bool(k: Int) -> Str
   fn reply_bool(k: Int) -> Str
   fn arg_str(k: Int) -> Str
@@ -317,6 +325,8 @@ component P provides s: S {
     fn reply_float(k) { return mk_float(k) }
     fn arg_whole(v) { return show_whole(v) }
     fn reply_whole(k) { return mk_whole(k) }
+    fn arg_square(v) { return show_square(v) }
+    fn reply_square(k) { return mk_square(k) }
     fn arg_bool(v) { return show_bool(v) }
     fn reply_bool(k) { return mk_bool(k) }
     fn arg_str(v) { return show_str(v) }
@@ -385,6 +395,8 @@ component C requires s: S provides ops: Ops {
     fn reply_float(k) { return show_float(s.reply_float(k)) }
     fn arg_whole(k) { return s.arg_whole(mk_whole(k)) }
     fn reply_whole(k) { return show_whole(s.reply_whole(k)) }
+    fn arg_square(k) { return s.arg_square(mk_square(k)) }
+    fn reply_square(k) { return show_square(s.reply_square(k)) }
     fn arg_bool(k) { return s.arg_bool(mk_bool(k)) }
     fn reply_bool(k) { return show_bool(s.reply_bool(k)) }
     fn arg_str(k) { return s.arg_str(mk_str(k)) }

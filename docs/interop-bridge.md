@@ -173,6 +173,8 @@ Participation levels differ, and the docs are honest about it:
 
 Every bridge marshals values to the same JSON so any pair of backends interop:
 - scalars: `Int`/`Float` to number, `Bool` to bool, `Str` to string, `Unit` to null;
+- a whole `Float` is written with its point, `3.0`: a receiver that goes by the
+  JSON text would read `3` as an `Int`;
 - a `Float` that is not finite is one of the bare words `NaN`, `Infinity` and
   `-Infinity`, and negative zero is `-0.0`. py and ts write and read these
   words. They are not JSON, and a tier with a strict JSON reader refuses them;
