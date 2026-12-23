@@ -193,6 +193,25 @@ def test_the_branch_wal_may_not_be_the_parent(tmp_path):
                         component="AgentLoop")
 
 
+def test_the_plan_reports_exact_plannable_only_with_every_answer_served(
+        tmp_path):
+    """The readiness half agrees with the executor: `responseText` is met
+    only when every decision carries a verified, retained completion."""
+    from revl import replay_modes as rm
+    path, _ = _record(tmp_path)
+    exact = rm.plan(path, mode="exact", evidence_key=KEY)
+    assert exact["present"]["responseText"] is True
+    assert exact["modes"][0]["plannable"] is True
+    unkeyed = rm.plan(path, mode="exact")
+    assert unkeyed["present"]["responseText"] is False
+    assert unkeyed["modes"][0]["plannable"] is False
+    (tmp_path / "bare").mkdir()
+    bare, _ = _record(tmp_path / "bare", retain=False)
+    unretained = rm.plan(bare, mode="exact", evidence_key=KEY)
+    assert unretained["present"]["responseText"] is False
+    assert unretained["modes"][0]["plannable"] is False
+
+
 def test_without_engagement_a_crossing_runs_live(tmp_path):
     """Byte-identical default: no source engaged, the host answers."""
     model = _LiveModel(ANSWERS, retain=False)
