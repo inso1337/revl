@@ -103,7 +103,13 @@ function callRaw(sock: string, line: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const client = net.connect(sock)
     let buf = ''
-    client.on('connect', () => client.write(line + '\n'))
+    client.on('connect', () => {
+      // two writes, the second from inside a character when the line has one
+      const bytes = Buffer.from(line + '\n')
+      const cut = bytes.findIndex((b) => b > 127) + 1
+      client.write(bytes.subarray(0, cut))
+      setTimeout(() => client.write(bytes.subarray(cut)), cut ? 50 : 0)
+    })
     client.on('data', (chunk) => {
       buf += chunk
       const nl = buf.indexOf('\n')
@@ -160,6 +166,7 @@ describe('serve: arguments decoded by the declared types', () => {
       .toBe('SeamTypeError: argument 0 of s.pair (`p`): a: expected Int')
     expect(await text(call('[{"a":1,"b":"odd-secret"}]')))
       .toBe('SeamTypeError: the reply of s.pair: expected Shape')
+    expect(await text(callRaw(sock, '{"key":"s","method":"é"}'))).toContain('method é ')
     expect(await call('[{"a":1,"b":"Empty"}]')).toBe('{"ok":true,"value":{"$kind":"Empty"}}')
   })
 

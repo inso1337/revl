@@ -1601,6 +1601,14 @@
    "tests/fixtures/model_reach_spawn/ok_net_child_role_reach.rvl",
    "tests/fixtures/model_reach_spawn/ok_role_within_the_spawner.rvl",
    "tests/fixtures/model_reach_spawn/ok_spawner_holds_the_role_reach.rvl",
+   "tests/fixtures/ts_seam/issue_4200.rvl",
+   "tests/fixtures/ts_seam/issue_4207.rvl",
+   "tests/fixtures/ts_seam/issue_4208.rvl",
+   "tests/fixtures/ts_seam/opt_result_4200.rvl",
+   "tests/fixtures/ts_seam/qualified_4200.rvl",
+   "tests/fixtures/ts_seam/refused_4207.rvl",
+   "tests/fixtures/ts_seam/values_4207.rvl",
+   "tests/fixtures/ts_seam/variants_4200.rvl",
    "tests/fixtures/wasm_true_division_port_gap.rvl"
   ]
  }
