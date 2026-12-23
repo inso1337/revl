@@ -641,6 +641,16 @@ EMPTY_LIST = "an untyped empty list literal needs an expected List type"
         "returned": ("void expression returned from a typed function",
                      "<<UNSUPPORTED-VOID-RETURN>>"),
     }),
+    ("void_match_arm.rvl", {
+        "note": None, "count": None, "label": None, "returned": None, "mixed": None,
+        "valued": None,
+        "typed": ("match arm is void but the match result is 'Str'",
+                  "<<UNSUPPORTED-VOID-ARM>>"),
+        "typed_int": ("match arm is void but the match result is 'Int'",
+                      "<<UNSUPPORTED-VOID-ARM>>"),
+        "argument": ("match arm is void but the match result is 'Int'",
+                     "<<UNSUPPORTED-VOID-ARM>>"),
+    }),
     ("void_assign.rvl", {
         "note": None,
         **{name: ("cannot bind a void expression", "<<UNSUPPORTED-BIND-TYPE:x>>")
@@ -718,6 +728,94 @@ def test_a_returned_call_with_no_result_runs(reference, tmp_path):
     for name, args in (("guard", (7,)), ("run", (7,)), ("branch", (0, 0))):
         result = invoke(name, *args)
         assert result.returncode == 0, result.stderr
+
+
+VOID_MATCH_HEAD = """
+fn guard(n: Int) { let r = 100 % n }
+
+fn other(n: Int) -> Int { return n + 1 }
+
+fn label(n: Int) -> Str { return "a" }
+
+fn value(n: Int) -> Int { return 100 % n }
+"""
+# Each body runs with `o` = Some(a) or None, and `n` = b. The third item is the
+# calls that trap: a zero reaches `guard` (or `value`) only through that arm.
+VOID_MATCH = {
+    "returned": ("return match o { Some(v) => guard(v), None => guard(n) }",
+                 {("some", 0, 1), ("none", 1, 0)}),
+    "statement": ("match o { Some(v) => guard(v), None => guard(n) }",
+                  {("some", 0, 1), ("none", 1, 0)}),
+    "wildcard": ("return match o { Some(v) => guard(v), _ => guard(n) }",
+                 {("some", 0, 1), ("none", 1, 0)}),
+    "nested": ("return match o { Some(v) => match o { Some(w) => guard(w), None => guard(v) }, "
+               "None => guard(n) }",
+               {("some", 0, 1), ("none", 1, 0)}),
+    "nested_valued": ("match o { Some(v) => match o { Some(w) => value(w), None => 1 }, "
+                      "None => guard(n) }",
+                      {("some", 0, 1), ("none", 1, 0)}),
+    "void_first": ("return match o { Some(v) => guard(v), None => other(n) }",
+                   {("some", 0, 1)}),
+    "int_first": ("return match o { Some(v) => value(v), None => guard(n) }",
+                  {("some", 0, 1), ("none", 1, 0)}),
+    "str_first": ("match o { Some(v) => label(v), None => guard(n) }",
+                  {("none", 1, 0)}),
+    "deep_void": ("match o { Some(v) => other(v), None => match o { Some(w) => label(w), "
+                  "None => guard(n) } }",
+                  {("none", 1, 0)}),
+}
+
+
+def _void_match_ir(tmp_path, name):
+    source = tmp_path / f"{name}.rvl"
+    source.write_text(f"""{VOID_MATCH_HEAD}
+fn site(n: Int, o: Opt[Int]) {{ {VOID_MATCH[name][0]} }}
+
+fn some(a: Int, b: Int) {{ site(b, Some(a)) }}
+
+fn none(a: Int, b: Int) {{ site(b, None) }}
+""", encoding="utf-8")
+    return compile_files([str(source)])
+
+
+@pytest.mark.parametrize("name", sorted(VOID_MATCH))
+def test_a_match_with_a_void_arm_is_byte_identical(emitted, reference, tmp_path, name):
+    """A match nobody reads, with an arm that has no value: both sides emit a
+    chain with no result, and the arm's call stays in the module."""
+    ir = _void_match_ir(tmp_path, name)
+    wat = reference.emit(ir)["functions"]
+    assert emitted["emit_wasm_src"](ir) == wat
+    site = wat.split("(func $fn.site ", 1)[1].split("\n\n", 1)[0]
+    assert "(call $fn.guard)" in site and "(if (result" not in site
+
+
+@pytest.mark.parametrize("name", sorted(VOID_MATCH))
+def test_a_match_with_a_void_arm_runs(emitted, reference, tmp_path, name):
+    """The modules of both sides on wasmtime: the chosen arm runs (a zero traps
+    in it), the other arm does not, and the rest of the module still loads."""
+    if shutil.which("wasmtime") is None:
+        pytest.skip("wasmtime not installed")
+    ir = _void_match_ir(tmp_path, name)
+    traps = VOID_MATCH[name][1]
+    for side, wat in (("reference", reference.emit(ir)["functions"]),
+                      ("selfhost", emitted["emit_wasm_src"](ir))):
+        module = tmp_path / f"{side}.wat"
+        module.write_text(wat, encoding="utf-8")
+
+        def invoke(fn, *args):
+            return subprocess.run(
+                ["wasmtime", "--invoke", fn, str(module), *map(str, args)],
+                capture_output=True, text=True, timeout=60)
+
+        result = invoke("other", 1)
+        assert (result.returncode, result.stdout.strip()) == (0, "2"), result.stderr
+        for call in (("some", 0, 1), ("some", 1, 0), ("none", 1, 0), ("none", 0, 1)):
+            result = invoke(*call)
+            if call in traps:
+                assert result.returncode != 0, call
+                assert "integer divide by zero" in result.stderr, call
+            else:
+                assert result.returncode == 0, (call, result.stderr)
 
 
 def test_a_for_over_a_call_with_no_result_is_named(emitted, reference):

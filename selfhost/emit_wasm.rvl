@@ -2058,17 +2058,50 @@ fn render_coalesce(node: Any, s: Scope, depth: Int) -> WExpr {
 fn match_arm(node: Any, s: Scope, i: Int, layout: List[TagCase], mloc: Str, rty: Str, depth: Int) -> Str {
   let arm = value_list(value_field(node, "arms"))[i]
   let inner = arm_scope(scope_item(s, node, "arms", i), arm, layout)
-  let v = render_expr(value_field(arm, "body"), scope_at(inner, arm, "body"), rty, depth)
-  if (wty(v.ty) != wty(rty)) { return `<<UNSUPPORTED-MATCH-ARM-WIDTH:${v.ty}>>` }
+  let void = rty == "" || rty == "Unit"
+  let armNode = value_field(arm, "body")
+  let wanted = void ? (node_kind(armNode) == "match" ? "Unit" : "") : rty
+  let v = render_expr(armNode, scope_at(inner, arm, "body"), wanted, depth)
+  let armVoid = v.ty == "" || v.ty == "Unit"
+  // "match arm is void but the match result is .."
+  if (armVoid && !void) { return `<<UNSUPPORTED-VOID-ARM>>${newline()}      ${v.wat}` }
+  if (!void && wty(v.ty) != wty(rty)) { return `<<UNSUPPORTED-MATCH-ARM-WIDTH:${v.ty}>>` }
+  // with no match result, an arm that has a value drops it
+  let armWat = (void && !armVoid) ? `${v.wat}${newline()}      (drop)` : v.wat
   let bind = value_str(value_field(arm, "bind"))
-  if (bind == "") { return v.wat }
+  if (bind == "") { return armWat }
   let payload = slot_load(`(i32.add (local.get $${mloc}) (i32.const 8))`, map_get(inner.types, bind))
-  return `(local.set $l_${bind} ${payload})${newline()}      ${v.wat}`
+  return `(local.set $l_${bind} ${payload})${newline()}      ${armWat}`
+}
+
+// `_has_void_arm`: a match with an arm that calls a function with no result,
+// directly or through a nested match.
+fn has_void_arm(node: Any, s: Scope) -> Bool {
+  if (node_kind(node) != "match") { return false }
+  for (arm of value_list(value_field(node, "arms"))) {
+    let body = value_field(arm, "body")
+    if (has_void_arm(body, s)) { return true }
+    let callee = value_field(body, "callee")
+    if (node_kind(body) == "call" && node_kind(callee) == "var") {
+      let sig = function_sig(value_str(value_field(callee, "name")), s)
+      let ret = value_is_null(sig) ? "none" : value_str(value_field(sig, "returns"))
+      if (ret == "" || ret == "Unit") { return true }
+    }
+  }
+  return false
+}
+
+// `_discarded_type`: the `expected` of an expression whose value nobody reads.
+// "Unit" for a match with an arm that has no value, so the other arms drop
+// theirs; none for everything else.
+fn discarded_type(node: Any, s: Scope) -> Str {
+  return has_void_arm(node, s) ? "Unit" : ""
 }
 
 // `_match_expr`: the scrutinee cell goes to its own `msc_<id>` local, then a
 // nested `(if (result W))` chain tests each non-wildcard arm's tag in source
-// order; the first wildcard arm (else `unreachable`) closes the chain.
+// order; the first wildcard arm (else `unreachable`) closes the chain. A match
+// with no result is a plain `(if ..)` chain.
 fn render_match(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr {
   let id = match_id(node, s)
   let scrut = render_expr(value_field(node, "scrutinee"), scope_at(s, node, "scrutinee"), "", depth)
@@ -2089,6 +2122,7 @@ fn render_match(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr {
   let badResult = type_refusal(s.rectypes, rty)
   if (badResult != "") { return { wat: badResult, ty: "" } }
   let nl = newline()
+  let result = (rty == "" || rty == "Unit") ? "" : ` (result ${wty(rty)})`
   var chain = "(unreachable)"
   var i = arms.length() - 1
   while (i >= 0) {
@@ -2101,7 +2135,7 @@ fn render_match(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr {
     if (pat != "_") {
       let cond = `(i32.eq (i32.load (local.get $${mloc})) (i32.const ${num_str(tag_of(layout, pat))}))`
       let body = match_arm(node, s, i, layout, mloc, rty, depth)
-      chain = `(if (result ${wty(rty)})${nl}        ${cond}${nl}        (then ${body})${nl}        (else ${chain}))`
+      chain = `(if${result}${nl}        ${cond}${nl}        (then ${body})${nl}        (else ${chain}))`
     }
     i = i - 1
   }
@@ -2296,7 +2330,8 @@ fn emit_stmt(node: Any, s: Scope, widths: Map[Str, Str], rty: Str, loopc: Int,
   if (step == "return") {
     let e = value_field(node, "expr")
     if (value_is_null(e)) { return { lines: ["return"], scope: s, widths: widths, loop: loopc, brk: brkc } }
-    let value = render_expr(e, scope_at(s, node, "expr"), rty, 0)
+    let wanted = (rty == "" || rty == "Unit") ? discarded_type(e, s) : ""
+    let value = render_expr(e, scope_at(s, node, "expr"), wanted != "" ? wanted : rty, 0)
     // `return g(..)` with a result-less `g`: the call is emitted, then `return`,
     // when this function has no result either. In a function that declares one
     // it is "void expression returned from a typed function".
@@ -2432,7 +2467,8 @@ fn emit_stmt(node: Any, s: Scope, widths: Map[Str, Str], rty: Str, loopc: Int,
     return { lines: out, scope: s, widths: bodyR.widths, loop: bodyR.loop, brk: bodyR.brk }
   }
   if (step == "expr") {
-    let value = render_expr(value_field(node, "expr"), scope_at(s, node, "expr"), "", 0)
+    let e = value_field(node, "expr")
+    let value = render_expr(e, scope_at(s, node, "expr"), discarded_type(e, s), 0)
     var out = [value.wat]
     if (value.ty != "" && value.ty != "Unit") { out = out.push("(drop)") }
     return { lines: out, scope: s, widths: widths, loop: loopc, brk: brkc }

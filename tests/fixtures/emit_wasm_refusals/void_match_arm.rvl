@@ -1,0 +1,36 @@
+// A `match` with an arm that calls a function with no result. Where nobody
+// reads the match, it lowers to a chain with no result and an arm that has a
+// value drops it. Where the match is a value, the reference refuses the arm
+// ("match arm is void but the match result is ..") and the port names it.
+fn note(n: Int) { }
+
+fn count(n: Int) -> Int { return n + 1 }
+
+fn label(n: Int) -> Str { return "a" }
+
+fn returned(n: Int, o: Opt[Int]) {
+  return match o { Some(v) => note(v), None => note(n) }
+}
+
+fn mixed(n: Int, o: Opt[Int]) {
+  match o {
+    Some(v) => count(v),
+    None => match o { Some(w) => label(w), _ => note(n) }
+  }
+}
+
+fn valued(n: Int, o: Opt[Int]) {
+  match o { Some(v) => count(v), None => n }
+}
+
+fn typed(n: Int, o: Opt[Int]) -> Str {
+  return match o { Some(v) => label(v), None => note(n) }
+}
+
+fn typed_int(n: Int, o: Opt[Int]) -> Int {
+  return match o { Some(v) => note(v), None => note(n) }
+}
+
+fn argument(n: Int, o: Opt[Int]) -> Int {
+  return count(match o { Some(v) => note(v), None => note(n) })
+}

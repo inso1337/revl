@@ -6468,6 +6468,30 @@ class _V3Emitter:
         payload = (node.get("args") or [None])[0]
         return self._make_tagged(ty, node.get("case"), payload, scope, where)
 
+    def _discarded_type(self, node: Any) -> str | None:
+        """The `expected` of an expression whose value nobody reads (an
+        expression statement, or a `return` from a function with no result):
+        "Unit" for a match with an arm that has no value, so the other arms
+        drop theirs, and None for everything else."""
+        return "Unit" if self._has_void_arm(node) else None
+
+    def _has_void_arm(self, node: Any) -> bool:
+        """Is this a match with an arm that calls a function with no result,
+        directly or through a nested match?"""
+        if not isinstance(node, dict) or node.get("kind") != "match":
+            return False
+        for arm in node.get("arms") or []:
+            body = arm.get("body") or {}
+            if self._has_void_arm(body):
+                return True
+            callee = body.get("callee") or {}
+            if body.get("kind") == "call" and callee.get("kind") == "var":
+                name = callee.get("name")
+                sig = self.fn_sigs.get(name) or self.extern_sigs.get(name)
+                if sig is not None and _is_unit_type(sig["returns"]):
+                    return True
+        return False
+
     def _match_expr(self, node: dict, scope: _Scope, where: str, expected: str | None) -> _E:
         scrut = self._expr(node.get("scrutinee"), scope, where)
         layout = self._tagged_layout(scrut.ty)
@@ -6516,20 +6540,33 @@ class _V3Emitter:
         # `_check_type` does for a declared type — otherwise the module fails
         # wasm validation instead of being honestly refused.
         self._check_type(result_ty, f"{where}: match result")
+        # With no result the chain is a plain `(if ...)`: every arm runs and
+        # leaves the stack as it found it (issue #4165).
+        void = _is_unit_type(result_ty)
 
         def arm_body(arm: dict) -> str:
             inner = arm_scope(arm)
-            arm_value = self._expr(arm.get("body"), inner, where, result_ty)
+            arm_node = arm.get("body") or {}
+            arm_expected = result_ty
+            if void:
+                arm_expected = "Unit" if arm_node.get("kind") == "match" else None
+            arm_value = self._expr(arm_node, inner, where, arm_expected)
+            arm_void = _is_unit_type(arm_value.ty)
+            if arm_void and not void:
+                raise EmitError(
+                    f"{where}: match arm is void but the match result is {result_ty!r}")
             # An arm whose own width disagrees with the match result width would
             # emit a value of the wrong wasm type into the `(if (result W))` —
             # the "match mixing value widths" soundness hole. Refuse it here.
-            if _wasm_ty(arm_value.ty) != _wasm_ty(result_ty):
+            if not void and _wasm_ty(arm_value.ty) != _wasm_ty(result_ty):
                 raise EmitError(
                     f"{where}: match arm has value type {arm_value.ty!r} but the "
                     f"match result is {result_ty!r}; the widths disagree and this "
                     f"tier has no representation to bridge them — the arms must "
                     f"share one lowerable width")
             body = arm_value.wat
+            if void and not arm_void:
+                body = f"{body}\n      (drop)"
             bind = arm.get("bind")
             if not bind:
                 return body
@@ -6542,10 +6579,11 @@ class _V3Emitter:
 
         wildcard = next((a for a in arms if a.get("pattern") == "_"), None)
         chain = arm_body(wildcard) if wildcard is not None else "(unreachable)"
+        result = "" if void else f" (result {_wasm_ty(result_ty)})"
         for arm in reversed([a for a in arms if a.get("pattern") != "_"]):
             tag = self._tag_of(scrut.ty, arm.get("pattern"))
             cond = f"(i32.eq (i32.load (local.get ${mloc})) (i32.const {tag}))"
-            chain = (f"(if (result {_wasm_ty(result_ty)})\n        {cond}\n"
+            chain = (f"(if{result}\n        {cond}\n"
                      f"        (then {arm_body(arm)})\n        (else {chain}))")
         wat = f"{scrut.wat}\n      (local.set ${mloc})\n      {chain}"
         return _E(wat, result_ty)
@@ -6863,7 +6901,9 @@ class _V3Emitter:
                         raise EmitError(f"{where}: bare return in a typed function")
                     out.append("return")
                 else:
-                    value = self._expr(stmt.get("expr"), scope, where, expected_return)
+                    wanted = (self._discarded_type(stmt.get("expr"))
+                              if _is_unit_type(expected_return) else None)
+                    value = self._expr(stmt.get("expr"), scope, where, wanted or expected_return)
                     if _is_unit_type(value.ty) and not _is_unit_type(expected_return):
                         raise EmitError(f"{where}: void expression returned from a typed function")
                     # a call with no result still runs before the `return`
@@ -6886,7 +6926,8 @@ class _V3Emitter:
                     out.append("  )")
                 out.append(")")
             elif step == "expr":
-                value = self._expr(stmt.get("expr"), scope, where)
+                value = self._expr(stmt.get("expr"), scope, where,
+                                   self._discarded_type(stmt.get("expr")))
                 out.append(value.wat)
                 if not _is_unit_type(value.ty):
                     out.append("(drop)")
