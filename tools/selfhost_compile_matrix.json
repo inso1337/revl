@@ -716,7 +716,7 @@
    },
    "wasm": {
     "kind": "ok",
-    "bytes": 1
+    "bytes": 137305
    },
    "go": {
     "kind": "ok",
@@ -742,7 +742,7 @@
    },
    "wasm": {
     "kind": "ok",
-    "bytes": 2
+    "bytes": 268511
    },
    "go": {
     "kind": "ok",
@@ -794,7 +794,7 @@
    },
    "wasm": {
     "kind": "ok",
-    "bytes": 1
+    "bytes": 340737
    },
    "go": {
     "kind": "ok",
