@@ -4367,7 +4367,8 @@ def _estop_halt_report(record: dict, latch: str, roster: dict,
 
 def run_placement(files, placement_path: str, once: bool = False,
                   estop_latch: str | None = None, wal: str | None = None,
-                  providers: str | None = None) -> int:
+                  providers: str | None = None,
+                  env_path: str | None = None) -> int:
     # item 443: the operator E-Stop. `--estop-latch FILE` (or the ambient
     # REVL_ESTOP_LATCH) arms it; UNARMED is the default, and a placement that
     # never arms one runs byte-identically to the pre-443 conductor — no
@@ -4408,6 +4409,27 @@ def run_placement(files, placement_path: str, once: bool = False,
         return 1
     processes = placement.get("processes") or {}
     config = placement.get("config") or {}
+    if env_path:
+        # issue #4035: the `--env` values, checked and seated in the boot
+        # component's table as the single-process run does it. Every spec below
+        # (boot and swap) takes only its own components' tables from `config`,
+        # so the values reach the process hosting the boot component and no
+        # other. The placement's own `[config.<boot>]` table is not a second
+        # door once `--env` is given: rule 1 refuses the pair.
+        from .run import _env_contract_problem, _load_env, _merge_env  # noqa: PLC0415 - lazy
+        try:
+            env_values = _load_env(env_path)
+        except RevlError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        except OSError as exc:
+            print(f"error: cannot read config: {exc}", file=sys.stderr)
+            return 1
+        problem = _env_contract_problem(ir, env_values, config)
+        if problem:
+            print(f"error: {problem}", file=sys.stderr)
+            return 1
+        config = _merge_env(ir, env_values, config)
     # composition-wide seam-deadline default; a process may override it, and a
     # process may set per-operation deadlines (docs/seam-deadlines.md).
     default_deadline = placement.get("seam_deadline", DEFAULT_SEAM_DEADLINE)

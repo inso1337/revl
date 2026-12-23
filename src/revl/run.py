@@ -3491,7 +3491,8 @@ def run_command(args, hold_once: bool = False) -> int:
                              once=getattr(args, "once", False),
                              estop_latch=getattr(args, "estop_latch", None),
                              wal=getattr(args, "wal", None),
-                             providers=getattr(args, "providers", None))
+                             providers=getattr(args, "providers", None),
+                             env_path=getattr(args, "env", None))
 
     backend = getattr(args, "backend", "py")
     if backend not in KNOWN_BACKENDS:
