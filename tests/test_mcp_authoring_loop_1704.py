@@ -108,7 +108,6 @@ def test_a_clean_check_passes_all_nine_guarantees():
     # and status; the sentence is for a guarantee that fails or is unchecked
     assert all(set(g) == {"code", "status"} for g in check["guarantees"])
 
-
 def test_a_failing_guarantee_keeps_its_full_sentence_and_repair():
     """The terse pass shape must not cost a caller what it needs to fix a
     refusal: the failing row carries the guarantee sentence, the fix and the

@@ -110,13 +110,11 @@ def test_the_committed_table_reproduces(capsys):
     assert ledger.compare(rows, ledger.DEFAULT_DOC) == 0
     assert "reproduced" in capsys.readouterr().out
 
-
 #: The ceiling on a passing `revl_check` answer's text (issue #2847). The pulse
 #: check measured 2934 bytes indented with every guarantee sentence, and 1590
 #: compact with a terse pass; the ceiling sits between, so a return to either
 #: old shape, or an answer that grows by a few hundred bytes, fails here.
 PASSING_CHECK_BUDGET = 1900
-
 
 def test_a_passing_check_answer_stays_inside_its_budget():
     rows = {r.id: r for r in ledger.measure(ledger.default_calls())}
