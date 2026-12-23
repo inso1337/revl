@@ -512,7 +512,7 @@ user variants as a Go type-switch IIFE, and user type names in `go_type`. New
 fixtures `records.rvl` / `variants.rvl` cross-check `emit_src(ir) ==
 backends/go/emit.py emit(ir)` to the last byte; slice-1 fixtures stay green.
 Deferred (excluded, not approximated): functional record-update (the go reference
-RAISES on it — python/ts only), the built-in Opt/Result/Map surface and its
+RAISES on it — python/ts only at the time; go emits it since #3889), the built-in Opt/Result/Map surface and its
 preambles, stdlib builtins, and the live-component world.
 
 ### Friction: 8-field threaded Ctx, no record-update to spread it (LOW)

@@ -151,7 +151,7 @@ regenerated rather than edited.
 | providers-openai-compatible.md | current | 0 | written with issue #1461 |
 | quarantine-tier.md | needs-work | 25 |  |
 | queries.md | needs-work | 43 |  |
-| records.md | needs-work | 15 |  |
+| records.md | needs-work | 14 |  |
 | registry-probe.md | needs-work | 14 |  |
 | registry.md | needs-work | 47 | yes |
 | rejections.md | needs-work | 11 |  |
