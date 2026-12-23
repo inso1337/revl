@@ -955,11 +955,48 @@ def to_json(report: Report) -> dict:
 # ------------------------------------------------------------------- verb
 
 
+def check_packages(ir: dict) -> list[Check]:
+    """One check per host package an extern declares (`packages [...]`),
+    resolved against the interpreter running revl: OK with the installed
+    version, or MISSING naming the package and the extern that needs it."""
+    import importlib.metadata as _md  # noqa: PLC0415
+    from .run import _missing_packages  # noqa: PLC0415
+    missing = set(_missing_packages(ir))
+    checks: list[Check] = []
+    for ext in ir.get("externs") or []:
+        for pkg in ext.get("packages") or []:
+            wanted = pkg["name"] + (pkg.get("spec") or "")
+            label = f"package {wanted} (extern {ext['name']})"
+            miss = next((m for m in missing
+                         if m.startswith(f"extern {ext['name']} needs package \"{wanted}\"")),
+                        None)
+            if miss is not None:
+                checks.append(Check(label, MISSING, detail=miss))
+                continue
+            try:
+                version = _md.version(pkg["name"])
+            except _md.PackageNotFoundError:
+                version = None
+            checks.append(Check(label, OK, version=version,
+                                detail="installed for this interpreter"))
+    return checks
+
+
 def doctor_command(args) -> int:
     """`revl doctor` — diagnose every tier and dependency, then smoke-test the
     available ones. Always exits 0: reporting the gaps is the job, so a missing
-    or failing tier is a line in the report, never a nonzero exit."""
+    or failing tier is a line in the report, never a nonzero exit. Given
+    program files, it also checks the host packages their externs declare."""
     report = diagnose()
+    files = getattr(args, "files", None) or []
+    if files:
+        from . import compile_files  # noqa: PLC0415
+        from .errors import RevlError  # noqa: PLC0415
+        try:
+            report.checks.extend(check_packages(compile_files(files)))
+        except RevlError as exc:
+            report.checks.append(Check("declared packages", WARN,
+                                       detail=f"cannot compile: {exc}"))
     if not getattr(args, "no_smoke", False):
         timeout = getattr(args, "smoke_timeout", None) or SMOKE_TIMEOUT
         report.smoke = run_smoke(report, timeout=timeout)

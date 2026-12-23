@@ -530,6 +530,46 @@ def _config_externs(ir: dict) -> list[dict]:
     return [e for e in (ir.get("externs") or []) if e.get("config")]
 
 
+def _missing_packages(ir: dict) -> list[str]:
+    """The declared host packages (`packages [...]` on an extern) that the
+    interpreter running revl cannot satisfy, one line per miss naming the
+    package and the extern. Empty when every declared package is installed
+    (and matches its version specifier, when one was written and the
+    `packaging` library is available to read it)."""
+    import importlib.metadata as _md  # noqa: PLC0415
+    misses: list[str] = []
+    for ext in ir.get("externs") or []:
+        for pkg in ext.get("packages") or []:
+            name, spec = pkg["name"], pkg.get("spec")
+            wanted = name + (spec or "")
+            try:
+                installed = _md.version(name)
+            except _md.PackageNotFoundError:
+                misses.append(f"extern {ext['name']} needs package "
+                              f"\"{wanted}\", which is not installed")
+                continue
+            if spec:
+                try:
+                    from packaging.specifiers import SpecifierSet  # noqa: PLC0415
+                except ImportError:
+                    continue
+                if installed not in SpecifierSet(spec):
+                    misses.append(f"extern {ext['name']} needs package "
+                                  f"\"{wanted}\", but {installed} is installed")
+    return misses
+
+
+def _packages_problem(ir: dict) -> str | None:
+    """The boot refusal for undeclared-but-missing host packages, or None."""
+    misses = _missing_packages(ir)
+    if not misses:
+        return None
+    rendered = "\n".join(f"  - {m}" for m in misses)
+    return ("missing host packages:\n" + rendered + "\n"
+            "  install them into the interpreter that runs revl "
+            f"({sys.executable}), then run again")
+
+
 def _resolve_extern_config(ir: dict, config: dict) -> dict:
     """Resolve each config extern's schema once, from the composition config
     map (item 379), merging supplied values over the declared defaults. This is
@@ -3616,6 +3656,14 @@ def run_command(args, hold_once: bool = False) -> int:
         return 0
 
     problem = _required_config_problem(ir, config)
+    if problem is not None:
+        return _fail(problem, lifecycle.CONFIG)
+
+    # the declared host packages (`packages [...]` on an extern) are checked
+    # here, before any runtime is imported or anything activates, so a missing
+    # one refuses the boot naming the package and the extern instead of
+    # surfacing as a ModuleNotFoundError at the first call.
+    problem = _packages_problem(ir)
     if problem is not None:
         return _fail(problem, lifecycle.CONFIG)
 

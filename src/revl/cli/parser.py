@@ -393,6 +393,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="skip the per-tier compile+boot smoke test (report only)")
     doctor.add_argument("--smoke-timeout", type=int, default=None, metavar="SECONDS",
                         help="per-tier smoke-test timeout (default: 90)")
+    doctor.add_argument("files", nargs="*", default=[], metavar="FILE",
+                        help="program files whose externs' declared host packages "
+                             "(`packages [...]`) are checked against this interpreter")
 
     scaffold = sub.add_parser(
         "scaffold",
