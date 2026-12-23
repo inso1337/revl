@@ -58,7 +58,9 @@ def test_stamp_is_the_expected_bumped_counter():
     # (add/remove/signature). Pinning the literal here makes every future bump
     # DELIBERATE: a public addition that forgets to bump reds this test instead
     # of shipping a stale stamp. It is "19" as of the sort by key on
-    # `stdlib/list.rvl` (issue #4146: `list_sort_by_int`, `list_sort_by_str`);
+    # `stdlib/list.rvl` (issue #4146: `list_sort_by_int`, `list_sort_by_str`)
+    # and `stdlib/int.rvl` (issue #4147: `int_min`, `int_max`, `int_abs`,
+    # `int_clamp`);
     # "18" was `stdlib/net.rvl`'s streamed
     # outbound variant (issue #3920: `get_streamed`, `post_json_streamed`,
     # `host_request_streamed`, the `NetStream*` records); "17" was

@@ -87,7 +87,7 @@ def test_sort_by_key_is_refused_without_function_values(tier, tmp_path):
 
 
 def test_the_key_type_is_checked(tmp_path):
-    with pytest.raises(RevlError):
+    with pytest.raises(RevlError, match="argument 2 of `list_sort_by_int"):
         _compile(tmp_path, BLOCKS.replace("list_sort_by_int(xs, r => r.k)",
                                           "list_sort_by_int(xs, r => r.v)"))
 
