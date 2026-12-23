@@ -25,7 +25,7 @@
 //     use "stdlib/str.rvl" { trim, lstrip, rstrip, contains, index_of,
 //                            index_of_from, last_index_of, ident_tokens,
 //                            split_top, dedent, lower, upper, lines, slice_from,
-//                            str_newline, str_char }
+//                            str_newline, str_char, replace }
 
 // ------------------------------------------------------------ character classes
 // ASCII whitespace, the same four characters as the `Str.is_space()` builtin
@@ -134,6 +134,16 @@ pub fn last_index_of(s: Str, sub: Str) -> Int {
     i += 1
   }
   return r
+}
+
+// `s` with every occurrence of `old` replaced by `new` (issue #4036). The scan
+// goes left to right, matches never overlap (`"aaa"` with `"aa"` has one), and
+// inserted text is never searched again, so `new` may contain `old`. An empty
+// `old` returns `s` unchanged; it does not insert between characters the way
+// Python and JavaScript do. Linear in the input: one `split`, one `join`.
+pub fn replace(s: Str, old: Str, new: Str) -> Str {
+  if (old == "") { return s }
+  return s.split(old).join(new)
 }
 
 // ------------------------------------------------------------------ utf-8

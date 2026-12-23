@@ -49,6 +49,7 @@ fault.
 | `index_of(s, sub)` | `(Str, Str) -> Int` | first index of `sub`, or `-1` (named alias of `Str.indexOf`) |
 | `index_of_from(s, sub, from)` | `(Str, Str, Int) -> Int` | first index of `sub` at or after code point `from`, or `-1` (alias of `s.indexOf(sub, from)`); `from` clamps into `[0, s.length()]` |
 | `last_index_of(s, sub)` | `(Str, Str) -> Int` | **last** index of `sub`, or `-1`; `""` → `s.length()` (Python `rfind`) |
+| `replace(s, old, new)` | `(Str, Str, Str) -> Str` | every occurrence of `old` becomes `new`, scanning left to right without overlap and never rescanning inserted text; an empty `old` returns `s` unchanged |
 | `ident_tokens(s)` | `Str -> List[Str]` | maximal identifier runs, i.e. `re.findall(r"[A-Za-z_]\w*", s)` (ASCII `\w`) |
 | `split_top(s, sep)` | `(Str, Str) -> List[Str]` | split on single-char `sep` at bracket depth 0 (`[]` and `()`), each part trimmed; `""` → `[]` |
 | `dedent(text)` | `Str -> Str` | **byte-exact** to Python `textwrap.dedent` |
