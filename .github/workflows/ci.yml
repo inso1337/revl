@@ -3005,6 +3005,7 @@ jobs:
           tests/test_insert_if_absent.py
           tests/test_json_cross_tier_bytes.py
           tests/test_kdf_stdlib.py
+          tests/test_list_sort_by.py
           tests/test_model_evidence_517.py
           tests/test_net_stdlib.py
           tests/test_run_go.py

@@ -43,6 +43,8 @@ one `pub fn` per operation.
 | `list_sort(xs)` | `List[Str] -> List[Str]` | ascending lexicographic by **Unicode code point**; stable; total (the `sorted(uses)` replacement) |
 | `list_dedup(xs)` | `List[Str] -> List[Str]` | drop later duplicates, keep **first-occurrence** order; total (set-from-list) |
 | `list_reverse(xs)` | `List[T] -> List[T]` | the elements in reverse order as a new list; generic (needs no ordering or `==`); total, `[]` → `[]` |
+| `list_sort_by_int(xs, key)` | `(List[T], (T) -> Int) -> List[T]` | ascending by an `Int` key; stable; `key` called once per element; O(n log n) |
+| `list_sort_by_str(xs, key)` | `(List[T], (T) -> Str) -> List[T]` | the same by a `Str` key, in code point order |
 | `str_lt(a, b)` | `(Str, Str) -> Bool` | the codepoint comparator `list_sort` is built on; matches Python's `<` on `str` |
 
 The emitter's `sorted(set(xs))` is `list_sort(list_dedup(xs))`.
@@ -136,6 +138,12 @@ not yet express.
 
 The one exception is `list_reverse[T]`: it needs neither ordering nor `==`, so it
 is generic over the element type.
+
+Sorting a list of another element type goes through a key (issue #4146):
+`list_sort_by_int(rows, r => r.age)`, `list_sort_by_str(rows, r => r.name)`. The
+key type is in the name because `<` cannot order a type parameter `K` either.
+Both take a function value, so they run on py / ts / rust / go and are refused on
+java / wasm, as `list_map` is.
 
 **A `Set[T]` type is explicitly out of scope.** A set is a language feature — a
 type with its own literal, membership operator, and checker support — not a

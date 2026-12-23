@@ -53,7 +53,8 @@
 // TYPE is out of scope (a language feature, not stdlib); see docs/stdlib-list.md.
 //
 // The one exception is `list_reverse[T]`: it needs no ordering or `==`, so it is
-// generic over the element type.
+// generic over the element type. To sort another element type, order it by an
+// `Int` or `Str` key: `list_sort_by_int` / `list_sort_by_str`, at the foot.
 //
 // Import with a named `use`:
 //
@@ -172,4 +173,76 @@ pub fn list_reduce[T, A](xs: List[T], init: A, f: (A, T) -> A) -> A {
   var acc = init
   for (x of xs) { acc = f(acc, x) }
   return acc
+}
+
+// ============================================================ sort by key
+// Issue #4146. `list_sort` orders a `List[Str]`; these order a list of ANY
+// element type by a key read from each element, ascending:
+//
+//     use "stdlib/list.rvl" { list_sort_by_int, list_sort_by_str }
+//     list_sort_by_int(rows, (r: Row) => r.age)
+//
+// Two named forms rather than one `list_sort_by[T, K]`: `<` cannot order a bare
+// type parameter and revl has no ordered bound (`[K: Ord]`, docs/generics.md),
+// so the key type is spelled in the name.
+//
+// Both are STABLE (elements with equal keys keep their input order), call `key`
+// exactly once per element, left to right, and make O(n log n) comparisons.
+// `xs` is untouched. Total whenever `key` is: an empty list answers `[]`. They
+// take a function value, so they reach the same tiers as `list_map` above.
+
+// The indices `0..n` in stable merge-sorted order, bottom up. `before(i, j)` is
+// the strict order on two indices; a tie takes the left run, hence stability.
+fn sorted_order(n: Int, before: (Int, Int) -> Bool) -> List[Int] {
+  var order: List[Int] = []
+  var k = 0
+  while (k < n) {
+    order = order.push(k)
+    k += 1
+  }
+  var width = 1
+  while (width < n) {
+    var merged: List[Int] = []
+    var lo = 0
+    while (lo < n) {
+      let mid = lo + width < n ? lo + width : n
+      let hi = mid + width < n ? mid + width : n
+      var i = lo
+      var j = mid
+      while (i < mid || j < hi) {
+        if (i >= mid || (j < hi && before(order[j], order[i]))) {
+          merged = merged.push(order[j])
+          j += 1
+        } else {
+          merged = merged.push(order[i])
+          i += 1
+        }
+      }
+      lo = hi
+    }
+    order = merged
+    width = width * 2
+  }
+  return order
+}
+
+// `xs` ascending by an `Int` key.
+pub fn list_sort_by_int[T](xs: List[T], key: (T) -> Int) -> List[T] {
+  let keys = list_map(xs, key)
+  var out = []
+  for (i of sorted_order(keys.length(), (a, b) => keys[a] < keys[b])) {
+    out = out.push(xs[i])
+  }
+  return out
+}
+
+// `xs` ascending by a `Str` key, in Unicode code point order (the order `<` on
+// `Str` has on every tier, and the order `list_sort` uses).
+pub fn list_sort_by_str[T](xs: List[T], key: (T) -> Str) -> List[T] {
+  let keys = list_map(xs, key)
+  var out = []
+  for (i of sorted_order(keys.length(), (a, b) => keys[a] < keys[b])) {
+    out = out.push(xs[i])
+  }
+  return out
 }
