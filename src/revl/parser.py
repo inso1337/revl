@@ -2878,14 +2878,14 @@ class Parser:
         #3968)? `start` stays an ordinary identifier everywhere else: it is read
         as the task word only when an identifier or `emit` follows it, so
         `let start = 1` and `start + 1` keep their meaning."""
-        if not self.at("ident", "start"):
-            return False
-        nxt = self.peek_ahead(1)
-        if nxt.line != self.peek().line:
-            # `let n = start` at the end of a line, with the next statement
-            # beginning with a name: a variable called `start`, not the word
-            return False
-        return nxt.kind == "ident" or (nxt.kind == "kw" and nxt.value == "emit")
+        # one expression, so `revl grammar` can read the guard. The line test
+        # keeps `let n = start` at the end of a line, with the next statement
+        # beginning with a name, a variable called `start` and not the word
+        return (self.at("ident", "start")
+                and self.peek_ahead(1).line == self.peek().line
+                and (self.peek_ahead(1).kind == "ident"
+                     or (self.peek_ahead(1).kind == "kw"
+                         and self.peek_ahead(1).value == "emit")))
 
     def expect(self, kind: str, value=None, what: str | None = None) -> Token:
         tok = self.peek()
