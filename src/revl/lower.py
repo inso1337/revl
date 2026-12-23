@@ -277,6 +277,16 @@ def _reject_module_private(name, filename, line, types):
                         code="G1", category="binding")
 
 
+#: issue #3504: true while a `test` or `lifecycle test` body is being lowered,
+#: so `note(...)` is admitted there and `print` points at it.
+_IN_TEST_BODY: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "revl_in_test_body", default=False)
+
+#: issue #3504: the `print` hint inside a test body.
+_PRINT_IN_TEST_HINT = ("in a test, `note(\"label\", value)` records a value shown "
+                       "with the failure and under `revl test -v` (syntax-2.0 §7)")
+
+
 def _reject_foreign_name(name, filename, line):
     """If `name` is a known foreign idiom that lexes as an identifier, raise
     the specific redirect instead of the generic, misleading G1 (item 384).
@@ -284,7 +294,17 @@ def _reject_foreign_name(name, filename, line):
     hit = _FOREIGN_NAME_REDIRECTS.get(name)
     if hit is not None:
         message, hint = hit
+        if name == "print" and _IN_TEST_BODY.get():
+            hint = _PRINT_IN_TEST_HINT
         raise RevlError(filename, line, message, hint=hint)
+
+
+def _is_note_call(expr, scope, callables) -> bool:
+    """issue #3504: a call to the bare name `note` that no binding, user `fn`
+    or `extern` of that name claims (a user `note` wins and is ordinary)."""
+    return (isinstance(expr, ExprCall) and isinstance(expr.callee, ExprVar)
+            and expr.callee.name == "note"
+            and "note" not in scope and "note" not in callables)
 
 
 # finding 6: the specified stdlib surface (docs/stdlib-2.0.md). Method calls
@@ -6946,6 +6966,20 @@ def _lower_tests(program: Program, filename: str, types: dict,
     tests: list[dict] = []
     seen: set[str] = set()
     scoped: dict = {}
+    # issue #3504: every body lowered below is a test body, so `note(...)` is
+    # admitted and `print` points at it
+    in_test = _IN_TEST_BODY.set(True)
+    try:
+        _lower_test_decls(program, filename, types, services, errors,
+                          merged_callables, tests, seen, scoped)
+    finally:
+        _IN_TEST_BODY.reset(in_test)
+    return tests
+
+
+def _lower_test_decls(program, filename, types, services, errors,
+                      merged_callables, tests, seen, scoped) -> None:
+    """The per-block loop of `_lower_tests`, run with `_IN_TEST_BODY` set."""
     for decl in program.tests:
         callables = _block_callables(program, decl, merged_callables, scoped)
         # issue #1904: a test merged in from an imported module is lowered here,
@@ -6976,7 +7010,6 @@ def _lower_tests(program: Program, filename: str, types: dict,
             _lower_pure_body(decl.body, scope, callables, {}, body, decl_file,
                              type_env, types, errors=errors)
         tests.append({"name": decl.name, "body": body})
-    return tests
 
 
 # ---------------------------------------------------------------- prop tests
@@ -7803,6 +7836,53 @@ def _split_and_chain(expr) -> list:
     return [expr]
 
 
+def _note_label_text(expr) -> str:
+    """The default label of a one-argument `note(value)` (issue #3504): the
+    value's revl spelling for a name or a field path, else `value`."""
+    if isinstance(expr, ExprVar):
+        return expr.name
+    if isinstance(expr, ExprField):
+        target = _note_label_text(expr.target)
+        return f"{target}.{expr.name}" if target != "value" else "value"
+    return "value"
+
+
+def _note_step(stmt, lower, filename: str, type_env: dict, types: dict) -> dict:
+    """Lower `note(value)` / `note(label, value)` to a `note` step (issue
+    #3504). Admitted only in a `test` or `lifecycle test` body; the label is a
+    `Str`. The step records the value; the runner shows it with a failure and
+    under `-v`."""
+    call = stmt.expr
+    if not _IN_TEST_BODY.get():
+        raise RevlError(
+            filename, stmt.line,
+            "`note` records a value for a test only",
+            hint="move this line into a `test` body, or return the value from "
+                 "the function",
+            code="TEST_FORM", category="note-outside")
+    args = list(call.args)
+    if len(args) not in (1, 2):
+        raise RevlError(
+            filename, stmt.line,
+            f"`note` takes a value or a label and a value (found {len(args)} "
+            f"argument{'s' if len(args) != 1 else ''})",
+            hint='write `note("label", value)` or `note(value)`',
+            code="TEST_FORM", category="note-arity")
+    if len(args) == 2:
+        label_expr, value_expr = args
+        label_type = infer_ast(label_expr, type_env, types, filename)
+        if label_type is not None and label_type != "Str":
+            raise mismatch(filename, stmt.line, "`note` label", "Str", label_type,
+                           extra_hint="interpolate it: `${x}`")
+        label = lower(label_expr)
+    else:
+        value_expr = args[0]
+        label = {"kind": "lit", "value": _note_label_text(value_expr)}
+    infer_ast(value_expr, type_env, types, filename)
+    return {"step": "note", "label": label, "value": lower(value_expr),
+            "file": filename or "", "line": getattr(stmt, "line", 0) or 0}
+
+
 def _sink(errors: list | None, error: RevlError) -> None:
     """Record `error` in the collect-all sink, or raise it when there is none
     (issue #3969). A direct caller with no sink keeps today's first-error
@@ -8072,6 +8152,10 @@ def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: l
             _lower_pure_stmt(s, inner_scope, callables, alias_fns, inner_body, filename, inner_type_env, types, expected_return)
         body.append({"step": "for", "bind": _predeclared_mangle(stmt.bind),
                      "iterable": iterable, "body": inner_body})
+    elif isinstance(stmt, ExprStmt) and _is_note_call(stmt.expr, scope, callables):
+        body.append(_note_step(stmt, lambda e: _lower_pure_expr(
+            e, scope, callables, alias_fns, filename, type_env, types),
+            filename, type_env, types))
     elif isinstance(stmt, ExprStmt):
         infer_ast(stmt.expr, type_env, types, filename)
         body.append({"step": "expr", "expr": _lower_pure_expr(stmt.expr, scope, callables, alias_fns, filename, type_env, types)})
