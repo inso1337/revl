@@ -7005,7 +7005,6 @@ def _lower_test_skip(decl, callables: set, filename: str, types: dict):
                                         type_env, types)
     return skip
 
-
 # ---------------------------------------------------------------- prop tests
 #
 # `prop test "name" (params) { assert … }` (roadmap item 37): the parameters

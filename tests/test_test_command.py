@@ -805,7 +805,6 @@ def test_the_resolve_probe_is_asked_once_per_process(monkeypatch):
     assert test_module._stc_go_reason() is None
     assert len(calls) == 1
 
-
 # --------------------------------------------------------------------------- #
 # issue #3449: `skip "reason"` / `skip when <expr> "reason"` on a test        #
 # --------------------------------------------------------------------------- #
@@ -816,7 +815,6 @@ _SKIPPING = (
     'test "root only" skip when 1 == 1 "root ignores file modes" { assert 1 == 2 }\n'
     'test "not root" skip when 1 == 2 "root ignores file modes" { assert true }\n'
 )
-
 
 def test_a_skipped_test_is_reported_skipped_with_its_reason(tmp_path):
     source = _write_rvl(tmp_path, "skipping.rvl", _SKIPPING)
@@ -830,14 +828,12 @@ def test_a_skipped_test_is_reported_skipped_with_its_reason(tmp_path):
     # the pass count does not include the skipped tests
     assert "2 test(s) passed, 2 skipped; 4 collected" in result.stdout
 
-
 def test_list_still_lists_a_skipped_test(tmp_path):
     source = _write_rvl(tmp_path, "skipping.rvl", _SKIPPING)
     result = _cli(tmp_path, str(source), "--list")
     assert result.returncode == 0, result.stdout + result.stderr
     for name in ("runs", "needs a tool", "root only", "not root"):
         assert name in result.stdout
-
 
 def test_json_report_carries_skip_status_and_reason(tmp_path):
     source = _write_rvl(tmp_path, "skipping.rvl", _SKIPPING)
@@ -852,20 +848,17 @@ def test_json_report_carries_skip_status_and_reason(tmp_path):
     assert payload["skipped"] == 2
     assert payload["failed"] == 0
 
-
 def test_tap_report_marks_a_skipped_test(tmp_path):
     source = _write_rvl(tmp_path, "skipping.rvl", _SKIPPING)
     result = _cli(tmp_path, str(source), "--report", "tap")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "- needs a tool # SKIP tool not installed" in result.stdout
 
-
 def test_skip_when_needs_a_bool_condition(tmp_path):
     source = _write_rvl(tmp_path, "bad.rvl",
                         'test "x" skip when 3 "reason" { assert true }\n')
     result = _cli(tmp_path, str(source))
     assert result.returncode != 0
-
 
 def test_skip_needs_a_reason(tmp_path):
     source = _write_rvl(tmp_path, "bad.rvl", 'test "x" skip { assert true }\n')
