@@ -112,6 +112,24 @@ def _note_emission_index(component: str, index: int,
         note(component, index, sink)
 
 
+def _replay_serve(component: str, index: int) -> Optional[tuple]:
+    """Item 250 Slice 3b: ask the runtime whether the crossing just recorded is
+    a model completion answered from the record under exact replay.
+
+    Returns ``(answer,)`` when it is, None when the crossing runs live. Resolved
+    through `sys.modules` like :func:`_note_emission_index`, and None when the
+    runtime is not loaded: nothing could have engaged a replay source then. A
+    refusal the source raises (no recorded answer) propagates, because under
+    exact replay a missing answer must stop the run, never call the host."""
+    mod = sys.modules.get("runtime")
+    if mod is None:
+        return None
+    serve = getattr(mod, "revl_replay_serve", None)
+    if serve is None:
+        return None
+    return serve(component, index)
+
+
 def _durable_inverse(entry: Any) -> Optional[dict]:
     """Ask the runtime whether this registered inverse DESCRIBES ITSELF
     (item 130 §4.9), or None when it does not.
@@ -1476,6 +1494,14 @@ class _ServiceProxy:
                 key, name, args, service,
                 (frame.f_code.co_filename, frame.f_lineno)
                 if frame is not None else (None, None))
+            # item 250 Slice 3b: under exact replay a model completion's own
+            # crossing is answered from its recorded `model-decision` record
+            # and the host is never called; every other crossing runs.
+            served = _replay_serve(timeline.component, step.index)
+            if served is not None:
+                _record_emission_outcome(_crossing_ref(timeline, step),
+                                         "emission-complete")
+                return served[0]
             return _call_within(_crossing_ref(timeline, step), attr, args, kwargs)
 
         return emission

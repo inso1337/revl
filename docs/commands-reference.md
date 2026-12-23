@@ -970,6 +970,23 @@ itself is never written, only its visibility and the host-reported size.
   command, which exits 0 whenever the report is produced.
 - `--json` - machine-readable output.
 
+Which modes run and which only report readiness:
+
+- `exact` runs (the live half of Slice 3b, `revl.replay_branch.replay_exact`).
+  A recorded branch is re-run with every model crossing answered from its
+  recorded `model-decision` record, and no model is called. Only a completion
+  retained in VERIFIED sealed evidence is served, so the run needs the
+  evidence key. Exact replay rests on the recorded response, never on
+  re-sampling with the recorded seed or temperature. A crossing with no
+  servable answer stops the replay with a named refusal
+  (`no-decision-recorded`, `not-sealed`, `no-key`, `not-verified` or
+  `no-retained-completion`). A completion over a `secret` or `confidential`
+  input is never retained, so such a crossing is refused, not served. The
+  parent WAL is only read: the re-run records onto a separate branch WAL
+  whose first record is a `fork-branch` lineage record naming the parent.
+- `tool-only`, `model-substitute` and `counterfactual` still report readiness
+  only (`executable: false`).
+
 ```bash
 revl replay run.wal
 revl replay run.wal --mode exact --json

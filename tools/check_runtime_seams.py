@@ -139,6 +139,19 @@ REGISTRY: tuple[Seam, ...] = (
         defined_at="backends/python/runtime.py",
     ),
     Seam(
+        name="revl_replay_serve",
+        # item 250 Slice 3b: the recorder asks, right after it records a
+        # required-service crossing, whether exact replay answers it from the
+        # record. The call site passes the crossing's component and step index:
+        # (2, 2). A rename on either side would silently send every model
+        # crossing to the live host under exact replay, which is the failure
+        # the replay exists to refuse.
+        min_args=2,
+        max_args=2,
+        read_at="backends/python/replay.py",
+        defined_at="backends/python/runtime.py",
+    ),
+    Seam(
         name="revl_take_model_call",
         # crossing has a default, so a bare call and a one-arg call are both
         # valid: (0, 1).
