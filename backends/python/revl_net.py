@@ -467,6 +467,16 @@ def _perform(call, expected_host):
                 "response_too_large",
                 "net: the response body from " + host + " exceeded max_bytes",
             )
+        # A sized `read` returns what arrived when the connection ends early and
+        # leaves the undelivered part of Content-Length in `length` (issue
+        # #4197). It is None for a chunked body, whose early end raises
+        # IncompleteRead below, and for one that ends when the connection does.
+        if response.length:
+            return _err(
+                "protocol_error",
+                "net: the connection to " + host + " ended before the response "
+                "body was complete",
+            )
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
