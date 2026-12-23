@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "digest": "0e6b128765bb148fc6cc7b34908574eb6a645929ebdb48ffc492588c12d98368",
+ "digest": "c4ea7fbbbf2bf9c3169a846cc4749821db84c8c737debef1d78a7d2c5948b6b2",
  "tiers": [
   "python",
   "typescript",
@@ -54,7 +54,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 92330
+    "bytes": 92215
    },
    "rust": {
     "kind": "ok",
@@ -80,7 +80,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 98271
+    "bytes": 98156
    },
    "rust": {
     "kind": "ok",
@@ -128,11 +128,11 @@
   "compile.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 3912759
+    "bytes": 3914350
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 3833488
+    "bytes": 3835018
    },
    "rust": {
     "kind": "refused",
@@ -158,7 +158,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 102480
+    "bytes": 102365
    },
    "rust": {
     "kind": "ok",
@@ -184,7 +184,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 15385
+    "bytes": 15270
    },
    "rust": {
     "kind": "ok",
@@ -210,7 +210,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 341821
+    "bytes": 341706
    },
    "rust": {
     "kind": "refused",
@@ -236,7 +236,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 310213
+    "bytes": 310098
    },
    "rust": {
     "kind": "refused",
@@ -262,7 +262,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 169657
+    "bytes": 169542
    },
    "rust": {
     "kind": "refused",
@@ -288,7 +288,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 215568
+    "bytes": 215453
    },
    "rust": {
     "kind": "refused",
@@ -314,7 +314,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 261550
+    "bytes": 261435
    },
    "rust": {
     "kind": "ok",
@@ -340,7 +340,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 294007
+    "bytes": 293823
    },
    "rust": {
     "kind": "refused",
@@ -366,7 +366,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 45909
+    "bytes": 45725
    },
    "rust": {
     "kind": "ok",
@@ -392,7 +392,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 357444
+    "bytes": 357329
    },
    "rust": {
     "kind": "ok",
@@ -418,7 +418,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 182553
+    "bytes": 182438
    },
    "rust": {
     "kind": "ok",
@@ -444,7 +444,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 9047
+    "bytes": 8932
    },
    "rust": {
     "kind": "ok",
@@ -470,7 +470,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 229089
+    "bytes": 228974
    },
    "rust": {
     "kind": "refused",
@@ -496,7 +496,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 130272
+    "bytes": 130157
    },
    "rust": {
     "kind": "refused",
@@ -522,7 +522,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 187978
+    "bytes": 187863
    },
    "rust": {
     "kind": "refused",
@@ -544,15 +544,15 @@
   "emit_wasm.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 226848
+    "bytes": 228415
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 212099
+    "bytes": 213674
    },
    "rust": {
     "kind": "ok",
-    "bytes": 227640
+    "bytes": 229553
    },
    "java": {
     "kind": "refused",
@@ -574,7 +574,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 96945
+    "bytes": 96830
    },
    "rust": {
     "kind": "refused",
@@ -626,7 +626,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 84235
+    "bytes": 84120
    },
    "rust": {
     "kind": "ok",
@@ -678,7 +678,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 96491
+    "bytes": 96376
    },
    "rust": {
     "kind": "refused",
@@ -808,7 +808,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 103561
+    "bytes": 103446
    },
    "rust": {
     "kind": "ok",
@@ -834,7 +834,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 57043
+    "bytes": 56928
    },
    "rust": {
     "kind": "ok",
@@ -860,7 +860,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 82659
+    "bytes": 82544
    },
    "rust": {
     "kind": "ok",
@@ -886,7 +886,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 90569
+    "bytes": 90454
    },
    "rust": {
     "kind": "ok",
@@ -938,7 +938,7 @@
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 101600
+    "bytes": 101485
    },
    "rust": {
     "kind": "refused",
