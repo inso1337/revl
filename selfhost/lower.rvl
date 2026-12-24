@@ -32136,6 +32136,14 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
   // structurally. The multi-realm ROUTING spelling (`in realms(...)`, item 162)
   // used to keep refusing here — issue #2086 — which dropped the whole `Router`
   // body (and, with it, the `provide` step) on every routed document.
+  // `handoff <key>: <Type>` (roadmap item 53) is a prelude declaration too: the
+  // reference records it on the component as `handoff` and emits no body step;
+  // `ir_handoff` writes that key, so the walk steps over the declaration here
+  if (atw(ts, i, "handoff") && atk(ts, i + 1, "ident") && atk(ts, i + 2, ":")) {
+    let hr = type_at(ts, i + 3)
+    if (!hr.ok) { return cir_fail(ts, i) }
+    return cir_body(ts, hr.i, end, cx, provs, sc, hostSc, acc)
+  }
   if (atw(ts, i, "isolate")) {
     let kl = qkey_len(ts, i + 1)
     if (atw(ts, i + 1 + kl, "in") && atw(ts, i + 2 + kl, "realm")
@@ -32623,6 +32631,27 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
   if (rtRes.ok && rtRes.js != "") {
     js = js.concat(", \"routes\": {").concat(rtRes.js).concat("}")
   }
+  // ...then `handoff` (roadmap item 53), the last prelude key the reference
+  // writes (`lowered["handoff"]` after `routes`): the one top-level
+  // `handoff <key>: <Type>` declaration, its type spelled as written
+  var hoJs = ""
+  var hk = lo
+  var hd = 0
+  while (hk < hi && hoJs == "") {
+    if (atk(ts, hk, "{")) {
+      hd = hd + 1
+    } else if (atk(ts, hk, "}")) {
+      hd = hd - 1
+    } else if (hd == 0 && atw(ts, hk, "handoff") && atk(ts, hk + 1, "ident") && atk(ts, hk + 2, ":")) {
+      let ht = type_at(ts, hk + 3)
+      if (ht.ok) {
+        hoJs = "{\"key\": ".concat(jstr(tkc(ts, hk + 1).text))
+          .concat(", \"type\": ").concat(jstr(ht.ty)).concat("}")
+      }
+    }
+    hk += 1
+  }
+  if (bodyRes.ok && hoJs != "") { js = js.concat(", \"handoff\": ").concat(hoJs) }
   js = js.concat("}")
   // a body-level stdlib builtin (or tagged ADT) construction is the reference's
   // body-only v3 trigger (`_has_builtin`); now that the body is lowered, the

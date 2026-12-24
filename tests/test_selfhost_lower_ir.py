@@ -2389,6 +2389,25 @@ def test_native_ir_lowers_an_approval(lower_to_ir, shape):
     assert native == reference
 
 
+# `handoff <key>: <Type>` (roadmap item 53): a prelude declaration the reference
+# records on the component as `handoff: {key, type}` with no body step; the
+# native body reader had no arm for it and refused the component body.
+_HANDOFF_SOURCE = """service Meter { fn get(k: Str) -> Int }
+component C provides meter: Meter {
+  handoff meter: Map[Str, Str]
+  provide meter { fn get(k) = 1 }
+}
+"""
+
+
+def test_native_ir_lowers_a_handoff_declaration(lower_to_ir):
+    reference = compile_source(_HANDOFF_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_HANDOFF_SOURCE))["components"][0]
+    assert reference.get("handoff", {}).get("key") == "meter", json.dumps(reference)
+    assert "body" in native, (native.get("unlowered"), json.dumps(reference))
+    assert native == reference, (json.dumps(native), json.dumps(reference))
+
+
 def test_native_ir_lowers_a_bound_witnessed_effect(lower_to_ir):
     reference = compile_source(_BOUND_WITNESSED_SOURCE)["components"][0]
     native = json.loads(lower_to_ir(_BOUND_WITNESSED_SOURCE))["components"][0]
