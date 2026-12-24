@@ -2712,12 +2712,158 @@ def _method_body_has_bracket(steps: list) -> bool:
 
 def _component_body(component: dict, services: dict, indent: str, doc_ctx: "_Ctx",
                     frame_var: Optional[str]) -> list[str]:
-    """The activation body, lowered into one ctx.effect generator."""
+    """The activation body, lowered into one ctx.effect generator.
+
+    item 259 slice 3: a run of `emit` steps the checker proved independent
+    (`revl.parallel.parallel_plan_steps`, the partition py fans out) and that
+    passes `_ts_group_eligible` fires concurrently (`_emit_parallel_group`);
+    every other step renders exactly as before."""
     ctx = doc_ctx.with_scope(_Scope(component))
     lines: list[str] = []
-    for step in component.get("body") or []:
-        _component_step(step, component, services, ctx, indent, lines, frame_var)
+    steps = component.get("body") or []
+    plan = getattr(doc_ctx, "parallel_plan", None) or {}
+    leaders = _ts_parallel_leaders(steps, plan.get(component.get("name")), ctx)
+    i = 0
+    while i < len(steps):
+        step = steps[i]
+        group = leaders.get(id(step))
+        if group is not None:
+            # a member with a compensation forces the Frame (`_needs_frame`),
+            # so `frame_var` is set whenever the join registers one
+            _emit_parallel_group(group, component, ctx, indent, lines, frame_var)
+            i += len(group)
+        else:
+            _component_step(step, component, services, ctx, indent, lines, frame_var)
+            i += 1
     return lines
+
+
+def _ts_parallel_step_groups(ir: dict) -> dict:
+    """Per-component fan-out plan (item 259 slice 3), the SAME partition the py
+    tier reads (`backends/python/emit.py::_parallel_step_groups`). Fail-soft:
+    any failure degrades to `{}`, every group then emits sequentially."""
+    try:
+        from revl.parallel import parallel_plan_steps  # noqa: PLC0415
+    except Exception:  # noqa: BLE001 - frontend absent: degrade to sequential
+        return {}
+    try:
+        return parallel_plan_steps(ir)
+    except Exception:  # noqa: BLE001 - a plan failure must never break codegen
+        return {}
+
+
+def _ts_call_idempotent(expr: Any, ctx: "_Ctx", *, inverse: bool) -> bool:
+    """Whether a req-target or host-extern call is declared `idempotent` (or,
+    with `inverse`, `undo_idempotent`), read the way py's emitter reads it."""
+    if not isinstance(expr, dict):
+        return False
+    flags = ("idempotent", "undo_idempotent") if inverse else ("idempotent",)
+    target = expr.get("target")
+    if expr.get("kind") == "call" and isinstance(target, dict) \
+            and target.get("kind") == "req":
+        scope = ctx.component_scope
+        service = scope.requires.get(target.get("name")) if scope is not None else None
+        svc = (ctx.services or {}).get(service) or {}
+        spec = (svc.get("methods") or {}).get(expr.get("method")) or {}
+        return any(spec.get(f) for f in flags)
+    name = expr.get("name") if expr.get("kind") == "fn" else None
+    if name is None and expr.get("kind") == "call" and "target" not in expr:
+        callee = expr.get("callee")
+        if isinstance(callee, dict) and callee.get("kind") == "var":
+            name = callee.get("name")
+    ext = (ctx.externs_by_name or {}).get(name) or {}
+    return any(ext.get(f) for f in flags)
+
+
+def _ts_group_eligible(step: dict, ctx: "_Ctx") -> bool:
+    """py's `_group_eligible` on this tier: an awaited `emit`, a req-target or
+    direct host-extern shape (its records produced on the awaiting task, never
+    a spawn-handle call), idempotent forward delivery, every compensation it
+    registers idempotent-or-absent, and no approval."""
+    if step.get("step") != "emit" or not step.get("async"):
+        return False
+    if step.get("approval") is not None:
+        return False
+    expr = step.get("expr")
+    if not isinstance(expr, dict):
+        return False
+    target = expr.get("target")
+    is_req = expr.get("kind") == "call" and isinstance(target, dict) \
+        and target.get("kind") == "req"
+    if not (is_req or expr.get("kind") == "fn"):
+        return False
+    if not _ts_call_idempotent(expr, ctx, inverse=False):
+        return False
+    return all(_ts_call_idempotent(c, ctx, inverse=True)
+               for c in _emit_compensations(step, ctx))
+
+
+def _ts_parallel_leaders(body: list, plan_groups: Optional[list],
+                         ctx: "_Ctx") -> dict:
+    """`id(leader step) -> [member steps]` for the groups this body may fan
+    out: more than one member, every member a physically contiguous top-level
+    step of this body, every member `_ts_group_eligible`. Anything else stays
+    sequential (py's `_build_parallel_leaders`)."""
+    pos = {id(step): i for i, step in enumerate(body)}
+    leaders: dict = {}
+    for group in plan_groups or []:
+        if len(group) < 2:
+            continue
+        positions = [pos.get(id(step)) for step in group]
+        if any(p is None for p in positions):
+            continue
+        if positions != list(range(positions[0], positions[0] + len(positions))):
+            continue
+        if not all(_ts_group_eligible(step, ctx) for step in group):
+            continue
+        leaders[id(group[0])] = list(group)
+    return leaders
+
+
+def _emit_parallel_group(members: list, component: dict, ctx: "_Ctx",
+                         indent: str, lines: list[str], frame_var: str) -> None:
+    """Render a proved-independent run of `emit` steps as a concurrent
+    fire-then-join (item 259 slice 3, design §4.2), py's
+    `_emit_parallel_group`: fire every member under its own record sink, then
+    in PLAN order flush each branch's records and register each SUCCESSFUL
+    branch's compensation, then raise the first fault."""
+    ctx._counter[0] += 1
+    group = f"$revl_group{ctx._counter[0]}"
+    actx = ctx.with_scope(ctx.component_scope, in_async=True)
+    lines.append(f"{indent}const {group} = await revlParallel([")
+    for member in members:
+        fire = _expr(member["expr"], _emit_ctx(member, actx))
+        lines.append(f"{indent}  async () => {fire},")
+    lines.append(f"{indent}])")
+    for pos, member in enumerate(members):
+        lines.append(f"{indent}revlFlush({group}[{pos}].records)")
+        comp_lines: list[str] = []
+        for comp_node in _emit_compensations(member, ctx):
+            _register_compensation(
+                comp_node, ctx, comp_lines, indent + "  ", frame_var,
+                f"{component['name']}.body", component["name"],
+                f"yield {frame_var}.compensation")
+        if comp_lines:
+            lines.append(f"{indent}if ({group}[{pos}].ok) {{")
+            lines.extend(comp_lines)
+            lines.append(f"{indent}}}")
+    lines.append(f"{indent}revlRaiseFirst({group})")
+
+
+def _uses_parallel(ir: dict, doc_ctx: "_Ctx") -> bool:
+    """Whether some component's activation body fans a group out (item 259
+    slice 3), the condition for importing the fan-out helpers."""
+    plan = getattr(doc_ctx, "parallel_plan", None) or {}
+    if not plan:
+        return False
+    for component in ir.get("components") or []:
+        groups = plan.get(component.get("name"))
+        if not groups:
+            continue
+        ctx = doc_ctx.with_scope(_Scope(component))
+        if _ts_parallel_leaders(component.get("body") or [], groups, ctx):
+            return True
+    return False
 
 
 def _ts_emission_is_async(expr: dict, ctx: "_Ctx") -> bool:
@@ -3629,6 +3775,13 @@ class _Ctx:
         }
         self.function_names = {fn.get("name") for fn in functions or []}
         self.extern_names = {ext.get("name") for ext in externs or []}
+        # item 259 slice 3: the service specs and the extern IR by name, so the
+        # fan-out gate reads `idempotent` / `undo_idempotent` the way py does,
+        # and the per-component fan-out plan (set on the document context by
+        # `_emit_v3`; empty everywhere else, so emission is unaffected).
+        self.services: dict = dict(services or {})
+        self.externs_by_name: dict = {ext.get("name"): ext for ext in externs or []}
+        self.parallel_plan: dict = {}
         # issue #1369: the computer-use externs and the provide methods that
         # run in a call scope (`_ui_transaction_facts`), set on the document
         # context; empty everywhere else, so emission is unaffected.
@@ -3724,6 +3877,9 @@ class _Ctx:
         view.types = self.types
         view.function_names = self.function_names
         view.extern_names = self.extern_names
+        view.services = self.services
+        view.externs_by_name = self.externs_by_name
+        view.parallel_plan = self.parallel_plan
         view.ui_externs = self.ui_externs
         view.ui_scopes = self.ui_scopes
         view.empty_list_types = (self.empty_list_types
@@ -6676,6 +6832,15 @@ def _runtime_imports(ir: dict, runtime_import: str, doc_ctx: "_Ctx") -> str:
         names.append("realmLabel")
     if _uses_spawn(ir):
         names.append("spawn")
+    # item 259 slice 3: the fan-out helpers, only when some activation body
+    # actually fans a group out, so every other module is byte-identical.
+    if _uses_parallel(ir, doc_ctx):
+        names += ["revlParallel", "revlFlush", "revlRaiseFirst"]
+        # a fanned-out extern's `@ts` body records through the same trace
+        # the join replays, so it needs `record` in scope as a frame document
+        # already has it
+        if "record" not in names:
+            names.append("record")
     # issue #3611: `decode`/`encode` call the runtime codec
     names += _codec_imports(ir)
     if "Task[" in json.dumps(ir):
@@ -6796,6 +6961,9 @@ def _emit_v3(ir: dict, *, runtime_import: str,
     # bodies build their own below, matching the pre-refactor per-pass split.
     doc_ctx = _Ctx(types, functions, externs, services=services)
     doc_ctx.ui_externs, doc_ctx.ui_scopes = _ui_transaction_facts(ir)
+    # item 259 slice 3: the checked fan-out plan, per component (empty when no
+    # body has a parallel group, so every such module is byte-identical).
+    doc_ctx.parallel_plan = _ts_parallel_step_groups(ir)
 
     out: list[str] = [
         "// Generated by revl backends/typescript/emit.py — do not edit.",
