@@ -851,7 +851,7 @@ layer AddReader for Demo {
 
 
 def _agreement_cases():
-    table = (ROOT / "tests/fixtures/composition_agreement.txt").read_text()
+    table = (ROOT / "tests/fixtures/composition_agreement.txt").read_text(encoding="utf-8")
     for case in table.split("\n=== ")[1:]:
         head, *files = case.rstrip("\n").split("\n--- ")
         name, verdict = head.split(": ", 1)
@@ -867,7 +867,7 @@ def test_incremental_and_full_admission_agree(tmp_path, verdict, files, confine)
     doc = _project(tmp_path, *([] if site else ["change"]),
                    site="site" if site else None)
     for path, text in files:
-        (tmp_path / path).write_text(text + "\n")
+        (tmp_path / path).write_text(text + "\n", encoding="utf-8")
     answers = []
     for full in (True, False):
         try:
