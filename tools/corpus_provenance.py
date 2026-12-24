@@ -168,6 +168,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -184,6 +185,50 @@ UNDECLARED = "undeclared"
 # entirely". Re-basing this is an operator decision and belongs in the manifest
 # beside the floor values, not here.
 FLOOR_SINCE = 1
+
+# The separator between a document's id and one case inside it. A case id is
+# `<document>::fn <name>` or `<document>::test <name>`, and the manifest may name
+# one under a generation of its own (issue #3424): a case whose generation
+# differs from its document's is recorded where it sits, instead of the whole
+# document being one unit that a case appended to it cannot move.
+CASE_SEP = "::"
+
+# A case is a top-level `fn` (with or without `pub`) or a top-level `test`,
+# `prop test` or `fault test` block, written at the start of its line, which is
+# how every scoring document in the tree spells one.
+_CASE_LINE = re.compile(
+    r'^(?:pub\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)'
+    r'|^(?:prop\s+|fault\s+)?test\s+"([^"]*)"')
+
+
+def document_cases(case_id: str, root: Path = ROOT) -> list[str]:
+    """The case ids the floor counts for one corpus entry.
+
+    A `.rvl` document on disk counts once per top-level `fn` or test block, so
+    a case appended to a document moves the measured share by one case. An
+    entry with no file (an oracle program written inline) or a document with
+    no such case counts once, as itself."""
+    path = root / case_id
+    if case_id.endswith(".rvl") and path.is_file():
+        names = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            match = _CASE_LINE.match(line)
+            if match is None:
+                continue
+            if match.group(1) is not None:
+                names.append(f"fn {match.group(1)}")
+            else:
+                names.append(f"test {match.group(2)}")
+        if names:
+            return [f"{case_id}{CASE_SEP}{name}" for name in names]
+    return [case_id]
+
+
+def counted_cases(case_ids, root: Path = ROOT) -> list[str]:
+    """Every case the floor counts for a corpus: each entry expanded by
+    `document_cases`, in order."""
+    return [case for case_id in case_ids
+            for case in document_cases(case_id, root)]
 
 MANIFEST_NOTE = (
     "Which generation authored each scoring document (roadmap item 542, issue "
@@ -309,8 +354,18 @@ class Provenance:
         return Provenance(json.loads(path.read_text(encoding="utf-8")))
 
     def generation(self, case_id: str):
-        """The authoring generation, or `UNDECLARED`. Never a default of 0."""
-        return self._by_case.get(case_id, UNDECLARED)
+        """The authoring generation, or `UNDECLARED`. Never a default of 0.
+
+        A case inside a document (`<document>::fn <name>`) takes the generation
+        the manifest names for that case when it names one, and its document's
+        otherwise, so a case appended to a loop-authored document counts as
+        loop-authored until a manifest line says it is not (issue #3424)."""
+        if case_id in self._by_case:
+            return self._by_case[case_id]
+        document, sep, _ = case_id.partition(CASE_SEP)
+        if sep:
+            return self._by_case.get(document, UNDECLARED)
+        return UNDECLARED
 
     def is_model_authored(self, case_id: str, since: int = FLOOR_SINCE) -> bool:
         """True when this case is the engine's own work at or after `since`.
@@ -392,7 +447,7 @@ def report(corpora: dict[str, list[str]], prov: Provenance,
              f"{'corpus':22s} {'model':>6s} {'total':>6s} {'indep':>8s} "
              f"{'floor':>6s}  verdict"]
     for name in sorted(corpora):
-        ids = corpora[name]
+        ids = counted_cases(corpora[name])
         model, _, unknown = prov.split(ids, since)
         floor = prov.floors.get(name)
         share = independent_permille(len(model), len(ids))
@@ -491,9 +546,13 @@ def check(corpora: dict[str, list[str]], prov: Provenance,
     problems: list[str] = []
     live: set[str] = set()
     for name in sorted(corpora):
-        ids = corpora[name]
+        live |= set(corpora[name])
+        ids = counted_cases(corpora[name])
         live |= set(ids)
         model, _, unknown = prov.split(ids, since)
+        # A case of an undeclared document is undeclared through it: name
+        # the document once rather than each of its cases.
+        unknown = sorted({case_id.partition(CASE_SEP)[0] for case_id in unknown})
         for case_id in unknown:
             problems.append(
                 f"UNDECLARED provenance in {name}: {case_id} -- add it to a "
@@ -530,6 +589,10 @@ def write(corpora: dict[str, list[str]], prov: Provenance, generation: int,
     `--write` that guesses, because the guess a caller wants is 0 and that is
     the fail-open one."""
     live = {cid for ids in corpora.values() for cid in ids}
+    # A case declared under a generation of its own keeps its line while the
+    # case is still in its document; `--write` never declares a case by itself.
+    live |= {cid for ids in corpora.values() for cid in counted_cases(ids)
+             if cid in prov.declared() and CASE_SEP in cid}
     generations: dict[str, set[str]] = {}
     for case_id in sorted(live):
         gen = prov.generation(case_id)
