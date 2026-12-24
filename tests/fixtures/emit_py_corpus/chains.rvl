@@ -91,7 +91,7 @@ fn shifts(a: Int32, b: Int32) -> Int32 {
   return a << b >> a << b >> a << b >> a << b >> a << b >> a << b >> a << b >> a << b >> a
 }
 fn bits(a: Int32, b: Int32) -> Int32 {
-  return (((((((((((((((((a & b) | a) ^ b) << a) + b) & a) | b) ^ a) << b) + a) & b) | a) ^ b) << a) + b) & a) | b) ^ a
+  return (((((((((((((((((a & b) | a) ^ b) << a) >> b) & a) | b) ^ a) << b) >> a) & b) | a) ^ b) << a) >> b) & a) | b) ^ a
 }
 // A comparison at the head stays a comparison over the chain, so 16 `==` are
 // one over 15 steps and 15 stay nested.
@@ -186,7 +186,7 @@ component Runner provides runs: Runs {
     fn quot15(x) = x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x
     fn rem(a, b) = a % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b
     fn mix(a, b) = (((((((((((((((a + b) * 3) - b) % 3) + b) * 3) - b) % 3) + b) * 3) - b) % 3) + b) * 3) - b) % 3
-    fn bits(a, b) = (((((((((((((((a & b) | b) ^ b) >> b) & b) | b) ^ b) >> b) & b) | b) ^ b) >> b) & b) | b) ^ b) >> b
+    fn bits(a, b) = (((((((((((((((a & b) | b) ^ b) >> b) << b) & b) | b) ^ b) >> b) << b) & b) | b) ^ b) >> b) << b) & b
     fn same(a, b) = a == b != b == b != b == b != b == b != b == b != b == b != b == b != b == b != b == b
     fn near(a, b, x) = x == a % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b
     fn other(o, a) = (o ?? a) * (o ?? a) % a * (o ?? a) % a * (o ?? a) % a * (o ?? a) % a * (o ?? a) % a * (o ?? a) % a * (o ?? a) % a * (o ?? a) % a

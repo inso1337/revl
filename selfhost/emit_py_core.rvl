@@ -1010,12 +1010,15 @@ fn chain_family(steps: List[Any]) -> Str {
 pub fn chain_operands(node: Any) -> List[Any] {
   let steps = value_list(value_field(node, "steps"))
   let flat = chain_family(steps) != ""
+  // a map, not a record literal, which the rust tier cannot type
+  var running: Map[Str, Any] = Map.empty()
+  running = running.set("kind", "__rendered__").set("text", "_revl_cv")
   var out: List[Any] = []
   for (st of steps) {
     if (flat) { out = out.push(value_field(st, "right")) } else {
       var step: Map[Str, Any] = Map.empty()
       for (key of value_keys(st)) { step = step.set(key, value_field(st, key)) }
-      out = out.push(step.set("left", { kind: "__rendered__", text: "_revl_cv" }))
+      out = out.push(step.set("left", running))
     }
   }
   return out
