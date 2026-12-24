@@ -33,7 +33,17 @@
 // dispatch seam in each `BridgeClient`, the idle watcher after `UP`); this
 // class is the vocabulary they share. Pure JDK, no cordis4j and no runner
 // dependency, so it compiles and is exercised standalone.
+//
+// Below it sits `SeamCodec`, the value codec both runners share: it is here
+// because this is the one runner source every build already compiles.
 
+import java.lang.invoke.MethodType;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -42,6 +52,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import javax.lang.model.SourceVersion;
 
 public final class Estop {
     private Estop() {}
@@ -276,17 +289,31 @@ public final class Estop {
 
     // --- a minimal JSON reader/writer (no dependencies) ----------------------
     //
-    // Estop is shared by both runners, each of which carries its OWN inlined
-    // Json (PlacementRunner.Json / RealPlacementRunner.Json), so it cannot
-    // borrow either; it keeps this compact copy to stay standalone. The subset
-    // is exactly what a latch record and an inventory need.
+    // The one JSON reader and writer of the java placement runners: the latch,
+    // the spec and every seam line go through it. A text it cannot read is
+    // refused without quoting it, since a seam line holds a call's arguments.
 
     static final class Json {
         final String s;
         int i;
         Json(String s) { this.s = s; }
 
-        static Object parse(String s) { Json j = new Json(s); j.ws(); Object v = j.value(); return v; }
+        static Object parse(String s) {
+            Json j = new Json(s);
+            try {
+                Object v = j.value();
+                j.ws();
+                if (j.i == s.length()) return v;
+            } catch (IndexOutOfBoundsException | IllegalArgumentException unreadable) {
+                // its message may quote the text: say only what follows
+            }
+            throw new IllegalArgumentException("malformed JSON");
+        }
+
+        void eat(String token) {
+            if (!s.startsWith(token, i)) throw new IllegalArgumentException();
+            i += token.length();
+        }
 
         Object value() {
             ws();
@@ -295,38 +322,38 @@ public final class Estop {
                 case '{': return object();
                 case '[': return array();
                 case '"': return string();
-                case 't': i += 4; return Boolean.TRUE;
-                case 'f': i += 5; return Boolean.FALSE;
-                case 'n': i += 4; return null;
+                case 't': eat("true"); return Boolean.TRUE;
+                case 'f': eat("false"); return Boolean.FALSE;
+                case 'n': eat("null"); return null;
                 default: return number();
             }
         }
 
         Map<String, Object> object() {
             Map<String, Object> m = new LinkedHashMap<>();
-            i++; ws();
+            eat("{"); ws();
             if (s.charAt(i) == '}') { i++; return m; }
             while (true) {
                 ws();
                 String k = string();
-                ws(); i++; // ':'
+                ws(); eat(":");
                 m.put(k, value());
                 ws();
                 if (s.charAt(i) == ',') { i++; continue; }
-                i++; // '}'
+                eat("}");
                 return m;
             }
         }
 
         List<Object> array() {
             List<Object> a = new ArrayList<>();
-            i++; ws();
+            eat("["); ws();
             if (s.charAt(i) == ']') { i++; return a; }
             while (true) {
                 a.add(value());
                 ws();
                 if (s.charAt(i) == ',') { i++; continue; }
-                i++; // ']'
+                eat("]");
                 return a;
             }
         }
@@ -363,7 +390,9 @@ public final class Estop {
             while (i < s.length() && "+-0123456789.eE".indexOf(s.charAt(i)) >= 0) i++;
             String n = s.substring(start, i);
             if (n.contains(".") || n.contains("e") || n.contains("E")) return Double.parseDouble(n);
-            return Long.parseLong(n);
+            // an integer past 64 bits stays exact, for the declared type to judge
+            java.math.BigInteger whole = new java.math.BigInteger(n);
+            return whole.bitLength() < 64 ? (Object) whole.longValue() : whole;
         }
 
         void ws() { while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++; }
@@ -412,5 +441,305 @@ public final class Estop {
                 }
             }
         }
+    }
+}
+
+// A refusal a runner decides itself, not one the provider raised: its text is
+// the whole reply, with no exception class in front of it.
+final class SeamRefusal extends RuntimeException {
+    SeamRefusal(String message) { super(message); }
+}
+
+// The value codec of the java seam, shared by both placement runners (issues
+// #1627 and #4249). The wire form is docs/interop-bridge.md, "Canonical value
+// encoding". It sits in this file because every build of a runner compiles it.
+//
+// Encoding reads the value; decoding follows the DECLARED type, as reflection
+// gives it, so an argument, a reply and a probe literal are read by one rule. A
+// value that is not of its declared type is refused. The refusal names the
+// parameter, the declared type and the position, and never the received value:
+// the parameter may be a Secret[T] that nothing has registered yet.
+final class SeamCodec {
+    private SeamCodec() {}
+
+    // A declared type with every type parameter bound; primitives are boxed.
+    record Shape(Class<?> raw, List<Shape> args) {
+        static final Shape ANY = new Shape(Object.class, List.of());
+
+        static Shape of(Type t, Map<Type, Shape> bound) {
+            if (t instanceof Class<?> c) return new Shape(MethodType.methodType(c).wrap().returnType(), List.of());
+            if (!(t instanceof ParameterizedType p)) return bound.getOrDefault(t, ANY);
+            List<Shape> args = new ArrayList<>();
+            for (Type a : p.getActualTypeArguments()) args.add(of(a, bound));
+            return new Shape((Class<?>) p.getRawType(), args);
+        }
+
+        Shape arg(int i) { return i < args.size() ? args.get(i) : ANY; }
+
+        // What the type parameters of `c` stand for: `c` is this type, or a case of it.
+        Map<Type, Shape> bind(Class<?> c) {
+            Type[] params = c.getTypeParameters();
+            for (Type t : c.getGenericInterfaces())
+                if (t instanceof ParameterizedType p && p.getRawType() == raw) params = p.getActualTypeArguments();
+            Map<Type, Shape> bound = new java.util.HashMap<>();
+            for (int i = 0; i < params.length; i++) bound.put(params[i], arg(i));
+            return bound;
+        }
+
+        // As revl writes it.
+        @Override public String toString() {
+            String head = REVL_NAMES.getOrDefault(raw, raw.getSimpleName());
+            if (head.equals("RevlResult")) head = "Result";
+            List<String> inner = new ArrayList<>();
+            for (Shape a : args) inner.add(a.toString());
+            return inner.isEmpty() ? head : head + "[" + String.join(", ", inner) + "]";
+        }
+    }
+
+    private static final Map<Class<?>, String> REVL_NAMES = Map.of(
+            Long.class, "Int", Integer.class, "Int32", Double.class, "Float", Boolean.class, "Bool",
+            String.class, "Str", byte[].class, "Bytes", Void.class, "Unit", Object.class, "Any",
+            Optional.class, "Opt");
+
+    // --- a call's arguments, a reply, a probe's literals ---------------------
+
+    record Param(String label, String name, Shape type) {}
+
+    // Reflection hands out a fresh copy per read, and a request must not pay for one (item 433 F7).
+    private static final Map<Method, Param[]> PARAMS = new ConcurrentHashMap<>();
+
+    static Param[] params(Method m) {
+        return PARAMS.computeIfAbsent(m, k -> {
+            Param[] out = new Param[k.getParameterCount()];
+            Type[] types = k.getGenericParameterTypes();
+            for (int i = 0; i < out.length; i++) {
+                String at = "argument " + (i + 1);
+                Shape type = Shape.of(types[i], Map.of());
+                // a unit compiled without `-parameters` has no name to give
+                boolean named = k.getParameters()[i].isNamePresent();
+                String name = named ? contractName(k.getParameters()[i].getName()) : at;
+                out[i] = new Param(at + " (`" + (named ? name + ": " : "") + type + "`) of `"
+                        + contractName(k.getName()) + "`", name, type);
+            }
+            return out;
+        });
+    }
+
+    static Object[] decodeArgs(Method m, List<Object> args) {
+        Param[] want = params(m);
+        Object[] out = new Object[want.length];
+        for (int i = 0; i < want.length; i++) out[i] = decodeAs(args.get(i), want[i]);
+        return out;
+    }
+
+    static Object decodeReply(Method m, Object json) {
+        Shape type = Shape.of(m.getGenericReturnType(), Map.of());
+        return decodeAs(json, new Param("the reply (`" + type + "`) of `" + contractName(m.getName()) + "`",
+                "the reply", type));
+    }
+
+    private static Object decodeAs(Object json, Param want) {
+        try {
+            return decode(json, want.type(), want.name());
+        } catch (SeamRefusal bad) {
+            throw new SeamRefusal(want.label() + ": " + bad.getMessage());
+        }
+    }
+
+    // A probe's arguments: quoted text, or a JSON value (`None` is `null`). A
+    // bare number or `true` for a declared Str is that text, as
+    // `placement._probe_arg` reads it for the rust and go runners.
+    static Object[] probeArgs(Method m, List<String> literals) {
+        Param[] want = params(m);
+        List<Object> args = new ArrayList<>();
+        for (int i = 0; i < want.length; i++) {
+            String t = literals.get(i);
+            Object value;
+            try {
+                value = quoted(t) ? t.substring(1, t.length() - 1) : t.equals("None") ? null : Estop.Json.parse(t);
+            } catch (IllegalArgumentException unreadable) {
+                throw new SeamRefusal(want[i].label() + ": not a literal");
+            }
+            boolean bare = value instanceof Number || value instanceof Boolean;
+            args.add(bare && want[i].type().raw() == String.class ? t : value);
+        }
+        return decodeArgs(m, args);
+    }
+
+    private static boolean quoted(String t) {
+        return t.length() > 1 && (t.charAt(0) == '\'' || t.charAt(0) == '"') && t.charAt(t.length() - 1) == t.charAt(0);
+    }
+
+    static List<String> splitArgs(String s) {
+        List<String> out = new ArrayList<>();
+        int depth = 0, start = 0;
+        char quote = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (quote != 0) {
+                if (c == '\\' && depth > 0) i++; // only a JSON string has escapes
+                else if (c == quote) quote = 0;
+            } else if (c == '\'' || c == '"') quote = c;
+            else if ("([{".indexOf(c) >= 0) depth++;
+            else if (")]}".indexOf(c) >= 0) depth--;
+            else if (c == ',' && depth == 0) { out.add(s.substring(start, i).trim()); start = i + 1; }
+        }
+        if (!s.isBlank()) out.add(s.substring(start).trim());
+        return out;
+    }
+
+    // --- wire -> value -------------------------------------------------------
+
+    private static Object decode(Object json, Shape want, String at) {
+        Class<?> raw = want.raw();
+        if (raw == Object.class) return json; // an erased type: there is nothing to rebuild it as
+        if (raw == Void.class) return null;
+        if (raw == Optional.class) return Optional.ofNullable(json == null ? null : decode(json, want.arg(0), at));
+        if (raw == byte[].class) throw new SeamRefusal(NO_BYTES);
+        if (raw == Double.class && json instanceof Number n) return n.doubleValue();
+        if (raw == Boolean.class && json instanceof Boolean || raw == String.class && json instanceof String) return json;
+        if (json instanceof Number n && (raw == Long.class || raw == Integer.class)) {
+            Long whole = whole(n);
+            if (whole != null && raw == Long.class) return whole;
+            if (whole != null && whole == whole.intValue()) return whole.intValue();
+        }
+        if (raw == List.class && json instanceof List<?> items) {
+            List<Object> out = new ArrayList<>();
+            for (Object item : items) out.add(decode(item, want.arg(0), at + "[" + out.size() + "]"));
+            return out;
+        }
+        if (json instanceof Map<?, ?> m) {
+            if (raw == Map.class) {
+                Map<Object, Object> out = new LinkedHashMap<>();
+                for (Map.Entry<?, ?> e : m.entrySet())
+                    out.put(key((String) e.getKey(), want.arg(0), at), decode(e.getValue(), want.arg(1), "a value of " + at));
+                return out;
+            }
+            if (raw.isSealed()) {
+                for (Class<?> c : raw.getPermittedSubclasses())
+                    if (contractName(c.getSimpleName()).equals(m.get("$kind"))) return variant(m, want, c, at);
+            } else if (raw.getEnclosingClass() != null && !raw.isInterface() && !m.containsKey("$kind")) {
+                return record(m, want, at);
+            }
+        }
+        throw new SeamRefusal("`" + at + "` must be " + want + ", got " + described(json, raw));
+    }
+
+    private static Object variant(Map<?, ?> m, Shape want, Class<?> c, String at) {
+        Constructor<?> ctor = c.getDeclaredConstructors()[0];
+        Type[] payload = ctor.getGenericParameterTypes();
+        String inside = "the " + contractName(c.getSimpleName()) + " payload of " + at;
+        if (payload.length > 0)
+            return build(ctor, decode(m.get("$value"), Shape.of(payload[0], want.bind(c)), inside));
+        if (m.get("$value") != null) throw new SeamRefusal("`" + at + "`: that case of " + want + " takes no payload");
+        return build(ctor);
+    }
+
+    private static Object record(Map<?, ?> m, Shape want, String at) {
+        Map<Type, Shape> bound = want.bind(want.raw());
+        List<Object> values = new ArrayList<>();
+        for (Field f : dataFields(want.raw())) {
+            String name = contractName(f.getName());
+            values.add(decode(m.get(name), Shape.of(f.getGenericType(), bound), at + "." + name));
+        }
+        return build(want.raw().getDeclaredConstructors()[0], values.toArray());
+    }
+
+    private static Object build(Constructor<?> ctor, Object... values) {
+        try {
+            ctor.setAccessible(true);
+            return ctor.newInstance(values);
+        } catch (ReflectiveOperationException ex) {
+            throw new SeamRefusal("cannot build a " + ctor.getDeclaringClass().getSimpleName());
+        }
+    }
+
+    // A JSON object's keys are text, whatever the Map's declared key type.
+    private static Object key(String text, Shape want, String at) {
+        if (want.raw() == String.class || want.raw() == Object.class) return text;
+        try {
+            return decode(Estop.Json.parse(text), want, "a key of " + at);
+        } catch (IllegalArgumentException unreadable) {
+            throw new SeamRefusal("`a key of " + at + "` must be " + want);
+        }
+    }
+
+    // The 64-bit integer a JSON number is, or null. A peer may write a whole
+    // number as `3.0`; past 2^53 a double no longer says which integer it was.
+    private static Long whole(Number n) {
+        if (n instanceof Long l) return l;
+        double d = n.doubleValue();
+        return n instanceof Double && d == Math.rint(d) && Math.abs(d) <= 1L << 53 ? (Long) (long) d : null;
+    }
+
+    private static String described(Object json, Class<?> raw) {
+        if (json == null) return "no value";
+        if (json instanceof Boolean) return "a boolean";
+        if (json instanceof String) return "a string";
+        if (json instanceof List<?>) return "a list";
+        if (json instanceof Map<?, ?>) return raw.isSealed() ? "an object that names no case of it" : "an object";
+        return raw == Long.class || raw == Integer.class ? "a number that is not one" : "a number";
+    }
+
+    // --- value -> wire -------------------------------------------------------
+
+    static Object encode(Object v) {
+        if (v == null || v instanceof Boolean || v instanceof Number || v instanceof String) return v;
+        if (v instanceof byte[]) throw new SeamRefusal(NO_BYTES);
+        if (v instanceof Optional<?> o) return o.isPresent() ? encode(o.get()) : null;
+        if (v instanceof List<?> list) {
+            List<Object> out = new ArrayList<>();
+            for (Object e : list) out.add(encode(e));
+            return out;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (v instanceof Map<?, ?> m) {
+            for (Map.Entry<?, ?> e : m.entrySet()) out.put(String.valueOf(e.getKey()), encode(e.getValue()));
+            return out;
+        }
+        Class<?> cls = v.getClass();
+        boolean variant = false;
+        for (Class<?> i : cls.getInterfaces()) variant |= i.isSealed();
+        if (variant) out.put("$kind", contractName(cls.getSimpleName()));
+        try {
+            for (Field f : dataFields(cls)) {
+                f.setAccessible(true);
+                out.put(variant ? "$value" : contractName(f.getName()), encode(f.get(v)));
+            }
+        } catch (IllegalAccessException ex) {
+            throw new SeamRefusal("cannot encode a " + cls.getSimpleName());
+        }
+        return out;
+    }
+
+    // How a probe prints a result: the structure, not java's `Box@1b2c`.
+    static String render(Object v) {
+        if (v == null) return "null";
+        if (v instanceof Optional<?> o) return o.isPresent() ? render(o.get()) : "None";
+        if (v instanceof String) return "\"" + v + "\"";
+        if (v instanceof Boolean || v instanceof Number) return String.valueOf(v);
+        try {
+            return Estop.Json.write(encode(v));
+        } catch (SeamRefusal bytes) {
+            return "<a value holding Bytes>";
+        }
+    }
+
+    private static final String NO_BYTES = "a `Bytes` value has no wire form and does not cross a process seam";
+
+    private static List<Field> dataFields(Class<?> cls) {
+        List<Field> out = new ArrayList<>();
+        for (Field f : cls.getDeclaredFields())
+            if (!Modifier.isStatic(f.getModifiers()) && !f.isSynthetic()) out.add(f);
+        return out;
+    }
+
+    // The declared name behind a java one: the emitter escapes a java keyword
+    // with one trailing `_` (`default` -> `default_`; `_mangle` in emit.py).
+    static String contractName(String java) {
+        String root = java.replaceAll("_+$", "");
+        boolean escaped = !root.equals(java) && (SourceVersion.isKeyword(root)
+                || root.equals("record") || root.equals("var") || root.equals("yield"));
+        return escaped ? java.substring(0, java.length() - 1) : java;
     }
 }

@@ -1304,6 +1304,8 @@
   "1": [
    "admission:near_miss_dunder_implemented_method",
    "admission:near_miss_dunder_service_method",
+   "backends/java/scenarios/seam_opt.rvl",
+   "backends/java/scenarios/seam_values.rvl",
    "backends/wasm/host/demo.rvl",
    "demo/injection/pay_from_book.rvl",
    "demo/injection/pay_from_mail.rvl",

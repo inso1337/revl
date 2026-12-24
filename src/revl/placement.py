@@ -3663,7 +3663,7 @@ def _build_java(ir: dict, tmp: Path) -> str:
     if compile_runner.returncode:
         raise RuntimeError(f"javac (runner) failed:\n{compile_runner.stderr.strip()}")
     compile_components = _childproc.run(
-        ["javac", "--release", "17", "-cp", str(out), "-d", str(out), str(gen / "Components.java")],
+        ["javac", "-parameters", "--release", "17", "-cp", str(out), "-d", str(out), str(gen / "Components.java")],
         capture_output=True,
     )
     if compile_components.returncode:
@@ -3980,7 +3980,7 @@ def _build_java_real(ir: dict, tmp: Path, jdk_bin: str, cordis_classes: str) -> 
         raise RuntimeError(f"java emit failed:\n{refusal}") from refusal
     (gen / "Components.java").write_text(components, encoding="utf-8")
     compile_result = _childproc.run(
-        [str(Path(jdk_bin) / "javac"), "--release", "21", "-cp", cordis_classes, "-d", str(out),
+        [str(Path(jdk_bin) / "javac"), "-parameters", "--release", "21", "-cp", cordis_classes, "-d", str(out),
          str(_JAVA_DIR / "placement" / "Estop.java"),
          str(_JAVA_DIR / "placement" / "RealPlacementRunner.java"), str(gen / "Components.java")],
         capture_output=True,

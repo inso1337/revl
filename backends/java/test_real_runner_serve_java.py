@@ -206,16 +206,18 @@ def test_the_stub_runtime_still_serves_a_java_provider(tmp_path):
 # --------------------------------------------------------------------------
 
 class _Provider:
-    """`RealPlacementRunner` serving `s` from a hand-written spec, built the way
-    the conductor builds it, and a line reader on its stdout."""
+    """A runner serving `s` from a hand-written spec, built the way the
+    conductor builds it, and a line reader on its stdout."""
 
-    def __init__(self, tmp_path: Path, latch: Path | None = None):
+    def __init__(self, tmp_path: Path, latch: Path | None = None, source: str = SOURCE,
+                 classes: str = _REAL, probe=()):
         from revl import compile_source  # noqa: PLC0415
         from revl import placement  # noqa: PLC0415
 
-        ir = compile_source(SOURCE, "p.rvl")
+        ir = compile_source(source, "p.rvl")
         jdk_bin = str(Path(javac_gate.JAVA).parent)
-        out = placement._build_java_real(ir, tmp_path, jdk_bin, _REAL)
+        out = (placement._build_java_real(ir, tmp_path, jdk_bin, classes) if classes
+               else placement._build_java(ir, tmp_path))
         # a unix socket path is capped near 104 bytes, and pytest's tmp_path on
         # macOS is longer than that, so the socket lives in a short dir
         self.sockdir = tempfile.mkdtemp(prefix="r1581", dir="/tmp")
@@ -223,14 +225,16 @@ class _Provider:
         spec = {
             "name": "provider", "module": "revl.Components", "components": ["P"],
             "ifaces": {"s": "revl.Components$S"},
-            "serve": {"socket": self.sock, "keys": ["s"], "methods": {"s": ["at", "bump"]}},
+            "serve": {"socket": self.sock, "keys": ["s"],
+                      "methods": {"s": sorted(ir["services"]["S"]["methods"])}},
+            "probe": list(probe),
         }
         if latch is not None:
             spec["estopLatch"] = str(latch)
         (tmp_path / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
         self.proc = subprocess.Popen(
-            [str(Path(jdk_bin) / "java"), "-cp", f"{_REAL}{os.pathsep}{out}",
-             "RealPlacementRunner", str(tmp_path / "spec.json")],
+            [str(Path(jdk_bin) / "java"), "-cp", f"{classes}{os.pathsep}{out}" if classes else out,
+             "RealPlacementRunner" if classes else "PlacementRunner", str(tmp_path / "spec.json")],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.lines: list[str] = []
         threading.Thread(target=self._pump, daemon=True).start()
@@ -354,3 +358,42 @@ def test_an_armed_latch_halts_a_serving_runner_without_down(tmp_path):
         assert not any("[provider] DOWN" in line for line in p.lines), p.lines
     finally:
         p.close()
+
+
+# --------------------------------------------------------------------------
+# every value shape, on both runners (issue #4249)
+# --------------------------------------------------------------------------
+
+SCENARIOS = HERE / "scenarios"
+CASES = json.loads((SCENARIOS / "seam_values.json").read_text(encoding="utf-8"))
+SENT = ("hunter2-canary", "86753091")
+
+
+@pytest.fixture(scope="module", params=[pytest.param("", id="stub"), pytest.param(_REAL, id="real", marks=needs_real)])
+def values(request, tmp_path_factory):
+    if javac_gate.JAVA is None:
+        pytest.skip(javac_gate.NO_JDK)
+    with pytest.MonkeyPatch.context() as patch:  # `_build_java` runs the `javac` on PATH
+        patch.setenv("PATH", str(Path(javac_gate.JAVA).parent), prepend=os.pathsep)
+        p = _Provider(tmp_path_factory.mktemp("values"), classes=request.param, probe=CASES["probes"],
+                      source=(SCENARIOS / "seam_values.rvl").read_text(encoding="utf-8"))
+    yield p
+    p.close()
+
+
+def test_every_value_shape_is_read_as_its_declared_type_and_answered(values):
+    wrong = [(m, a, got) for m, a, want in CASES["accepted"]
+             if (got := values.call("s", m, a)) != {"ok": True, "value": want}]
+    assert not wrong, wrong
+
+
+def test_a_malformed_argument_is_refused_by_name_without_its_value(values):
+    wrong = [(m, a, got) for m, a, want in CASES["refused"]
+             if (got := values.call("s", m, a)) != {"ok": False, "error": want}]
+    assert not wrong, wrong
+    assert not [line for line in values.lines if any(v in line for v in SENT)]
+
+
+def test_a_probe_reads_its_literals_as_the_declared_types(values):
+    got = {f[1].strip(): f[2].strip() for f in (x.split("|", 2) for x in values.lines if "] probe" in x)}
+    assert got == CASES["probes"]
