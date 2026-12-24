@@ -8,9 +8,8 @@ undeclared one was ignored. A required field (no default) of a component no
 composition row places was refused by `revl run`'s preflight but loaded in a
 session, and then failed at activation with a bare `AttributeError`.
 
-The refusal and folding tests fail on the base commit. Three pass there and
-pin what stays: a correct table still plans, `revl run`'s own required-config
-preflight keeps its message, and a config-less session load still loads.
+The module path (no composition row) is tests/rvl/host_config_check.rvl. Here
+are a row's table, the config-less load that still loads, and the gauntlet.
 """
 from __future__ import annotations
 
@@ -25,7 +24,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from revl import compile_source, run as run_mod  # noqa: E402
-from revl.errors import RevlError  # noqa: E402
 
 needs_cordis = pytest.mark.skipif(
     importlib.util.find_spec("cordis") is None,
@@ -44,40 +42,6 @@ component SqliteDatabase provides db: Database {
   }
 }
 """
-
-
-def _run(tmp_path, capsys, config_json: str, files=None, plan=True):
-    module = tmp_path / "m.rvl"
-    module.write_text(MODULE, encoding="utf-8")
-    cfg = tmp_path / "host.json"
-    cfg.write_text(config_json, encoding="utf-8")
-    args = types.SimpleNamespace(files=files or [str(module)],
-                                 config=str(cfg), plan=plan, backend="py")
-    code = run_mod.run_command(args)
-    return code, capsys.readouterr().err
-
-
-# (a) and (b): the module path, no composition row ---------------------------
-
-def test_run_refuses_a_wrongly_typed_field_at_load(tmp_path, capsys):
-    code, err = _run(tmp_path, capsys,
-                     '{"SqliteDatabase": {"url": "u", "pool": "big"}}')
-    assert code != 0
-    assert "config field `pool` of component `SqliteDatabase`" in err
-    assert "declared `Int`" in err
-
-
-def test_run_refuses_an_undeclared_field_at_load(tmp_path, capsys):
-    code, err = _run(tmp_path, capsys,
-                     '{"SqliteDatabase": {"url": "u", "poool": 4}}')
-    assert code != 0
-    assert "`poool` is not a config field of `SqliteDatabase`" in err
-
-
-def test_run_still_plans_a_correct_table(tmp_path, capsys):
-    code, err = _run(tmp_path, capsys,
-                     '{"SqliteDatabase": {"url": "u", "pool": 7}}')
-    assert code == 0, err
 
 
 # (c): a row-placed component's host table is folded into the row ------------
@@ -161,30 +125,6 @@ def test_run_refuses_a_wrongly_typed_field_for_a_row(tmp_path, capsys,
     assert code != 0
     assert "config field `pool` of row `@db`" in out.err
     assert "declared `Int`" in out.err
-
-
-# (d): a missing required field is refused at load, in run and in a session --
-
-def test_run_refuses_a_missing_required_field_naming_component_field_type(
-        tmp_path, capsys):
-    code, err = _run(tmp_path, capsys, '{"SqliteDatabase": {"pool": 5}}',
-                     plan=False)
-    assert code != 0
-    assert 'SqliteDatabase is missing required config "url" (Str)' in err
-
-
-@needs_cordis
-def test_session_refuses_a_missing_required_field_at_load():
-    """The host table names the component but leaves `url` out."""
-    from revl.mcp.session import Session
-    session = Session()
-    with pytest.raises(RevlError) as caught:
-        session.load(compile_source(MODULE), {"SqliteDatabase": {"pool": 5}})
-    assert session._driver is None
-    message = str(caught.value)
-    assert ("component `SqliteDatabase` is missing required config "
-            "`url` (`Str`)") in message
-    assert "AttributeError" not in message
 
 
 @needs_cordis
