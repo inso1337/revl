@@ -155,6 +155,9 @@ def test_a_resource_exports_to_a_wit_resource_block(tmp_path):
     ("greeter.wit", "Greeter"),
     ("catalog.wit", "Catalog"),
     ("resource.wit", "Filesystem"),
+    # the worked example (examples/wit/): a render context whose destructor is
+    # the revl `undo` — an absolute path, so `FIXTURES / fixture` resolves to it
+    (str(ROOT / "examples" / "wit" / "render_context.wit"), "Render"),
 ])
 def test_import_export_round_trip_is_stable(fixture, service, tmp_path):
     ir1 = _ir_from_wit(fixture, tmp_path)
@@ -313,3 +316,50 @@ def test_cli_requires_a_selection(tmp_path):
     with pytest.raises(SystemExit) as excinfo:
         main(["export", "wit", str(rvl)])
     assert excinfo.value.code == 2
+
+
+# ------------------------------------ the worked example (examples/wit/)
+
+EXAMPLE_WIT = ROOT / "examples" / "wit"
+RENDER_RVL = EXAMPLE_WIT / "render_context.rvl"
+
+
+def test_render_context_example_uses_the_destructor_as_undo():
+    """The WIT destructor is the declared inverse of the acquire, and each
+    component threads the handle it bound into that same inverse (G4)."""
+    ir = compile_files([str(RENDER_RVL)])
+    new = next(e for e in ir["externs"] if e["name"] == "render_context_new")
+    assert new["class"] == "acquire"
+    assert new["returns"] == "RenderContext"
+    assert new["undo"]["callee"]["name"] == "render_context_drop"
+    for comp_name, bind in (("Renderer", "ctx"), ("Compositor", "overlay")):
+        comp = next(c for c in ir["components"] if c["name"] == comp_name)
+        (acq,) = [s for s in comp["body"] if s.get("step") == "let-effect"]
+        # the lowerer may rename the binding (`ctx` -> `ctx_`); the undo must
+        # name the SAME binding the acquire bound, whatever it lowered to
+        assert acq["bind"].rstrip("_") == bind
+        assert acq["acquire"]["name"] == "render_context_new"
+        assert acq["undo"]["name"] == "render_context_drop"
+        assert acq["undo"]["args"] == [{"kind": "name", "id": acq["bind"]}]
+
+
+def test_render_contexts_tear_down_in_reverse_activation_order():
+    """G7 across the WIT boundary: the consumer holding a context activates
+    after its provider, so its destructor runs first."""
+    from revl.run import _load_order  # noqa: PLC0415
+    ir = compile_files([str(RENDER_RVL)])
+    assert _load_order(ir) == ["Renderer", "Compositor"]
+    # the order the driver's teardown walks (`_dispose_all`)
+    assert list(reversed(_load_order(ir))) == ["Compositor", "Renderer"]
+
+
+@pytest.mark.parametrize("undo", [
+    " undo render_context_drop(ctx)",
+    " undo render_context_drop(overlay)",
+])
+def test_removing_the_destructor_undo_is_refused_by_g4(undo, tmp_path):
+    source = RENDER_RVL.read_text(encoding="utf-8")
+    assert undo in source
+    with pytest.raises(RevlError) as excinfo:
+        _compile(source.replace(undo, ""), tmp_path, "no_undo.rvl")
+    assert "undo" in str(excinfo.value)

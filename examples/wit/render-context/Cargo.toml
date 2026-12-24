@@ -1,0 +1,19 @@
+# The compute behind examples/wit/render_context.wit: a plain Rust crate with no
+# GPU dependency, standing in for a GPU or render context. Its `Drop` is the WIT
+# destructor, which revl calls as the `undo` of the generated `extern acquire`.
+# revl verifies WHEN the destructor runs (G7 teardown order), not that it is
+# correct: destructor correctness is trusted, not verified (docs/wit-bridge.md).
+[package]
+name = "render-context"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+
+# A standalone crate, not a member of any enclosing workspace.
+[workspace]

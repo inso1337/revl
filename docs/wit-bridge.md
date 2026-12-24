@@ -286,3 +286,44 @@ canonically lowerable and whose body has **no method-time effects** crosses.
   and `Str` variant payloads in param position already work.
 * **`Float` / `Map` / resource handles / function values** are not lowerable on
   this tier and never reach the boundary.
+
+## 6. A worked example, and what happens when the destructor fails
+
+`examples/wit/` is the end-to-end case: a WIT `resource render-context`
+(`render_context.wit`: a constructor, one method `draw`, and the implicit
+destructor), the compute behind it as a plain Rust crate with no GPU dependency
+(`render-context/`, whose `Drop` is the destructor), and a revl composition
+(`render_context.rvl`) that acquires the context with the destructor as its
+`undo` in two components, `Renderer` and its consumer `Compositor`.
+
+- The WIT round-trips import -> revl -> compile -> export -> revl
+  (`tests/test_export_wit.py::test_import_export_round_trip_is_stable`).
+- Each component threads the handle it bound into the destructor, so teardown
+  releases the context that was really created; removing either `undo` is
+  refused by G4
+  (`test_removing_the_destructor_undo_is_refused_by_g4`).
+- Teardown runs in reverse activation order (G7): `Compositor`'s context is
+  dropped before `Renderer`'s
+  (`test_render_contexts_tear_down_in_reverse_activation_order`, and the
+  example's own `lifecycle test`).
+
+The composition declares its destructor `extern pure`, not `emission` as the
+importer generates it: a bracket inverse runs in teardown and may not cross a
+boundary (G5), so a hand-written composition that uses the destructor as an
+`undo` asserts it is a host-local release. That assertion is the author's.
+
+### Destructor failure: trusted, not verified
+
+revl's guarantee across the boundary is only that it **calls the destructor at
+the right point** — once, as the `undo` of the acquire, in reverse activation
+order. What the destructor does is outside what revl verifies:
+
+- a destructor that **panics** (a Rust `Drop` that unwinds or aborts, a trap in
+  the component) is a host fault during teardown; revl does not prove the
+  resource was released, and no WIT type can say that it was;
+- a destructor that is **dropped asynchronously** (the host defers or batches
+  the release after the call returns) finishes outside revl's teardown, so
+  `no_residue` observes revl's own bookkeeping, not the host's eventual release.
+
+Destructor correctness is **trusted, not verified**: the example claims no more
+than the bridge does.
