@@ -31519,7 +31519,16 @@ fn cir_method_stmts(ts: Vec<Token>, lo: i64, hi: i64, cx: CCtx, sc: Vec<Bind>, h
             return cir_fail_why(&ts, lo, String::from("a `let`/`var` binding whose value is outside the producer's expression surface"));
         }
         let safe = safe_name(name.clone(), &sc, &hostSc);
-        let step = (((((String::from("{\"step\": \"let\", \"name\": ").revl_concat(&jstr(&safe))).revl_concat(", \"value\": ")).revl_concat(&ve.js)).revl_concat(", \"mutable\": ")).revl_concat(&if mutable { String::from("true") } else { String::from("false") })).revl_concat("}");
+        let mut declared = String::from("");
+        if atk(&ts, (lo).checked_add(2i64).expect("revl: Int overflow"), ":") {
+            let tr = type_at(ts.clone(), (lo).checked_add(3i64).expect("revl: Int overflow"));
+            declared = alias_subst(tr.ty, cx.al.clone());
+        }
+        let mut vjs = ve.js;
+        if ((declared != "") && cir_pins_empty_literal(&vjs, &declared)) {
+            vjs = (((vjs.revl_slice(0i64, (vjs.revl_length()).checked_sub(1i64).expect("revl: Int overflow"))).revl_concat(", \"expected\": ")).revl_concat(&jstr(&declared))).revl_concat("}");
+        }
+        let step = (((((String::from("{\"step\": \"let\", \"name\": ").revl_concat(&jstr(&safe))).revl_concat(", \"value\": ")).revl_concat(&vjs)).revl_concat(", \"mutable\": ")).revl_concat(&if mutable { String::from("true") } else { String::from("false") })).revl_concat("}");
         let nacc = if (acc == "") { step.clone() } else { (acc.revl_concat(", ")).revl_concat(&step) };
         let mut sc1 = sc.revl_push(Bind { name: name.clone(), ty: value_ty(r.e.clone(), cenv_ir(cx.clone(), &sc)) });
         if (safe != name) {
@@ -35073,6 +35082,13 @@ fn pins_empty_literal(node: &str, declared: &str) -> bool {
         return true;
     }
     return ((node == "{\"kind\":\"list\",\"items\":[]}") && declared.revl_starts_with("List["));
+}
+
+fn cir_pins_empty_literal(node: &str, declared: &str) -> bool {
+    if node.revl_starts_with("{\"kind\": \"maplit\"") {
+        return true;
+    }
+    return ((node == "{\"kind\": \"list\", \"items\": []}") && declared.revl_starts_with("List["));
 }
 
 fn pins_return_only_call(node: &str, env: &[Bind]) -> bool {

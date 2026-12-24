@@ -833,14 +833,12 @@ LOWER_GAP_DOCS: dict[str, tuple[str, ...]] = {
         # generic variant left this list when selfhost/lower.rvl followed the
         # reference on generic variant construction; both are byte-exact
         # through the fully-native chain.)
-        # issue #2898: a provide-method `let pinned: List[Str] = []` in the
-        # combined document. The emitter half is byte-exact from the reference
-        # IR; the native IR producer drops the annotation's `expected` on a
-        # component-body literal, so the port falls back to `_comp_infer`'s
-        # `List[Int]` guess (`pinned := []int64{}` instead of `[]string{}`).
-        # That is a selfhost/lower.rvl gap, not an emitter one: the reference
-        # frontend threads the declared type onto the itemless node.
-        "comp_provide_empty_list.rvl",
+        # (issue #2898: `comp_provide_empty_list.rvl` left this list. Its
+        # provide-method `let pinned: List[Str] = []` used to lose the
+        # annotation's `expected` on the component-body literal, so the port
+        # fell back to `_comp_infer`'s `List[Int]` guess. `cir_method_stmts`
+        # in selfhost/lower.rvl now pins an annotated empty list or
+        # `Map.empty()` as the reference's `_do_let` does.)
     ),
     "java": (
         # (async coloring left this list entirely. `comp_await.rvl` and the two
