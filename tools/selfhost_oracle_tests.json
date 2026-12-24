@@ -1,6 +1,6 @@
 {
  "comment": [
-  "Committed data for tools/affected_tests.py. A new self-host file adds its row to selfhost_oracle_tests here; a test that reads bench/ adds itself to bench_dependent_tests. Data, not host code: new rows cost no host line. tests/test_affected_tests.py checks both against the tree."
+  "Committed data for tools/affected_tests.py. A new self-host file adds its row to selfhost_oracle_tests here; a test that reads bench/ adds itself to bench_dependent_tests. A file whose covering tests no naming rule finds gets a row in file_rules, with the reason. Data, not host code: new rows cost no host line. tests/test_affected_tests.py checks both against the tree."
  ],
  "selfhost_oracle_tests": {
   "admission": [
@@ -165,5 +165,144 @@
   "tests/test_workflow_path_filters_2872.py",
   "tests/test_selfhost_audit_bounds.py",
   "tests/test_selfhost_link.py"
+ ],
+ "file_rules": [
+  {
+   "files": [
+    "claims.toml",
+    "tools/check_claims.py"
+   ],
+   "tests": [
+    "tests/test_claims.py",
+    "tests/test_claims_gate.py"
+   ],
+   "reason": "claims registry + repo gate",
+   "why": "Issue #2846. The root registry and the repository gate have no test_<stem>.py for the generic tools/ rule to find. The compiler-side parser needs no rule: a src/revl change selects the tests that import revl.claims."
+  },
+  {
+   "files": [
+    "tools/affected_tests.py",
+    "tools/selfhost_oracle_tests.json",
+    "tests/affected_tests_cases.json"
+   ],
+   "tests": [
+    "tests/test_affected_tests.py"
+   ],
+   "reason": "selector self-test"
+  },
+  {
+   "files": [
+    "tools/pre_pr.sh",
+    "tools/pre_pr_merge_ref.py"
+   ],
+   "tests": [
+    "tests/test_pre_pr_merge_ref_2848.py"
+   ],
+   "reason": "pre-PR merge-ref check"
+  },
+  {
+   "files": [
+    "tools/conformance.py",
+    "tools/conformance_cert.py"
+   ],
+   "test_prefixes": [
+    "test_conformance"
+   ],
+   "gates": [
+    "conformance"
+   ]
+  },
+  {
+   "files": [
+    "tools/tier_guarantees.py",
+    "tools/check_roadmap_markers.py"
+   ],
+   "tests": [
+    "tests/test_tier_guarantee_matrix.py",
+    "tests/test_roadmap_gate_bites.py"
+   ],
+   "test_prefixes": [
+    "test_conformance"
+   ],
+   "gates": [
+    "conformance"
+   ],
+   "reason": "guarantee x tier matrix + roadmap gate",
+   "why": "Both feed the GUARANTEE-TIER-MATRIX block in docs/conformance.md: tier_guarantees.py generates it, and check_roadmap_markers.py supplies the parity records that decide its divergence cells. Neither has a test_<stem>.py, so without this rule each is a FULL run. The gate that checks the block is conformance --check-readme."
+  },
+  {
+   "files": [
+    "tools/corpus_provenance.py"
+   ],
+   "tests": [
+    "tests/test_gate_reference_census.py",
+    "tests/test_corpus_provenance.py",
+    "tests/test_census_artifact.py"
+   ],
+   "reason": "census/provenance coupling",
+   "why": "Roadmap item 542: the census prints the provenance table, and corpus_provenance.py enumerates its scoring corpus with the census's own load_corpus, so each file runs both suites. Item 560: the published artifact reads both, and its tests hold the committed report against what they now say. test_oracle_construct_reach.py is not here: that oracle reads the census, not the provenance table."
+  },
+  {
+   "files": [
+    "tools/gate_reference_census.py"
+   ],
+   "tests": [
+    "tests/test_gate_reference_census.py",
+    "tests/test_corpus_provenance.py",
+    "tests/test_census_artifact.py",
+    "tests/test_oracle_construct_reach.py",
+    "tests/test_evolution_reward.py"
+   ],
+   "reason": "census/provenance coupling + construct-reach oracle + self-evolution reward",
+   "why": "The coupling above, plus two readers of the census alone. Issue #1215: the gate_census row of tools/oracle_construct_reach.py imports the census for its corpus walk and its fast engine. Issue #1328: tools/evolution_reward.py loads this module, redirects its ROOT, and carries a copy of NEVER_BASELINED and the baseline path that its test holds to equality. One rule per file (issue #1315): a second arm for the same path is never reached."
+  },
+  {
+   "files": [
+    "tools/docgen.py"
+   ],
+   "tests": [
+    "tests/test_check_vision_claims.py"
+   ],
+   "gates": [
+    "docs"
+   ]
+  },
+  {
+   "files": [
+    "tools/check_vision_claims.py",
+    "tools/formal_wording.py"
+   ],
+   "tests": [
+    "tests/test_check_vision_claims.py",
+    "tests/test_docgen_doc_status_shape.py"
+   ],
+   "gates": [
+    "docs"
+   ],
+   "why": "Issue #1204: the vision gate rides in the docs gate step and its vision-tiers block lives in docgen, so each file re-runs the other's covering test. Without the gate here the generic tools/ rule would select the pytest module and skip the gate that runs against the committed document. formal_wording.py is the do-not-say table that gate and the formal-wording docgen block both read."
+  },
+  {
+   "files": [
+    "tests/shard_weights.json",
+    "tools/refresh_shard_weights.py"
+   ],
+   "tests": [
+    "tests/test_root_suite_shards_1774.py"
+   ],
+   "reason": "shard balance only",
+   "why": "Issue #1774: the weights only balance the shards of root-suite-affected; they never decide which tests run, which that test pins. tests/_shard.py itself stays FULL."
+  },
+  {
+   "files": [
+    "tools/check_roadmap_claims.py",
+    "tools/roadmap_claim_allowlist.json",
+    "tools/roadmap_claim_ratchet.json"
+   ],
+   "tests": [
+    "tests/test_roadmap_claims_gate.py",
+    "tests/test_check_vision_claims.py"
+   ],
+   "why": "Issue #1233: the covering test is named for the document it reads, so the generic tools/ rule looks for a test_check_roadmap_claims.py that does not exist, and the two JSON files are not python. check_vision_claims.py imports this module for its Tree, its Claim, its SOURCE_EXT and its retrospective window."
+  }
  ]
 }

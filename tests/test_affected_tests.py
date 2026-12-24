@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import ast
 import subprocess
-import importlib.util
 import io
 import json
 import re
@@ -17,134 +16,47 @@ import sys
 import tokenize
 from pathlib import Path
 
+import pytest
+from _load_by_path import load_by_path
+
 ROOT = Path(__file__).resolve().parents[1]
-_SPEC = importlib.util.spec_from_file_location(
-    "revl_affected_tests", ROOT / "tools" / "affected_tests.py"
-)
-at = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(at)
+CASES = json.loads((ROOT / "tests" / "affected_tests_cases.json").read_text(encoding="utf-8"))
+at = load_by_path("revl_affected_tests", ROOT / "tools" / "affected_tests.py")
 
 
 def sel(*changed):
     return at.select(list(changed), ROOT)
 
 
-# --- backend emitter: only that tier + folded goldens ---------------------- #
-def test_wasm_emitter_selects_only_wasm_suite():
-    r = sel("backends/wasm/emit.py")
-    assert r["full"] is False
-    assert set(r["backends"]) == {"wasm"}
-    for other in ("python", "go", "rust", "java"):
-        assert other not in r["backends"]
-    assert "tests/test_goldens.py" in r["pytest"]
-    assert "tests/test_wasm_backend.py" in r["pytest"]
-    assert "conformance" in r["gates"]
+@pytest.mark.parametrize("case", CASES["cases"], ids=lambda case: case["id"])
+def test_a_change_selects_what_its_case_says(case, tmp_path):
+    """`tests/affected_tests_cases.json`: a change list, on this tree or on the
+    small one the case spells, and what must and must not be selected for it."""
+    root = _tree(tmp_path, {**CASES["trees"].get(case.get("tree"), {}),
+                            **case.get("files", {})}) if "tree" in case else ROOT
+    for changed in case["changed"]:
+        r = at.select(changed, root)
+        told = (case.get("why"), changed, r["reason"], sorted(r["pytest"])[:20])
+        assert r["full"] is case.get("full", False), told
+        assert case.get("reason", "") in r["reason"], told
+        assert set(case.get("backends", r["backends"])) == set(r["backends"]), told
+        assert set(case.get("gates", ())) <= set(r["gates"]), told
+        assert not set(case.get("selected", ())) - set(r["pytest"]), told
+        assert not set(case.get("not_selected", ())) & set(r["pytest"]), told
 
 
-def test_go_emitter_selects_only_go_suite():
-    r = sel("backends/go/emit.py")
-    assert r["full"] is False
-    assert set(r["backends"]) == {"go"}
-    assert "tests/test_goldens.py" in r["pytest"]
-
-
-# --- core frontend file -> FULL (soundness) -------------------------------- #
-def test_parser_change_is_full():
-    r = sel("src/revl/parser.py")
-    assert r["full"] is True
-    assert "core" in r["reason"]
-
-
-def test_compiler_and_lower_are_full():
-    assert sel("src/revl/compiler.py")["full"] is True
-    assert sel("src/revl/lower.py")["full"] is True
-    assert sel("src/revl/typecheck.py")["full"] is True
-
-
-def test_compile_reachable_nonleaf_is_full():
-    # `attest` is not documented core, but the compile path imports it
-    # (`retention` -> `attest`), so a change to it is FULL even though its name
-    # suggests a leaf. Fail-safe over-selection is intended. (This used to be
-    # `run_go`, which issue #1780 took off the compile graph.)
-    assert "attest" in at.compile_reachable(ROOT)
-    r = sel("src/revl/attest.py")
-    assert r["full"] is True and "compile-reachable" in r["reason"]
-
-
-# --- stdlib module -> only tests touching its public API ------------------- #
-def test_stdlib_json_selects_json_tests_only():
-    r = sel("stdlib/json.rvl")
-    assert r["full"] is False
-    assert r["backends"] == []
-    assert "tests/test_json_stdlib.py" in r["pytest"]
-    assert "tests/test_json_try_parse.py" in r["pytest"]
-    # tightness: a test that never touches json's public API is NOT dragged in.
-    assert "tests/test_lexer.py" not in r["pytest"]
-
-
-# --- the roadmap citation gate (issue #1233) ------------------------------- #
-def test_the_claims_gate_selects_its_own_test_instead_of_the_full_suite():
-    """Its covering test is named for the DOCUMENT it reads, so without this
-    branch the generic tools/*.py rule looks for `test_check_roadmap_claims.py`
-    and falls back to FULL, and the two JSON side files fall back as non-python
-    files under tools/. `check_vision_claims.py` imports the module, so its
-    test comes along."""
-    for changed in ("tools/check_roadmap_claims.py",
-                    "tools/roadmap_claim_allowlist.json",
-                    "tools/roadmap_claim_ratchet.json"):
-        r = sel(changed)
-        assert r["full"] is False, changed
-        assert "tests/test_roadmap_claims_gate.py" in r["pytest"], changed
-        assert "tests/test_check_vision_claims.py" in r["pytest"], changed
-        assert r["backends"] == [], changed
-
-
-def test_a_roadmap_edit_runs_the_claims_gate_s_own_test():
-    """The commit that pays off a claim-ratchet entry is a roadmap edit, and
-    the test that says the entry now matches nothing is in that module. Before
-    this, a roadmap edit selected neither."""
-    r = sel("docs/v2.0-roadmap.md")
-    assert r["full"] is False
-    assert "tests/test_roadmap_claims_gate.py" in r["pytest"]
-
-
-# --- behaviour claims (issue #2846) ---------------------------------------- #
-def test_the_behaviour_claims_files_select_their_own_tests():
-    """The registry and the gate have no `test_check_claims.py` for the generic
-    tools rule to find. The parser is selected by the `src/revl/**` import arm
-    instead, which is why it is not in the claims tuple."""
-    for changed in ("claims.toml", "tools/check_claims.py"):
-        r = sel(changed)
-        assert r["full"] is False, changed
-        assert "tests/test_claims.py" in r["pytest"], changed
-        assert "tests/test_claims_gate.py" in r["pytest"], changed
-        assert r["backends"] == [], changed
-    parser = sel("src/revl/claims.py")
-    assert parser["full"] is False
-    assert "tests/test_claims.py" in parser["pytest"]
-
-
-# --- unmapped / structural -> FULL (fail safe, never fail open) ------------ #
-def test_unmapped_file_is_full():
-    assert sel("weird/random_thing.xyz")["full"] is True
-
-
-def test_structural_changes_are_full():
-    assert sel("Makefile")["full"] is True
-    assert sel("tools/pre_merge.sh")["full"] is True
-    assert sel("tests/conftest.py")["full"] is True
-    assert sel(".github/workflows/ci.yml")["full"] is True
-    assert sel("examples/user_cache.ir.json")["full"] is True
-
-
-def test_core_dominates_a_mixed_changeset():
-    # A safe backend change mixed with a core change must still be FULL.
-    r = sel("backends/wasm/emit.py", "src/revl/parser.py")
-    assert r["full"] is True
-
-
-def test_empty_changeset_is_full():
-    assert sel()["full"] is True
+@pytest.mark.parametrize("case", CASES["bad_rules"], ids=lambda case: case["id"])
+def test_a_file_rule_with_a_wrong_key_is_refused(case, tmp_path):
+    """The refusal names the row and the key, on a copy of the tool and its registry."""
+    registry = json.loads((ROOT / "tools/selfhost_oracle_tests.json").read_text(encoding="utf-8"))
+    row = {**registry["file_rules"][case["row"] - 1], **case["set"]}
+    registry["file_rules"][case["row"] - 1] = {k: v for k, v in row.items() if v is not None}
+    (tmp_path / "selfhost_oracle_tests.json").write_text(json.dumps(registry), encoding="utf-8")
+    copy = tmp_path / "affected_tests.py"
+    copy.write_text((ROOT / "tools/affected_tests.py").read_text(encoding="utf-8"), encoding="utf-8")
+    with pytest.raises(ValueError) as refused:
+        load_by_path("at_bad_rules", copy)
+    assert not [said for said in case["says"] if said not in str(refused.value)], refused.value
 
 
 # --- added / deleted test files (issue #162) -------------------------------- #
@@ -209,20 +121,6 @@ def test_no_added_or_deleted_test_file_defers_to_select():
     assert _override(["backends/wasm/emit.py"]) is None
 
 
-# --- selector self-change runs its own unit test --------------------------- #
-def test_selector_change_runs_self_test():
-    r = sel("tools/affected_tests.py")
-    assert r["full"] is False
-    assert "tests/test_affected_tests.py" in r["pytest"]
-
-
-def test_pre_pr_merge_ref_tools_select_their_regression_test():
-    for changed in ("tools/pre_pr.sh", "tools/pre_pr_merge_ref.py"):
-        r = sel(changed)
-        assert r["full"] is False, r
-        assert "tests/test_pre_pr_merge_ref_2848.py" in r["pytest"], r
-
-
 # --- machine emit round-trips the decision --------------------------------- #
 def test_machine_emit_is_parseable():
     r = sel("stdlib/json.rvl")
@@ -232,41 +130,6 @@ def test_machine_emit_is_parseable():
     assert "test_json_stdlib.py" in lines["PYTEST"]
     full = at._emit(sel("src/revl/parser.py"), "abc123", "machine")
     assert "FULL 1" in full
-
-
-# --- selfhost/<stem>.rvl -> narrow self-host oracle set (issue #431) -------- #
-def test_selfhost_lower_selects_ir_oracle_not_the_slow_descent_test():
-    # The whole point of issue #431: a lower.rvl edit must run the fast IR oracle
-    # + the line-coverage gate, NOT the FULL suite, and NOT the >120s descent
-    # test that made the FULL fallback time out under the hook's --timeout.
-    r = sel("selfhost/lower.rvl")
-    assert r["full"] is False
-    assert "tests/test_selfhost_lower_ir.py" in r["pytest"]
-    assert "tests/test_selfhost_line_coverage.py" in r["pytest"]
-    assert "tests/test_selfhost_lower.py" not in r["pytest"]
-    assert r["backends"] == []
-
-
-def test_selfhost_emit_selects_only_its_own_oracle():
-    r = sel("selfhost/emit_py.rvl")
-    assert r["full"] is False
-    assert "tests/test_selfhost_emit_py.py" in r["pytest"]
-    assert "tests/test_selfhost_line_coverage.py" in r["pytest"]
-    # tightness: a sibling emitter's oracle is not dragged in.
-    assert "tests/test_selfhost_emit_ts.py" not in r["pytest"]
-
-
-def test_selfhost_checker_and_parser_get_oracle_plus_coverage():
-    for stem, oracle in (("checker", "tests/test_selfhost_checker.py"),
-                         ("parser", "tests/test_selfhost_parser.py")):
-        r = sel(f"selfhost/{stem}.rvl")
-        assert r["full"] is False
-        assert oracle in r["pytest"]
-        assert "tests/test_selfhost_line_coverage.py" in r["pytest"]
-
-
-def test_selfhost_non_source_change_is_full():
-    assert sel("selfhost/scratch.bin")["full"] is True
 
 
 def test_selfhost_oracle_map_covers_the_tree():
@@ -560,12 +423,7 @@ def test_a_comment_mentioning_bench_is_not_a_bench_dependant(tmp_path):
 # --- the committed site wheel: the selector must cover the builder's inputs - #
 def _build_wheel():
     """The real `playground/build_wheel.py`, loaded as a module."""
-    spec = importlib.util.spec_from_file_location(
-        "revl_build_wheel_for_gate", ROOT / "playground" / "build_wheel.py"
-    )
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return load_by_path("revl_build_wheel_for_gate", ROOT / "playground" / "build_wheel.py")
 
 
 def test_every_site_wheel_input_selects_the_site_wheel_gate():
@@ -662,12 +520,8 @@ def test_every_selection_carries_the_vocabulary_gate():
 # --- a `.py` change can add a bare read_text site (main-health, #2639) ----- #
 def _guard_scan_module():
     """The real guard test, loaded so its own walker answers these pins."""
-    spec = importlib.util.spec_from_file_location(
-        "revl_read_text_guard_for_map",
-        ROOT / "tests" / "test_read_text_encoding_guard.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return load_by_path("revl_read_text_guard_for_map",
+                        ROOT / "tests" / "test_read_text_encoding_guard.py")
 
 
 def test_a_python_change_selects_the_read_text_encoding_guard():
@@ -913,12 +767,7 @@ def test_provenance_change_keeps_its_own_coupling_only():
 # --- the corpus provenance manifest: issue #1331 --------------------------- #
 def _census():
     """The real `tools/gate_reference_census.py`, loaded as a module."""
-    spec = importlib.util.spec_from_file_location(
-        "revl_census_for_selector", ROOT / "tools" / "gate_reference_census.py"
-    )
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return load_by_path("revl_census_for_selector", ROOT / "tools" / "gate_reference_census.py")
 
 
 def test_every_census_corpus_directory_reaches_the_provenance_manifest():
@@ -1109,7 +958,7 @@ def _members(module, node):
         value = fn(ROOT) if callable(fn) else None
     else:
         return None
-    if isinstance(value, (set, frozenset, tuple, list)) and all(
+    if isinstance(value, (set, frozenset, tuple, list, dict)) and all(
             isinstance(x, str) for x in value):
         return sorted(value)
     return None
@@ -1376,9 +1225,7 @@ def test_the_unreachable_arm_check_reds_on_a_shadowed_arm(tmp_path):
     (tmp_path / "selfhost_oracle_tests.json").write_text(
         (ROOT / "tools" / "selfhost_oracle_tests.json").read_text(encoding="utf-8"),
         encoding="utf-8")
-    spec = importlib.util.spec_from_file_location("at_shadowed", copy)
-    mutant = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mutant)
+    mutant = load_by_path("at_shadowed", copy)
 
     dead = unreachable_arms(mutant, shadowed)
     assert any("tools/check_site_wheel.py" in d for d in dead), (
@@ -1447,7 +1294,6 @@ def test_reachability_is_per_module_and_resolves_relative_imports(tmp_path):
         "src/revl/sub/unused.py": "import json\n",
         "src/revl/deep.py": "",
     })
-    at._REACH_CACHE.clear(), at._GRAPH_CACHE.clear()
     reach = at.compile_reachable(root)
     # lazy imports are followed; importing `sub.a` executes `sub/__init__`
     assert {"__init__", "sub.__init__", "sub.a", "sub.b", "deep"} <= reach
@@ -1468,7 +1314,6 @@ def test_a_backend_import_counts_where_the_backend_is_loaded(tmp_path):
         "src/revl/alone.py": "",
         "backends/py/emit.py": "from revl.viahost import thing\n",
     })
-    at._REACH_CACHE.clear(), at._GRAPH_CACHE.clear()
     graph = at.import_graph(root)
     assert "viahost" in graph["loader"] and "viahost" not in graph["prose"]
     reach = at.compile_reachable(root)
@@ -1481,7 +1326,6 @@ def test_a_backend_import_counts_where_the_backend_is_loaded(tmp_path):
         "src/revl/viahost.py": "",
         "backends/py/emit.py": "from revl.viahost import thing\n",
     })
-    at._REACH_CACHE.clear(), at._GRAPH_CACHE.clear()
     assert "viahost" not in at.compile_reachable(root2)
 
 
@@ -1529,108 +1373,6 @@ def test_a_leaf_module_change_does_not_word_match_the_importer_closure():
         )
 
 
-def test_a_test_that_reaches_a_leaf_module_through_its_cli_command_is_selected(
-        tmp_path):
-    """`revl metrics` dispatches to `revl.metrics` without the test importing
-    it, which is why the module's own name still goes through the word match.
-    The test runs the CLI only and names no importer."""
-    root = _tree(tmp_path, {
-        "src/revl/__init__.py": "",
-        "src/revl/metrics.py": "",
-        "tests/test_cli_metrics.py":
-            "subprocess.run([sys.executable, '-m', 'revl', 'metrics', 't.jsonl'])\n",
-        "tests/test_unrelated.py": "x = 1\n",
-    })
-    at._REACH_CACHE.clear(), at._GRAPH_CACHE.clear()
-    at._TEST_IMPORT_CACHE.clear()
-    r = at.select(["src/revl/metrics.py"], root)
-    assert r["full"] is False, r["reason"]
-    assert "tests/test_cli_metrics.py" in r["pytest"], (
-        "a test that only runs `revl metrics` was dropped; the module's own "
-        "name must stay in the word match"
-    )
-    assert "tests/test_unrelated.py" not in r["pytest"]
-
-
-def test_a_test_that_only_names_a_direct_importers_command_is_selected(
-        tmp_path):
-    """Issue #2962's word arm also keeps a DIRECT importer's command name: a
-    test that only runs `revl slo` or `revl observe` never spells `metrics`,
-    and both importers execute it. The importer's last segment is the name to
-    match; its package segment (`cli`) is not, because a package is not a
-    command."""
-    root = _tree(tmp_path, {
-        "src/revl/__init__.py": "",
-        "src/revl/metrics.py": "",
-        "src/revl/cli/__init__.py": "",
-        "src/revl/cli/observe.py": "from .. import metrics\n",
-        "tests/test_cli_observe.py":
-            "subprocess.run([sys.executable, '-m', 'revl', 'observe', 'x'])\n",
-        "tests/test_cli_package.py": "PACKAGE = 'cli'\n",
-    })
-    at._REACH_CACHE.clear(), at._GRAPH_CACHE.clear()
-    at._TEST_IMPORT_CACHE.clear()
-    r = at.select(["src/revl/metrics.py"], root)
-    assert r["full"] is False, r["reason"]
-    assert "tests/test_cli_observe.py" in r["pytest"], (
-        "a test that only runs the command served by a direct importer of "
-        "`metrics` was dropped"
-    )
-    assert "tests/test_cli_package.py" not in r["pytest"], (
-        "the importer's package segment `cli` must not go through the word "
-        "match; it names a package, not a command"
-    )
-
-
-def test_a_test_that_imports_a_direct_importer_of_a_leaf_module_is_selected(
-        tmp_path):
-    """The import graph selects a test that executes the changed module through
-    a module that imports it directly, even though the test never names the
-    changed module. A deeper importer is covered by the same closure and is
-    pinned in the real-tree acceptance test below."""
-    root = _tree(tmp_path, {
-        "src/revl/__init__.py": "",
-        "src/revl/leaf.py": "",
-        "src/revl/mid.py": "from .leaf import value\n",
-        "tests/test_imports_mid.py": "from revl.mid import value\n",
-        "tests/test_names_leaf.py": "NAME = 'leaf'\n",
-        "tests/test_unrelated.py": "x = 1\n",
-    })
-    at._REACH_CACHE.clear(), at._GRAPH_CACHE.clear()
-    at._TEST_IMPORT_CACHE.clear()
-    r = at.select(["src/revl/leaf.py"], root)
-    assert r["full"] is False, r["reason"]
-    assert "tests/test_imports_mid.py" in r["pytest"], (
-        "a test importing a direct importer of the leaf module was dropped"
-    )
-    assert "tests/test_names_leaf.py" in r["pytest"]
-    assert "tests/test_unrelated.py" not in r["pytest"]
-
-
-def test_a_test_that_imports_a_deeper_importer_of_a_leaf_module_is_selected(
-        tmp_path):
-    """The fail-open case the review caught: `top` imports `mid`, `mid` imports
-    `leaf`, and a test that imports only `top` still executes `leaf` at import
-    time, so it must be selected even though it never names the leaf module."""
-    root = _tree(tmp_path, {
-        "src/revl/__init__.py": "",
-        "src/revl/leaf.py": "",
-        "src/revl/mid.py": "from .leaf import value\n",
-        "src/revl/top.py": "from .mid import value\n",
-        "tests/test_imports_top.py": "from revl.top import value\n",
-        "tests/test_unrelated.py": "x = 1\n",
-    })
-    at._REACH_CACHE.clear(), at._GRAPH_CACHE.clear()
-    at._TEST_IMPORT_CACHE.clear()
-    r = at.select(["src/revl/leaf.py"], root)
-    assert r["full"] is False, r["reason"]
-    assert "tests/test_imports_top.py" in r["pytest"], (
-        "a test importing a two-hop importer of the leaf module was dropped; "
-        "the selector is failing open"
-    )
-    assert "tests/test_unrelated.py" not in r["pytest"]
-
-
 def test_the_test_import_graph_reads_the_import_forms_tests_use(tmp_path):
     """The leaf arm's graph is only as good as its import scan: a test imports
     a module as `import revl.x`, `from revl.x import y`, `from revl import x`,
@@ -1647,7 +1389,6 @@ def test_the_test_import_graph_reads_the_import_forms_tests_use(tmp_path):
         "tests/test_package_form.py": "from revl.mcp import session\n",
         "tests/test_lazy_form.py": "def f():\n    import revl.metrics\n",
     })
-    at._TEST_IMPORT_CACHE.clear()
     graph = at.test_module_imports(root)
     assert graph is not None
     assert "metrics" in graph["tests/test_import_form.py"]
@@ -1716,11 +1457,9 @@ def test_an_mcp_module_on_the_compile_path_still_selects_full(tmp_path):
         "src/revl/mcp/approval.py": "",
         "src/revl/mcp/http_stream.py": "",
     })
-    at._REACH_CACHE.clear(), at._GRAPH_CACHE.clear()
     reach = at.compile_reachable(root)
     assert {"mcp.__init__", "mcp.session", "mcp.approval"} <= reach
     assert "mcp.http_stream" not in reach
-    at._REACH_CACHE.clear(), at._GRAPH_CACHE.clear()
     r = sel("src/revl/type_schema.py")
     assert r["full"] is True and "compile-reachable" in r["reason"]
 
