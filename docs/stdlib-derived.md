@@ -37,9 +37,10 @@ function read.
 Versions start at 1 and only grow. `unsupersede_in` restores the version before
 the latest one, so undoing a supersede makes the record `Current` again.
 
-The store is a plain value, so a component that holds one in an `effect ...
-undo` binding gets the undo of a supersede from the existing effect machinery:
-write `unsupersede_in(store, key)` as the inverse.
+The store is a plain value and `supersede_in` is a pure function, not a
+registered effect: this slice gives the inverse (`unsupersede_in`) but does not
+wire it into an `effect ... undo` form. Binding a supersede to the effect
+accumulator is left to the caller and is not yet shown by a test.
 
 ## What the checker enforces
 
