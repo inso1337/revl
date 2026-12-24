@@ -23,7 +23,7 @@
 // asserts it leaks. Without the consumer pass the assertion below it is the one
 // that fails — which is the leak, not a missing marker.
 import { afterEach, describe, expect, it } from 'vitest'
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import net from 'node:net'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -225,4 +225,89 @@ describe('the consumer side of a seam failure', () => {
     expect(scrubbed).toContain(REDACTED_ARG)
     expect(seamFailure(scrubbed, [ARG_CANARY])).toBe(scrubbed)
   })
+})
+
+/** A provider that is hard to reach. LINK_MODE `tls` is a port forwarder whose
+ *  target is still starting: it accepts three connections and closes them, then
+ *  answers over TLS. `local` answers on a unix socket. */
+const LINK_PEER = `
+const fs = require('node:fs')
+const net = require('node:net')
+const tls = require('node:tls')
+const { LINK_MODE, LINK_AT, LINK_PEM } = process.env
+let n = 0
+const answer = (conn) => {
+  let buf = ''
+  conn.on('error', () => {})
+  conn.on('data', (d) => { buf += d; if (buf.endsWith('\\n')) conn.write('{"ok":true,"value":"reached"}\\n') })
+}
+const pem = LINK_MODE === 'tls' ? fs.readFileSync(LINK_PEM) : null
+const secure = pem && tls.createServer({ key: pem, cert: pem, ca: pem, requestCert: true }, answer)
+const server = net.createServer((conn) => {
+  n += 1
+  fs.writeFileSync(LINK_AT + '.count', String(n))
+  if (secure) return n <= 3 ? conn.end() : secure.emit('connection', conn)
+  answer(conn)
+})
+server.listen(secure ? { port: 0, host: '127.0.0.1' } : LINK_AT,
+  () => fs.writeFileSync(LINK_AT + '.up', String(server.address().port ?? '')))
+`
+
+async function appears(file: string): Promise<string> {
+  for (let i = 0; i < 400; i += 1) {
+    if (fs.existsSync(file) && fs.statSync(file).size > 0) return fs.readFileSync(file, 'utf8')
+    await new Promise((r) => setTimeout(r, 25))
+  }
+  throw new Error(`${path.basename(file)} never appeared`)
+}
+
+function linkPeer(mode: string, at: string, env: Record<string, string> = {}): void {
+  peers.push(spawn(process.execPath, ['-e', LINK_PEER], {
+    env: { ...process.env, LINK_MODE: mode, LINK_AT: at, ...env }, stdio: 'ignore',
+  }))
+}
+
+describe('the one-shot client and a provider that is hard to reach', () => {
+  it('redials a TLS forwarder that closes before the handshake', async () => {
+    const at = socketPath()
+    const pem = `${at}.pem`
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=localhost',
+      '-addext', 'subjectAltName=DNS:localhost', '-keyout', `${at}.key`, '-out', `${at}.crt`], { stdio: 'ignore' })
+    fs.writeFileSync(pem, fs.readFileSync(`${at}.key`, 'utf8') + fs.readFileSync(`${at}.crt`, 'utf8'))
+    linkPeer('tls', at, { LINK_PEM: pem })
+    const port = Number(await appears(`${at}.up`))
+    const tls = { cert: pem, key: pem, ca: pem, identity: 'link', server_hostname: 'localhost' }
+    const handle = makeProxy('store', ['lookup'], { host: '127.0.0.1', port, tls }, 20000)
+    proxies.push(handle)
+    expect(handle.proxy.lookup('x')).toBe('reached')
+    expect(Number(fs.readFileSync(`${at}.count`, 'utf8'))).toBeGreaterThan(3)
+  }, 60000)
+
+  it('ends when its caller is killed before it has sent the whole request', async () => {
+    const at = socketPath()
+    linkPeer('local', at)
+    // The client waits at start until its caller is gone, so what it reads is
+    // always the first part of the request and then the end of the input.
+    const hold = `${at}.hold.cjs`
+    fs.writeFileSync(hold, `if (process.env.BRIDGE_MODE) {
+      const caller = process.ppid
+      require('node:fs').writeFileSync(${JSON.stringify(`${at}.pid`)}, String(process.pid))
+      while (process.ppid === caller) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+    }`)
+    const caller = spawn(process.execPath, ['--input-type=module', '-e',
+      `const { makeProxy } = await import(${JSON.stringify(new URL('../bridge.ts', import.meta.url).href)})
+       makeProxy('store', ['lookup'], ${JSON.stringify(at)}).proxy.lookup('a'.repeat(5000000))`],
+    { env: { ...process.env, NODE_OPTIONS: `--require ${hold}` }, stdio: 'ignore' })
+    peers.push(caller)
+    const client = Number(await appears(`${at}.pid`))
+    const alive = () => { try { process.kill(client, 0); return true } catch { return false } }
+    expect(alive()).toBe(true)
+    caller.kill('SIGKILL')
+    try {
+      for (let i = 0; i < 400 && alive(); i += 1) await new Promise((r) => setTimeout(r, 25))
+      expect(alive()).toBe(false)
+    } finally {
+      if (alive()) process.kill(client, 'SIGKILL')
+    }
+  }, 60000)
 })

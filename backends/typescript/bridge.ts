@@ -113,6 +113,7 @@ if (deadlineMs > 0) {
   timer = setTimeout(() => done({ ok: false, seamDeadline: true, error: 'seam call exceeded ' + deadlineMs + 'ms deadline' }), deadlineMs)
 }
 const request = fs.readFileSync(0)
+if (request.at(-1) !== 10) process.exit(1) // the caller died before it had sent it all
 function dial() {
   let s
   if (mode === 'tcp') {
@@ -139,7 +140,8 @@ function dial() {
     s.destroy()
     reply(buf + d.slice(0, i))
   })
-  s.on('end', () => done({ ok: false, error: 'bridge peer closed the connection' }))
+  // before the TLS handshake is done, 'error' follows and redials
+  s.on('end', () => { if (mode !== 'tcp' || secured) done({ ok: false, error: 'bridge peer closed the connection' }) })
   s.on('error', () => {
     s.destroy()
     // A TLS handshake failure (bad cert / wrong CA) is terminal — never retry it
