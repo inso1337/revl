@@ -108,7 +108,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from revl import compile_files  # noqa: E402
+from revl import compile_files, compile_source  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "tests"))
 
@@ -129,7 +129,7 @@ CORPUS = [
     "mixed.rvl",       # a cross-section of the above in three functions
     "user_names_like_temps.rvl",  # user locals spelled like emitter temporaries (issue #2913)
     "extern_param_names.rvl",  # an inline extern body's parameters keep their spelling (issue #3604)
-    "chains.rvl",  # long one-operator chains written flat, both renderers (issue #3403)
+    "chains.rvl",  # long chains of any operators written flat, both renderers (issues #3403, #4248)
     # component/service documents (slice 2, item 185)
     "services_basic.rvl",    # SERVICES table, req/provide, effect accumulator, a provide method
     "services_timers.rvl",   # every/after timers -> schedule_* import + cancel inverses
@@ -600,6 +600,22 @@ def test_selfhosted_emitter_output_is_executable_python(emitted, reference):
     assert ns["divmod"](7, 2) == (
         7 // 2 + 7 // 2 + 7 // 2 + 7 % 2 + 7 % 2  # all same sign here
     )
+
+
+@pytest.mark.parametrize("op, params, want", [
+    ("/", "x: Float", 2.0 ** -119),
+    ("%", "x: Float", 0.0),
+    ("==", "x: Bool", True),
+])
+def test_a_120_operator_chain_from_the_port_loads_and_runs(emitted, op, params, want):
+    """issue #4248: the port nested one bracket per operand for these chains,
+    and CPython refused the `/` one with `too many nested parentheses`."""
+    ty = params.split(": ")[1]
+    src = f"fn chain({params}) -> {ty} = " + f" {op} ".join(["x"] * 121) + "\n"
+    namespace: dict = {}
+    text = emitted["emit_py_src"](compile_source(src, "chain_4248.rvl"))
+    exec(compile(text, "chain_4248.py", "exec"), namespace)
+    assert namespace["chain"](ty == "Bool" or 2.0) == want
 
 
 def test_selfhosted_emitter_optional_chains_run(emitted):
