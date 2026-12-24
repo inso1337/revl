@@ -641,10 +641,16 @@ bind the ACTIVATION-scope owner pool that the owner carve-out deliberately
 admits. The admitted positions are a whitelist, not a blacklist: the
 handle is read and not retained as the receiver of a host method call
 (`w.dispose()`) and as the base of a provision read (`w.task.run(..)`),
-which are the two things the instance surface is for. Everything else is
-refused. Inside an arrow body even those two stop counting, because an
-arrow's type erases what it closes over: B1 clause 2's reasoning, applied
-for B1 clause 2's reason.
+which are the two things the instance surface is for, and it is STORED into
+the component's own activation state as a bare argument of a host method
+call on an activation-scope host local (`cells.insert("k", w)`) — the
+owner-pool store, admitted by issue #3974 because the frame-adopted safety
+net lives exactly as long as that state, so the instance cannot outlive its
+holder; that is what lets a provide method replace a held resource (release
+the pooled handle early, spawn the replacement, park the new handle).
+Everything else is refused. Inside an arrow body even those slots stop
+counting, because an arrow's type erases what it closes over: B1 clause 2's
+reasoning, applied for B1 clause 2's reason.
 
 **Additivity.** The corpus contains one method-scope spawn, in
 `examples/rejections/g4_unmarked_handle_emission.rvl` (a rejection fixture
