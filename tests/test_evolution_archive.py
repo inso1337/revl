@@ -135,5 +135,5 @@ def test_the_cli_prints_the_archive_and_writes_json(tmp_path, capsys):
     assert code == 0
     printed = capsys.readouterr().out
     assert "better" in printed and "REJECT NOT_RETAINED dropped" in printed
-    blob = json.loads(out.read_text())
+    blob = json.loads(out.read_text(encoding="utf-8"))
     assert [c["candidate"] for c in blob["cells"]] == ["better", "elsewhere"]
