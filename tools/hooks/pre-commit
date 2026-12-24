@@ -196,6 +196,13 @@ fi
 # way past it. `make pre-merge` still runs everything before land.
 # Override with REVL_HOOK_FULL_BUDGET=<seconds> and REVL_HOOK_CORE_TESTS="<paths>".
 FULL_BUDGET=${REVL_HOOK_FULL_BUDGET:-60}
+# The affected selection gets its own ceiling. A leaf change's own tests are
+# usually seconds, but a selection that grew wide on a loaded machine used to
+# hold the commit (and a worktree lock) for tens of minutes, which taught
+# --no-verify. Exceeding AFFECTED_BUDGET refuses the commit with the selector
+# line, like the core subset above; it never escalates to the whole suite.
+# Override with REVL_HOOK_AFFECTED_BUDGET=<seconds>.
+AFFECTED_BUDGET=${REVL_HOOK_AFFECTED_BUDGET:-300}
 CORE_TESTS=${REVL_HOOK_CORE_TESTS:-"tests/test_frontend.py tests/test_doc_examples.py \
 tests/test_goldens.py tests/test_multi_error_reporting.py \
 tests/test_assert_diagnostics.py tests/test_parser_ergonomics.py \
@@ -292,7 +299,16 @@ else
         SEL_PYTEST=$(printf '%s\n' "$SEL" | sed -n 's/^PYTEST //p')
         if [ -n "$SEL_PYTEST" ]; then
             n=$(printf '%s' "$SEL_PYTEST" | wc -w | tr -d ' ')
-            step "frontend (affected: $n node(s))" pytest_counted "$PY" -P -m pytest $SEL_PYTEST $TIMEOUT_ARGS -q
+            step "frontend (affected: $n node(s))" pytest_counted run_within_budget "$AFFECTED_BUDGET" "$PY" -P -m pytest $SEL_PYTEST $TIMEOUT_ARGS -q
+            if [ "$fail" -ne 0 ]; then
+                SEL_REASON=$(printf '%s\n' "$SEL" | sed -n 's/^REASON //p')
+                echo "      selector: FULL 0 ${SEL_REASON:-<no reason given>}"
+                echo "      staged: ${STAGED:-<unknown>}"
+                echo "      budget: ${AFFECTED_BUDGET}s (exit 124 above means the affected run exceeded it)"
+                echo "      the hook never escalates to the whole suite. Fix the failure, narrow"
+                echo "      the change, or commit with  git commit --no-verify  and put the"
+                echo "      selector line above in the commit message."
+            fi
         else
             echo "  frontend                           no affected tests (docs/config-only change)"
         fi
