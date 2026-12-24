@@ -2363,6 +2363,32 @@ def test_native_ir_lowers_a_lease_acquisition(lower_to_ir):
     assert native == reference
 
 
+# `let a = await approval["charge"] { amount: 1 }` (item 246): the reference's
+# `_lower_let_approval` builds an `approval` step binding `a` at type
+# `Approval[C]` with its fields lowered in the pure stratum; the native body
+# and method readers had no arm for it and refused the component body.
+# The reference parser refuses `await approval[C]` inside a provide method
+# ("only allowed in a component activation body"), so the activation body is
+# the one shape with a reference IR to match.
+_APPROVAL_SOURCES = {
+    "body": """service O { fn ping() -> Int }
+component C provides o: O {
+  let a = await approval[charge] { amount: 1 }
+  provide o { fn ping() = 1 }
+}
+""",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_APPROVAL_SOURCES))
+def test_native_ir_lowers_an_approval(lower_to_ir, shape):
+    source = _APPROVAL_SOURCES[shape]
+    reference = compile_source(source)["components"][0]
+    native = json.loads(lower_to_ir(source))["components"][0]
+    assert "body" in native, (native.get("unlowered"), json.dumps(reference["body"]))
+    assert native == reference
+
+
 def test_native_ir_lowers_a_bound_witnessed_effect(lower_to_ir):
     reference = compile_source(_BOUND_WITNESSED_SOURCE)["components"][0]
     native = json.loads(lower_to_ir(_BOUND_WITNESSED_SOURCE))["components"][0]

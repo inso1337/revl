@@ -31815,6 +31815,39 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, pend, end, cx, provs, sc, hostSc, nacc)
   }
+  // `let <a> = await approval[<C>] { <fields> }` (item 246, `_lower_let_approval`):
+  // the `approval` step binds `a` at type `Approval[C]`, its capability the
+  // bracketed token spelled as written, and each field value lowered in order
+  if (atw(ts, i, "let") && atk(ts, i + 2, "=") && atw(ts, i + 3, "await")
+      && ati(ts, i + 4, "approval") && atk(ts, i + 5, "[")) {
+    let name = tkc(ts, i + 1).text
+    var k = i + 6
+    var capA = ""
+    while (k < end && !atk(ts, k, "]")) {
+      capA = capA.concat(tkc(ts, k).text)
+      k += 1
+    }
+    if (capA == "" || !atk(ts, k, "]") || !atk(ts, k + 1, "{")) { return cir_fail(ts, i) }
+    let fr = expr_at(ts, k + 1)
+    if (is_bad(fr.e)) { return cir_fail(ts, i) }
+    let afs = match fr.e { Rec(rc) => rc.fields, _ => [], }
+    var fj = ""
+    var fi = 0
+    while (fi < afs.length()) {
+      let fv = cir_expr(afs[fi].value, sc, hostSc, cx_at(cx, tkc(ts, k + 1).line))
+      if (!fv.ok) { return cir_fail(ts, i) }
+      let one = "[".concat(jstr(afs[fi].name)).concat(", ").concat(fv.js).concat("]")
+      fj = fj == "" ? one : fj.concat(", ").concat(one)
+      fi += 1
+    }
+    let safe = safe_name(name, sc, hostSc)
+    let sc2 = cir_bind_scope(sc, name, "Approval[".concat(capA).concat("]"), safe)
+    let step = "{\"step\": \"approval\", \"bind\": ".concat(jstr(safe))
+      .concat(", \"capability\": ").concat(jstr(capA))
+      .concat(", \"fields\": [").concat(fj).concat("]}")
+    let nacc = acc == "" ? step : acc.concat(", ").concat(step)
+    return cir_body(ts, fr.i, end, cx, provs, sc2, hostSc, nacc)
+  }
   // `let <l> = effect lease <cap> [ttl <d>] [uses <n>] undo <l>.revoke()`
   // (item 294, `_lower_lease_step`): a `let-effect` whose acquire is the
   // reserved `lease-acquire` node and whose undo is the own-handle
