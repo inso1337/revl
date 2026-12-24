@@ -100,7 +100,7 @@ const mode = process.env.BRIDGE_MODE
 const deadlineMs = process.env.BRIDGE_DEADLINE_MS ? Number(process.env.BRIDGE_DEADLINE_MS) : 0
 let attempts = 0
 let timer = null
-let secured = false
+let sent = false
 let answered = false
 function reply(line) {
   if (answered) return
@@ -125,10 +125,10 @@ function dial() {
       key: fs.readFileSync(process.env.BRIDGE_KEY),
       servername: process.env.BRIDGE_SERVERNAME || process.env.BRIDGE_HOST,
     })
-    s.on('secureConnect', () => { secured = true; s.write(request) })
+    s.on('secureConnect', () => { sent = true; s.write(request) })
   } else {
     s = net.connect(process.env.BRIDGE_SOCK)
-    s.on('connect', () => s.write(request))
+    s.on('connect', () => { sent = true; s.write(request) })
   }
   s.setEncoding('utf8')
   let buf = ''
@@ -140,13 +140,14 @@ function dial() {
     s.destroy()
     reply(buf + d.slice(0, i))
   })
-  // before the TLS handshake is done, 'error' follows and redials
-  s.on('end', () => { if (mode !== 'tcp' || secured) done({ ok: false, error: 'bridge peer closed the connection' }) })
-  s.on('error', () => {
+  // Once the request has started to go out, the provider may have run the call:
+  // sending it again could run it twice (issue #4259).
+  const lost = (why) => done({ ok: false, error: 'the provider was lost during the call, which may have run: ' + why })
+  // Before a TLS handshake is done, 'error' follows and redials.
+  s.on('end', () => { if (sent) lost('it closed the connection') })
+  s.on('error', (e) => {
     s.destroy()
-    // A TLS handshake failure (bad cert / wrong CA) is terminal — never retry it
-    // away as if the provider were merely still coming up.
-    if (mode === 'tcp' && secured) done({ ok: false, error: 'bridge tls stream error' })
+    if (sent) lost(e.code ?? 'connection error')
     else if (++attempts > 100) done({ ok: false, error: 'bridge connect failed' })
     else setTimeout(dial, 50) // provider may still be coming up
   })

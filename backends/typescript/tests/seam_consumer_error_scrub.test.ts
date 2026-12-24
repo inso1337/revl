@@ -208,7 +208,7 @@ describe('the consumer side of a seam failure', () => {
   it('gives a reply whole or says why not', async () => {
     const proxy = consumer(await hostileSeam())
     expect(proxy.lookup('x', '{"ok":true,"value":"a😀b"}')).toBe('a😀b')
-    expect(() => proxy.lookup('x', '{"ok":true,"va', 0, true)).toThrow('bridge peer closed the connection')
+    expect(() => proxy.lookup('x', '{"ok":true,"va', 0, true)).toThrow('the provider was lost during the call, which may have run: it closed')
     expect(() => proxy.lookup('x', '"@"', 2 ** 25)).toThrow('the reply of store.lookup is over 64 MB')
   }, 120000)
 
@@ -229,17 +229,25 @@ describe('the consumer side of a seam failure', () => {
 
 /** A provider that is hard to reach. LINK_MODE `tls` is a port forwarder whose
  *  target is still starting: it accepts three connections and closes them, then
- *  answers over TLS. `local` answers on a unix socket. */
+ *  answers over TLS. `local` answers on a unix socket, from LINK_WAIT ms on, and
+ *  `reset` closes there with part of the first request unread, then answers. The
+ *  count is of connections that carried a request: the proxy's idle one does not. */
 const LINK_PEER = `
 const fs = require('node:fs')
 const net = require('node:net')
 const tls = require('node:tls')
-const { LINK_MODE, LINK_AT, LINK_PEM } = process.env
+const { LINK_MODE, LINK_AT, LINK_PEM, LINK_WAIT } = process.env
 let n = 0
+let calls = 0
 const answer = (conn) => {
   let buf = ''
   conn.on('error', () => {})
-  conn.on('data', (d) => { buf += d; if (buf.endsWith('\\n')) conn.write('{"ok":true,"value":"reached"}\\n') })
+  conn.on('data', (d) => {
+    if (!buf) fs.writeFileSync(LINK_AT + '.calls', String(calls += 1))
+    if (LINK_MODE === 'reset' && calls === 1) return conn.destroy()
+    buf += d
+    if (buf.endsWith('\\n')) conn.write('{"ok":true,"value":"reached"}\\n')
+  })
 }
 const pem = LINK_MODE === 'tls' ? fs.readFileSync(LINK_PEM) : null
 const secure = pem && tls.createServer({ key: pem, cert: pem, ca: pem, requestCert: true }, answer)
@@ -249,8 +257,8 @@ const server = net.createServer((conn) => {
   if (secure) return n <= 3 ? conn.end() : secure.emit('connection', conn)
   answer(conn)
 })
-server.listen(secure ? { port: 0, host: '127.0.0.1' } : LINK_AT,
-  () => fs.writeFileSync(LINK_AT + '.up', String(server.address().port ?? '')))
+setTimeout(() => server.listen(secure ? { port: 0, host: '127.0.0.1' } : LINK_AT,
+  () => fs.writeFileSync(LINK_AT + '.up', String(server.address().port ?? 'local'))), Number(LINK_WAIT ?? 0))
 `
 
 async function appears(file: string): Promise<string> {
@@ -281,6 +289,26 @@ describe('the one-shot client and a provider that is hard to reach', () => {
     proxies.push(handle)
     expect(handle.proxy.lookup('x')).toBe('reached')
     expect(Number(fs.readFileSync(`${at}.count`, 'utf8'))).toBeGreaterThan(3)
+  }, 60000)
+
+  it('reaches a local provider that starts late', () => {
+    const at = socketPath()
+    linkPeer('local', at, { LINK_WAIT: '700' })
+    const handle = makeProxy('store', ['lookup'], at)
+    proxies.push(handle)
+    expect(fs.existsSync(at)).toBe(false)
+    expect(handle.proxy.lookup('x')).toBe('reached')
+  }, 60000)
+
+  it('does not send a request again once it has started to go out', async () => {
+    const at = socketPath()
+    linkPeer('reset', at)
+    await appears(`${at}.up`)
+    const handle = makeProxy('store', ['lookup'], at)
+    proxies.push(handle)
+    expect(() => handle.proxy.lookup('a'.repeat(400000)))
+      .toThrow('the provider was lost during the call, which may have run: E')
+    expect(fs.readFileSync(`${at}.calls`, 'utf8')).toBe('1')
   }, 60000)
 
   it('ends when its caller is killed before it has sent the whole request', async () => {

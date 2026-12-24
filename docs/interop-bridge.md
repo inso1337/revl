@@ -224,8 +224,10 @@ declared names on the way to the value and the expected type, not the data:
 
 A message is one line of UTF-8, and its size is not limited by the pipes and
 sockets that carry it. A ts consumer reads a reply of up to 64 MB; a longer one
-fails with ``the reply of store.get is over 64 MB``, and one that the provider did
-not finish with `bridge peer closed the connection` (issue #4247).
+fails with ``the reply of store.get is over 64 MB`` (issue #4247). It dials again
+while the provider is still coming up, and never once the request has started to
+go out: a connection that ends then fails the call with `the provider was lost
+during the call, which may have run` and the reason (issue #4259).
 
 The shape is self-describing: the case name travels in `$kind`, so a consumer
 rebuilds the native ADT (map `$kind` to the case constructor) without needing
