@@ -621,8 +621,8 @@ run`, and `--config` the config it ran with. Recover then:
    **A `--config` table that does not fit costs only the compensations that
    need it** (issue #4185). A component recovery boots (step 3) is not booted,
    nor what requires it, when a value in its table does not fit the declared
-   type, a list element included, or when a required field is missing, whichever
-   way the run was started. After `revl run` an undeclared field counts too;
+   type, a list element included, or is outside its declared bounds, or when a
+   required field is missing, whichever way the run was started. After `revl run` an undeclared field counts too;
    after `--placement`, which takes one, it is a note. The calls through them
    stay residue and the exit status is 1; every other compensation runs. An
    `error:` on stderr names the component and the field and says what stays
@@ -630,8 +630,9 @@ run`, and `--config` the config it ran with. Recover then:
    still owed. Values the run took with `--env` go in this table under the boot
    component's name. Everything else that does not fit is a `note:` naming the
    component, extern or field. A `null` or a table in an extern's own config,
-   where the type takes none, costs what calls that extern, unless recovery has
-   no component to boot. As in a run, a wrong scalar inside a record, a
+   where the type takes none, costs what calls that extern, directly or through
+   a function: such a call does not start. When recovery has no component to
+   boot it is only a note. As in a run, a wrong scalar inside a record, a
    `Map` or a variant's payload, or in an extern's own config, is not checked.
    Only a file that holds no table of tables is refused whole.
 2. **Loads the composition's emitted module without activating it**, through

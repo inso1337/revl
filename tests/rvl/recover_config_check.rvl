@@ -126,11 +126,17 @@ fn chain(more: Str, step: Str) -> Str {
   return hosts() + `
 type Box = { w: Int, t: Str }
 type Pace = Fast | Slow(Int)
-extern emission fn send(line: Str) -> Unit config { url: Str = "s-" } = @py { open("log", "a").write(str(_revl_config["url"]) + line + "\\n") }
+` + senders() + `
 service Where { fn url() -> Str }
 service Tickets { emission fn file(t: Str)  emission fn withdraw(t: Str) }
 service Notes { emission fn note(t: Str)  emission fn strike(t: Str) }
-boot component Env provides place: Where { config { url: Str }  provide place { fn url() = config.url } }
+boot component Env provides place: Where {
+  config {
+    url: Str, dir: Str under "./data" = "./data/a", mode: Str in ["hot", "cold"] = "hot",
+    n: Int in [1, 2] = 1, rate: Float in [0.5, 1.5] = 0.5
+  }
+  provide place { fn url() = config.url }
+}
 component Desk requires place: Where provides tickets: Tickets {
   config { prefix: Str, limit: Int = 4, tags: List[Int]${more} }
   provide tickets {
@@ -151,6 +157,17 @@ component Agent requires tickets: Tickets, notes: Notes {
   ${step}
   effect die()
 }`
+}
+
+// externs with a config of their own, one named by a Python keyword, and the
+// functions that call each after another crossing
+fn senders() -> Str {
+  return `
+extern emission fn half(line: Str) -> Int = @py { return open("log", "a").write("half-" + line + "\\n") }
+extern emission fn send(line: Str) -> Int config { url: Str = "s-" } = @py { return open("log", "a").write(str(_revl_config["url"]) + line + "\\n") }
+extern emission fn del(line: Str) -> Int config { url: Str = "d-" } = @py { return open("log", "a").write(str(_revl_config["url"]) + line + "\\n") }
+fn wipe(t: Str) -> Int { return half(t) + send(t) }
+fn drop(t: Str) -> Int { return half(t) + del(t) }`
 }
 
 // what the run given `table` and `--env` leaves, on either route
@@ -179,7 +196,15 @@ fn tables() -> List[List[Str]] {
     [desk(), "Log", "Log", "Log", door],
     ["{}", "Log", "Log", "Log", door],
     [both("{\"url\": 5}", "}"), "", "Log", "Log", "error: `Env` cannot boot: config field \"url\" expects Str"],
-    [both("{\"url\": \"u-\", \"uri\": \"hunter2\"}", "}"), "", "Log", "Desk Log", "the environment contract does not declare \"uri\""],
+    [both("{\"url\": \"u-\", \"uri\": \"hunter2\"}", "}"), "", "Log", "Desk Log", "uri"],
+    // within every bound, then outside each
+    [both(`{"url": "u-", "dir": "./data/b", "mode": "cold", "n": 2, "rate": 1.5}`, "}"), "Desk Log", "Desk Log", "Desk Log", ""],
+    [both(`{"url": "u-", "dir": "./hunter2"}`, "}"), "", "Log", "Log", "error: `Env` cannot boot: config field \"dir\" is outside its declared bounds"],
+    [both(`{"url": "u-", "dir": "./data/../hunter2"}`, "}"), "", "Log", "Log", "error: `Env` cannot boot: config field \"dir\" is outside its declared bounds"],
+    [both(`{"url": "u-", "mode": "hunter2"}`, "}"), "", "Log", "Log", "error: `Env` cannot boot: config field \"mode\" is outside its declared bounds"],
+    [both(`{"url": "u-", "n": 3}`, "}"), "", "Log", "Log", "error: `Env` cannot boot: config field \"n\" is outside its declared bounds"],
+    [both(`{"url": "u-", "rate": 2.5}`, "}"), "", "Log", "Log", "error: `Env` cannot boot: config field \"rate\" is outside its declared bounds"],
+    [both(`{"url": "u-", "n": "hunter2"}`, "}"), "", "Log", "Log", "error: `Env` cannot boot: config field \"n\" expects Int"],
     [`{"Env": {"url": "u-"}}`, "Log", "Log", "Log", "error: `Desk` cannot boot: missing required config field \"prefix\""],
     [`{"Env": {"url": "u-"}, "Desk": {"limit": 2}}`, "", "Log", "Log", "error: `Desk` cannot boot: missing required config field \"prefix\""],
     [both(u, `, "limit": "hunter2"}`), "", "Log", "Log", "error: `Desk` cannot boot: config field \"limit\" expects Int"],
@@ -271,23 +296,62 @@ test "a value the run had right and recovery has mistyped never reaches a compen
       if (odd != "") { failed = failed.concat([route + " " + odd]) }
     }
     // a run does not look at a scalar inside a table, so neither does recovery
-    assert ran_for(recover(files, typed(env, `, "m": {"a": "hunter2"}`))[3]) == "Desk Log"
+    for (inside of [`"m": {"a": "hunter2"}`, `"b": {"w": "hunter2", "t": "x"}`, `"b": {"w": 1}`, `"p": {"$kind": "Slow", "$value": "hunter2"}`]) {
+      let ran = recover(files, typed(env, ", " + inside))
+      if (ran[0] != "0" || ran_for(ran[3]) != "Desk Log") { failed = failed.concat([route + " " + inside]) }
+    }
   }
   assert failed == []
 }
 
-test "a compensation does not call an extern whose own config is mistyped" {
+test "a compensation that would call an extern whose own config is mistyped does not start" {
+  for (route of ["run", "placed"]) {
+    // the call, the extern whose config it reads, what the log says once it ran
+    for (c of [["send", "send", " s-T1"], ["wipe", "send", " half-T1 s-T1"], ["drop", "del", " half-T1 d-T1"]]) {
+      let files = chained(route, chain("", `emit tell("sent") compensate ${c[0]}("T1")`), desk())
+      let ran = recover(files, both(`{"url": "u-"}`, `}, "${c[1]}": {"url": null}`))
+      assert ran[0] == "1"
+      assert ran_for(ran[3]) == "Desk Log"
+      assert !contains(ran[3], "None") && !contains(ran[3], "half-")
+      assert contains(ran[2], `RESIDUE  ${c[0]}('T1')`)
+      assert contains(ran[1], "note: recovery does not call ") && contains(ran[1], "`" + c[0] + "`")
+      let again = recover(ran.slice(5, ran.length()), right())
+      assert again[0] == "0"
+      assert again[3] == ran[3] + c[2]
+    }
+  }
+}
+
+test "a scalar of the wrong type in an extern's own config is a note" {
   for (route of ["run", "placed"]) {
     let files = chained(route, chain("", `emit tell("sent") compensate send("T1")`), desk())
-    let ran = recover(files, both(`{"url": "u-"}`, `}, "send": {"url": null}`))
-    assert ran[0] == "1"
-    assert ran_for(ran[3]) == "Desk Log"
-    assert !contains(ran[3], "None")
-    assert contains(ran[2], "RESIDUE  send('T1')")
-    assert contains(ran[1], "recovery does not call `send` itself: correct the --config table and run it again")
-    let again = recover(ran.slice(5, ran.length()), right())
-    assert again[0] == "0"
-    assert again[3] == ran[3] + " s-T1"
+    let ran = recover(files, both(`{"url": "u-"}`, `}, "send": {"url": 5}`))
+    assert ran[0] == "0"
+    assert ran_for(ran[3]) == "Desk Log" && contains(ran[3], "5T1")
+    assert contains(ran[1], "note: config field `url` of `send` does not fit its type")
+  }
+}
+
+// Agent calls no service, so recovery boots no component
+fn alone(route: Str) -> List[Str] {
+  let source = hosts() + senders() + `
+component Idle { config { n: Int = 1 } }
+component Agent {
+  emit tell("sent") compensate send("T1")
+  effect die()
+}`
+  let run = ["run", "m.rvl", "--wal", "run.wal"]
+  if (route == "run") { return crashed(run, ["m.rvl", source]) }
+  return crashed(run.concat(["--placement", "p.json"]), ["m.rvl", source, "p.json",
+    `{"processes": {"idle": {"components": ["Idle"]}, "agent": {"components": ["Agent"]}}}`])
+}
+
+test "a recovery that boots no component notes a mistyped extern config and calls it" {
+  for (route of ["run", "placed"]) {
+    let ran = recover(alone(route), `{"send": {"url": null}}`)
+    assert ran[0] == "0"
+    assert ran[3] == "sent NoneT1"
+    assert contains(ran[1], "note: config field `url` of `send` does not fit its type")
   }
 }
 
