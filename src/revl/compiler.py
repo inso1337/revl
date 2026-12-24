@@ -23,6 +23,7 @@ from .admit_profile import enforce_source as _enforce_source
 from .realm_placeholders import bind as _bind_realm_placeholders
 from . import operator_text as _operator_text
 from .errors import RevlError
+from .errors import note_declaring_files as _note_declaring_files
 from .plain import plain as _plain
 from . import gen_types as _gen_types
 from .holes import refuse_admission
@@ -37,7 +38,8 @@ from .lower import IR_SCHEMA_REVISIONS, IR_TOPLEVEL_FIELDS, check_and_lower
 from .lower import _same_file_two_copies
 from .parser import ExternDecl, FnDecl, Parser, Program, ServiceDecl, TypeDecl, parse_text
 from .type_arity import check_declared_type_arity as _check_declared_type_arity
-from .typecheck import _BUILTIN_TYPE_NAMES, format_type, parse_type
+from .typecheck import (_BUILTIN_TYPE_NAMES, collect_tparams, format_type,
+                        parse_type)
 
 
 # issue #2547: the rule for files under `.revl/export/`, an
@@ -236,6 +238,24 @@ def _check_user_py_body_imports(program: Program, install_origin: bool) -> None:
 
 
 @dataclass
+class _ImportBinding:
+    """One name a `use` list binds in the importing file (issue #3831).
+
+    A file's namespace is its own declarations plus these. `local` is the word
+    the file writes (the alias, where one is given), `name` the word the used
+    module declares, `kind` the namespace the name lives in: "value" for a fn
+    or an extern, "type" for a type. The privacy pass rewrites `local`, inside
+    the importing file only, to whatever spelling the declaration ends up
+    with in the merged program."""
+    local: str
+    name: str
+    used: "_LoadedModule"
+    kind: str
+    line: int
+    path: str
+
+
+@dataclass
 class _LoadedModule:
     path: str
     dir: str
@@ -248,46 +268,74 @@ class _LoadedModule:
     named_types: set[str] = field(default_factory=set)
     named_externs: set[str] = field(default_factory=set)
     named_services: set[str] = field(default_factory=set)
-    # issue #1908: which module each name in `named_*` was imported FROM, so
-    # the privacy pass can keep *that* module's `pub` declaration bare for the
-    # callers that named it, rather than any module that happens to declare it.
-    named_from: dict[str, set[int]] = field(default_factory=dict)
     aliases: dict[str, "_LoadedModule"] = field(default_factory=dict)
-    # issue #3455: per-name import aliases `{ imported as local }`, as
-    # {local alias: (imported name, id of the module it was imported from)}.
-    # The imported declaration is bound under the alias in the merged
-    # namespace (see `_apply_module_privacy`).
-    named_aliases: dict[str, tuple[str, int]] = field(default_factory=dict)
+    # issue #3831: every fn, extern and type a `use` list binds here, in source
+    # order (see `_ImportBinding`). Which module each name was imported FROM
+    # (issue #1908) and the per-name aliases `{ imported as local }` (issue
+    # #3455) are read from these.
+    bindings: list[_ImportBinding] = field(default_factory=list)
     pure_dependencies: set[int] = field(default_factory=set)
 
 
 _TYPE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
-def _service_type_closure(module: "_LoadedModule", svc: ServiceDecl) -> list[int]:
-    """Indexes into `module.program.type_decls` of the public types `svc`'s
-    operations name, closed over the types those declarations name in turn
-    (issue #1899). Declaration order, so the merged table is deterministic."""
-    by_name = {decl.name: index
-               for index, decl in enumerate(module.program.type_decls)
-               if decl.public}
-    pending: list[str] = []
+def _service_type_closure(module: "_LoadedModule", svc: ServiceDecl,
+                          ) -> list[tuple["_LoadedModule", int]]:
+    """The public types `svc`'s operations name, each as (declaring module,
+    index into its `program.type_decls`), closed over the types those
+    declarations name in turn (issue #1899). `module`'s own come first, in
+    declaration order, so the merged table is deterministic.
+
+    Issue #3831: a name is read where it is written. A type the service's
+    module imported is the declaration its `use` named, not whichever
+    same-named type the merged program holds, so it is followed into the
+    module that declares it, and that declaration's own names are read
+    there."""
+    def declared(owner: "_LoadedModule", name: str):
+        for index, decl in enumerate(owner.program.type_decls):
+            if decl.name == name:
+                return (owner, index) if decl.public else None
+        return None
+
+    def resolve(owner: "_LoadedModule", name: str):
+        if any(decl.name == name for decl in owner.program.type_decls):
+            return declared(owner, name)
+        for binding in owner.bindings:
+            if binding.kind == "type" and binding.local == name:
+                return declared(binding.used, binding.name)
+        for used in owner.aliases.values():
+            if name in used.public_types:
+                return declared(used, name)
+        return None
+
+    pending: list[tuple[_LoadedModule, str]] = []
+
+    def names_in(owner: "_LoadedModule", annotation: str | None) -> None:
+        pending.extend((owner, name)
+                       for name in _TYPE_NAME.findall(annotation or ""))
+
     for method in svc.methods.values():
         for _pname, ptype in method.params:
-            pending.extend(_TYPE_NAME.findall(ptype or ""))
-        pending.extend(_TYPE_NAME.findall(method.returns or ""))
-    seen: set[int] = set()
+            names_in(module, ptype)
+        names_in(module, method.returns)
+    seen: set[tuple[int, int]] = set()
+    found: list[tuple[_LoadedModule, int]] = []
     while pending:
-        index = by_name.get(pending.pop())
-        if index is None or index in seen:
+        hit = resolve(*pending.pop())
+        if hit is None or (id(hit[0]), hit[1]) in seen:
             continue
-        seen.add(index)
-        decl = module.program.type_decls[index]
+        seen.add((id(hit[0]), hit[1]))
+        found.append(hit)
+        owner, index = hit
+        decl = owner.program.type_decls[index]
         for fld in decl.fields or ():
-            pending.extend(_TYPE_NAME.findall(fld.type or ""))
+            names_in(owner, fld.type)
         for case in decl.cases or ():
-            pending.extend(_TYPE_NAME.findall(case.payload or ""))
-    return sorted(seen)
+            names_in(owner, case.payload)
+    own = sorted(index for owner, index in found if owner is module)
+    return ([(module, index) for index in own]
+            + [hit for hit in found if hit[0] is not module])
 
 
 def escaping_use_path(path: str) -> bool:
@@ -912,7 +960,8 @@ class _ModuleLoader:
                 if use.names is not None:
                     for name in use.names:
                         self._import_named(module, used, name, use.line,
-                                           alias=use.aliases.get(name))
+                                           alias=use.aliases.get(name),
+                                           use=use)
                     self._refuse_import_declared_locally(module, used, use)
                 else:
                     if use.alias in module.aliases:
@@ -935,17 +984,28 @@ class _ModuleLoader:
         local one without a word, so every call in the module reached it and
         the imported one was unreachable. Refused at the local declaration, the
         way a duplicate is. `use ... as alias` lists no names and is not
-        affected."""
+        affected.
+
+        Issue #3831: an ALIAS that names a type is refused the same way when
+        the importing module declares a type of that name. The alias is that
+        file's word for the import and no declaration is renamed to it, so
+        the file's own type would stand in for the import without a word."""
         # issue #3455: an aliased import binds the ALIAS locally, so the local
         # declaration it collides with is the alias, not the imported name.
-        imported = [(name, use.aliases.get(name, name)) for name in use.names
-                    if name in used.public_fns or name in used.public_externs]
-        if not imported:
+        values = {use.aliases.get(name, name) for name in use.names
+                  if name in used.public_fns or name in used.public_externs}
+        aliased_types = {use.aliases[name] for name in use.names
+                         if name in use.aliases and name in used.public_types
+                         and name not in used.public_fns}
+        if not values and not aliased_types:
             return
+        program = importer.program
         local = sorted(
-            (decl.line, decl.name)
-            for decl in list(importer.program.fn_decls) + list(importer.program.externs)
-            if decl.name in {local for _, local in imported})
+            [(decl.line, decl.name)
+             for decl in list(program.fn_decls) + list(program.externs)
+             if decl.name in values]
+            + [(decl.line, decl.name) for decl in program.type_decls
+               if decl.name in aliased_types])
         if local:
             line, name = local[0]
             raise RevlError(
@@ -953,32 +1013,57 @@ class _ModuleLoader:
                 f"`{name}` is imported from {use.path} on line {use.line} and "
                 f"declared on line {line}; rename one of them")
 
+    def _bind_import(self, importer: _LoadedModule, used: _LoadedModule,
+                     name: str, local: str, kind: str, line: int,
+                     use) -> None:
+        """Record that `importer` binds `local` to `used`'s `name`, refusing
+        the one shape in which a file sees two declarations under one word:
+        the same local name imported from two modules (issue #3831). Every
+        other pair of same-named `pub` declarations is scoped to its importers
+        by `_apply_module_privacy`. A fn and an extern share a namespace; a
+        type has its own. Two byte-identical copies of one module are one
+        module (roadmap 394), so importing a name from both is not a clash.
+        One module's declaration imported twice under one word is not a clash
+        either; two of its declarations under one word are."""
+        for prior in importer.bindings:
+            if prior.local != local or prior.kind != kind:
+                continue
+            if (prior.name == name
+                    and _same_loaded_module_copy(self, prior.used, used)):
+                continue
+            other = _unbound_name(importer.program, local, kind)
+            raise RevlError(
+                importer.path, line,
+                _two_imports_sentence(local, f"{prior.path} on line {prior.line}",
+                                      f"{use.path} on line {line}", name, other),
+                code="G1", category="binding",
+                fix=_use_line_renaming(use, name, other),
+                plain=_plain("G1", "two_imports", local))
+        importer.bindings.append(
+            _ImportBinding(local, name, used, kind, line, use.path))
+
     def _import_named(self, importer: _LoadedModule, used: _LoadedModule,
-                      name: str, line: int, alias: str | None = None) -> None:
+                      name: str, line: int, alias: str | None = None,
+                      use=None) -> None:
         # issue #3455: `use "m.rvl" { Header as HttpHeader }` binds the imported
-        # declaration under the ALIAS in the merged namespace, so every scope
-        # table records the alias, not the original name; the original module's
-        # declaration is renamed to the alias by `_apply_module_privacy`.
+        # declaration under the ALIAS in the importing file, so that file's
+        # scope tables record the alias. The declaration keeps its own name:
+        # `_apply_module_privacy` rewrites the alias inside the importing file
+        # to the spelling the declaration has in the merged program (#3831).
         local = alias if alias is not None else name
         if name in used.public_fns:
+            self._bind_import(importer, used, name, local, "value", line, use)
             importer.named_fns.add(local)
-            importer.named_from.setdefault(local, set()).add(id(used))
-            if alias is not None:
-                importer.named_aliases[alias] = (name, id(used))
             importer.pure_dependencies.add(id(used))
             return
         if name in used.public_types:
+            self._bind_import(importer, used, name, local, "type", line, use)
             importer.named_types.add(local)
-            importer.named_from.setdefault(local, set()).add(id(used))
-            if alias is not None:
-                importer.named_aliases[alias] = (name, id(used))
             importer.pure_dependencies.add(id(used))
             return
         if name in used.public_externs:
+            self._bind_import(importer, used, name, local, "value", line, use)
             importer.named_externs.add(local)
-            importer.named_from.setdefault(local, set()).add(id(used))
-            if alias is not None:
-                importer.named_aliases[alias] = (name, id(used))
             importer.pure_dependencies.add(id(used))
             return
         if name in used.services:
@@ -1181,6 +1266,42 @@ def _module_source_text(loader: _ModuleLoader,
     return loader.disk_reads.get(path)
 
 
+def _unbound_name(program: Program, local: str, kind: str) -> str:
+    """A name to suggest in place of `local` that the file does not already
+    bind: `OtherCtx` for a type, `other_ind` for a fn or an extern, numbered
+    when a `use` list or a declaration of the file has that word."""
+    bound = {use.aliases.get(name, name)
+             for use in program.uses if use.names is not None
+             for name in use.names}
+    bound |= {decl.name
+              for decl in (list(program.fn_decls) + list(program.externs)
+                           + list(program.type_decls) + list(program.services))}
+    base = f"Other{local}" if kind == "type" else f"other_{local}"
+    candidate, number = base, 1
+    while candidate in bound:
+        number += 1
+        candidate = f"{base}{number}"
+    return candidate
+
+
+def _two_imports_sentence(local: str, first: str, second: str, name: str,
+                          other: str) -> str:
+    """The refusal of one word that names two imported declarations, with the
+    rewrite: `first` and `second` say where each import is written."""
+    return (f"`{local}` is imported from {first} and from {second}; give one "
+            f"of them another name in its `use` list: `{name} as {other}`")
+
+
+def _use_line_renaming(use, name: str, other: str) -> str:
+    """The `use` line as written, with `name` imported as `other` and every
+    other name of the list kept."""
+    names = [f"{item} as {other}" if item == name
+             else f"{item} as {use.aliases[item]}" if item in use.aliases
+             else item
+             for item in use.names]
+    return f'use "{use.path}" {{ {", ".join(names)} }}'
+
+
 def _same_loaded_module_copy(loader: _ModuleLoader,
                              left: _LoadedModule,
                              right: _LoadedModule) -> bool:
@@ -1241,15 +1362,8 @@ def _canonicalize_identical_module_copies(
     for module in modules:
         module.aliases = {name: canonical(used)
                           for name, used in module.aliases.items()}
-        module.named_from = {
-            name: {id(canonical(by_id[owner])) for owner in owners}
-            for name, owners in module.named_from.items()
-        }
-        # issue #3455: alias imports record the owning module too
-        module.named_aliases = {
-            alias: (original, id(canonical(by_id[owner])))
-            for alias, (original, owner) in module.named_aliases.items()
-        }
+        for binding in module.bindings:
+            binding.used = canonical(binding.used)
         module.pure_dependencies = {
             id(canonical(by_id[dependency]))
             for dependency in module.pure_dependencies
@@ -1358,6 +1472,7 @@ def compile_source(source: str, filename: str = "<string>",
     Extern names are unique after lowering, so each name has one declaration
     source in this map.
     """
+    _note_declaring_files({})  # no table of an earlier compile (errors.py)
     if manifest is None and not modules:
         rule = _export_rule()
         if rule is not None and rule.applies(profile):
@@ -1650,6 +1765,7 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
                    closed_world: bool = False,
                    cache_dir: str | None = None) -> dict:
     """One compile, exactly as the caller asked: `compile_files` above."""
+    _note_declaring_files({})  # no table of an earlier compile (errors.py)
     # item 426 S4: resolve the per-root profile map keyed by abspath. Every root
     # in `paths` gets an entry: its own profile from `profiles` (looked up by the
     # given spelling or its abspath) or, failing that, the single `profile`
@@ -1785,10 +1901,11 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     # from, an `as` alias's whole interface, a root module's own declaration —
     # so two modules that each define a private `Ctx` (or `contains`) co-compile
     # and a `use {dedent}`-then-local-`rstrip` no longer collides, while a
-    # genuine duplicate of an imported or root `pub` name still refuses. A `pub`
+    # genuine duplicate of a root `pub` name still refuses. A `pub`
     # name only `use`d modules declare is module-scoped too, exactly like a
     # private one, and `use "./a.rvl" { label }` resolves to a.rvl's `label`
-    # (issue #1908). See _apply_module_privacy.
+    # (issue #1908), in the importing file and in no other (issue #3831).
+    # See _apply_module_privacy.
     # Issue #1899: a service imported on its own brings the record and variant
     # types its operations name. Importing only `Store` does not make its
     # module a pure dependency, so before this none of that module's types
@@ -1802,21 +1919,42 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     # the privacy pass's type namespace, so a caller's own private type of the
     # same name is renamed apart exactly as it is against an imported `fn`'s
     # module.
+    #
+    # Issue #3831: the service's module is read as a file like any other. A
+    # type its signatures name through that module's own `use` is the
+    # declaration that `use` named: carried from its module when that module
+    # is not merged, and otherwise a claim on the bare spelling (`claims`), so
+    # a signature of the composition is spelled the same whatever else the
+    # program imports. `lent` are the modules outside the merge that lend a
+    # service or a type; the privacy pass binds their imports too.
     carried: list[tuple[_LoadedModule, int]] = []
+    claims: dict[str, set[int]] = {}
+    lent: list[_LoadedModule] = []
+    # (service's module, service, root file that brought it, `use` path)
+    composed: list[tuple[_LoadedModule, ServiceDecl, _LoadedModule, str]] = [
+        (module, svc, module, "") for module in root_modules
+        for svc in module.program.services]
     for module in root_modules:
         for use in module.program.uses:
             if use.names is None:
                 continue
             used = loader.load(loader.resolve_use(module.dir, module.path, use))
-            if id(used) in included_ids:
-                continue  # its types are merged with the rest of its module
-            for name in use.names:
-                svc = used.services.get(name)
-                if svc is None:
-                    continue
-                for index in _service_type_closure(used, svc):
-                    if (used, index) not in carried:
-                        carried.append((used, index))
+            composed.extend((used, used.services[name], module, use.path)
+                            for name in use.names if name in used.services)
+    # which service brought each carried type, for the duplicate report
+    carried_by: dict[tuple[int, int], tuple] = {}
+    for used, svc, root, use_path in composed:
+        for owner, index in _service_type_closure(used, svc):
+            if id(owner) in included_ids:
+                # merged with the rest of its module
+                claims.setdefault(owner.program.type_decls[index].name,
+                                  set()).add(id(owner))
+            elif (owner, index) not in carried:
+                carried.append((owner, index))
+                carried_by[(id(owner), index)] = (svc.name, used, root, use_path)
+        for owner in [used] + [owner for owner, _ in carried]:
+            if id(owner) not in included_ids and owner not in lent:
+                lent.append(owner)
     # Which modules are the composition's own (`root_modules`) and which are
     # merely reached through a `use`. The tests merge below needs the
     # distinction: a test that NAMES a component rides with the composition,
@@ -1831,7 +1969,8 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     # included module declares `pub` is left out: that body is missing an
     # import, not reaching into another module's implementation.
     merged.module_private = _module_private_spellings(included, root_ids)
-    _apply_module_privacy(included, carried, root_ids)
+    merged.duplicate_advice = _apply_module_privacy(
+        included, carried, root_ids, claims, lent, carried_by)
 
     for module in included:
         for index, decl in enumerate(module.program.type_decls):
@@ -1970,8 +2109,10 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
                      | set(module.named_fns)
                      | (all_externs - hidden))
         blocks_scope = (all_fns | all_externs) - hidden
+        # issue #3831: the name written after the alias, to the spelling its
+        # declaration has in the merged program
         alias_fns = {
-            alias: set(used.public_fns)
+            alias: {name: fn.name for name, fn in used.public_fns.items()}
             for alias, used in module.aliases.items()
         }
         for fn in module.program.fn_decls:
@@ -2370,13 +2511,15 @@ def _public_type_names(module: _LoadedModule) -> set[str]:
 def _imported_bare_names(included: list[_LoadedModule]) -> dict[str, set[int]]:
     """{bare name: {id(module) it was imported from}} for the names the included
     modules reach OUT of their own module — what `use "./m.rvl" { name }` names,
-    and every public name of a module `use`d `as` an alias, which the importing
-    module calls by bare name (`alias_fns`: `alias.fn(args)` lowers to a call of
-    the bare `fn`, item 230)."""
+    and every public name of a module `use`d `as` an alias (`alias.fn(args)`
+    lowers to a call of the module's `fn`, item 230, and its types are written
+    bare)."""
     reaches: dict[str, set[int]] = {}
     for module in included:
-        for name, sources in module.named_from.items():
-            reaches.setdefault(name, set()).update(sources)
+        # by the name the used module declares: an alias is the importing
+        # file's own word for it (issue #3831)
+        for binding in module.bindings:
+            reaches.setdefault(binding.name, set()).add(id(binding.used))
         for used in module.aliases.values():
             for name in _public_val_names(used) | _public_type_names(used):
                 reaches.setdefault(name, set()).add(id(used))
@@ -2393,9 +2536,198 @@ def _two_copies_of_one_module(owner_ids: list[int], by_id: dict[int, _LoadedModu
                for index, a in enumerate(paths) for b in paths[index + 1:])
 
 
+def _bare_views(included: list[_LoadedModule], root_ids: set[int], kind: str,
+                carried: list | None = None) -> dict[int, dict[str, set[int]]]:
+    """{id(file): {bare name: {id(module) whose declaration the name can mean
+    there}}} for one namespace, `kind` "value" (fns and externs) or "type"
+    (issue #3831). A file can write a name bare for its own declaration and for
+    what a `use` list binds under that name. A type of a module used `as` an
+    alias is written bare too (only its fns are qualified). The root files are
+    one composition and count as one file: they share their declarations and
+    their imports, and the types an imported service carries. A name with two
+    ids in one file's view is a name that file sees twice."""
+    def declared(module: _LoadedModule) -> list[str]:
+        program = module.program
+        if kind == "type":
+            return [decl.name for decl in program.type_decls]
+        return [decl.name for decl in list(program.fn_decls) + list(program.externs)]
+
+    shared: dict[str, set[int]] = {}
+    views: dict[int, dict[str, set[int]]] = {}
+    for module in included:
+        view: dict[str, set[int]] = shared if id(module) in root_ids else {}
+        own = declared(module)
+        for name in own:
+            view.setdefault(name, set()).add(id(module))
+        for binding in module.bindings:
+            if binding.kind == kind:
+                view.setdefault(binding.local, set()).add(id(binding.used))
+        if kind == "type":
+            for used in module.aliases.values():
+                for name in used.public_types:
+                    if name not in own:
+                        view.setdefault(name, set()).add(id(used))
+        views[id(module)] = view
+    if kind == "type":
+        for used, index in carried or ():
+            shared.setdefault(used.program.type_decls[index].name,
+                              set()).add(id(used))
+    return views
+
+
+def _refuse_alias_seen_twice(included: list[_LoadedModule],
+                             root_ids: set[int]) -> None:
+    """Refuse a file in which an import alias names a second declaration too
+    (issue #3831). An alias `{ imported as local }` is the importing file's
+    word and no declaration is renamed to it, so lowering's duplicate report
+    never sees the clash. One file's two `use` lists and its own declarations
+    are settled by the loader (`_bind_import`,
+    `_refuse_import_declared_locally`). What is left is seen only across
+    files: the root files are one composition and count as one file, and a
+    type of a module used `as` an alias is written bare."""
+    def where(file: _LoadedModule, line: int, importer: _LoadedModule) -> str:
+        if file is importer:
+            return f"line {line}"
+        return f"line {line} of {relpath_or_abs(file.path)}"
+
+    roots = [module for module in included if id(module) in root_ids]
+    for kind in ("value", "type"):
+        for module in included:
+            files = roots if id(module) in root_ids else [module]
+            for binding in module.bindings:
+                if binding.kind != kind or binding.local == binding.name:
+                    continue
+                local = binding.local
+                other = _unbound_name(module.program, local, kind)
+                rename = f"`{binding.name} as {other}`"
+                here = f"{binding.path} on line {binding.line}"
+                for file in files:
+                    for prior in file.bindings:
+                        if (prior.kind != kind or prior.local != local
+                                or (prior.used is binding.used
+                                    and prior.name == binding.name)):
+                            continue
+                        raise RevlError(
+                            module.path, binding.line,
+                            _two_imports_sentence(
+                                local,
+                                f"{prior.path} on "
+                                + where(file, prior.line, module),
+                                here, binding.name, other),
+                            code="G1", category="binding",
+                            plain=_plain("G1", "two_imports", local))
+                    program = file.program
+                    declared = (program.type_decls if kind == "type" else
+                                list(program.fn_decls) + list(program.externs))
+                    for decl in declared:
+                        if decl.name != local:
+                            continue
+                        raise RevlError(
+                            module.path, binding.line,
+                            f"`{local}` is imported from {here} and declared "
+                            f"on {where(file, decl.line, module)}; give the "
+                            f"import another name in its `use` list: {rename}",
+                            code="G1", category="binding",
+                            plain=_plain("G1", "import_and_own", local))
+                    if kind != "type":
+                        continue
+                    for use in program.uses:
+                        used = file.aliases.get(use.alias) if use.names is None else None
+                        if (used is None or used is binding.used
+                                or local not in used.public_types):
+                            continue
+                        raise RevlError(
+                            module.path, binding.line,
+                            _two_imports_sentence(
+                                local,
+                                f"{use.path} on "
+                                + where(file, use.line, module),
+                                here, binding.name, other),
+                            code="G1", category="binding",
+                            plain=_plain("G1", "two_imports", local))
+
+
+def _duplicate_advice(name: str, kind: str, views: dict[int, dict[str, set[int]]],
+                      included: list[_LoadedModule],
+                      root_ids: set[int]) -> tuple[str, str] | None:
+    """(hint, fix) for a duplicate of `name` that is left standing because one
+    file sees two of its declarations, when a `use` list brought one of them
+    there: that import can take another name (issue #3831). The root files
+    count as one file, so each import is cited with the file it is written
+    in. None when no import is involved: two declarations are then renamed
+    where they are declared."""
+    roots = [module for module in included if id(module) in root_ids]
+    for module in included:
+        if len(views.get(id(module), {}).get(name, ())) < 2:
+            continue
+        files = roots if id(module) in root_ids else [module]
+        imports = [(file, binding) for file in files for binding in file.bindings
+                   if binding.local == name and binding.kind == kind]
+        if not imports:
+            continue
+        file, binding = imports[-1]
+        use = next((use for use in file.program.uses
+                    if use.names is not None and use.line == binding.line
+                    and binding.name in use.names), None)
+        if use is None:
+            continue
+        other = _unbound_name(file.program, name, kind)
+
+        def cite(pair) -> str:
+            cited, bound = pair
+            return (f"{bound.path} on line {bound.line} of "
+                    f"{relpath_or_abs(cited.path)}")
+
+        first = next((pair for pair in imports
+                      if pair[1].used is not binding.used), None)
+        if first is not None:
+            hint = _two_imports_sentence(name, cite(first), cite(imports[-1]),
+                                         binding.name, other)
+        else:
+            hint = (f"`{name}` is imported from {cite(imports[-1])}; give the "
+                    f"import another name in its `use` list: "
+                    f"`{binding.name} as {other}`")
+        return hint, _use_line_renaming(use, binding.name, other)
+    return None
+
+
+def _carried_duplicate_advice(name: str, carried: list,
+                              carried_by: dict) -> tuple[str, str] | None:
+    """(hint, fix) for a duplicate of the type `name` in which one side came
+    with a service imported by name (issue #3831). The composition never
+    wrote a `use` of that type, and the report names its declaring file, so
+    the hint says which service brought it. A carried type keeps the name it
+    is declared under; imported under an alias it is merged with its module
+    and told apart from the other declaration."""
+    for used, index in carried:
+        brought = carried_by.get((id(used), index))
+        if brought is None or used.program.type_decls[index].name != name:
+            continue
+        service, lender, root, use_path = brought
+        where = relpath_or_abs(used.path)
+        if used is lender and use_path:
+            path = use_path
+        else:
+            path = os.path.relpath(used.path, root.dir).replace(os.sep, "/")
+            if not path.startswith("."):
+                path = "./" + path
+        other = _unbound_name(root.program, name, "type")
+        fix = f'use "{path}" {{ {name} as {other} }}'
+        hint = (f"service `{service}` of {relpath_or_abs(lender.path)} names "
+                f"the `{name}` of {where}, which comes with it; to keep "
+                f"that `{name}` beside the other, import it under another "
+                f"name in {relpath_or_abs(root.path)}: `{fix}`")
+        return hint, fix
+    return None
+
+
 def _pub_names_to_scope(owners: dict[str, set[int]], by_id: dict[int, _LoadedModule],
                         reaches: dict[str, set[int]], root_ids: set[int],
-                        publics) -> dict[str, set[int]]:
+                        publics,
+                        views: dict[int, dict[str, set[int]]] | None = None,
+                        claims: dict[str, set[int]] | None = None,
+                        left: list[str] | None = None,
+                        ) -> dict[str, set[int]]:
     """{name: {id(module) that keeps the bare spelling}} for every `pub` name
     this pass must give module scope to (issue #1908).
 
@@ -2416,19 +2748,54 @@ def _pub_names_to_scope(owners: dict[str, set[int]], by_id: dict[int, _LoadedMod
     When exactly one claim stands — the ordinary "one module exports `label`,
     another module happens to use that name internally" — every other `pub`
     owner is renamed apart like a private one, and `use "./a.rvl" { label }`
-    resolves to a.rvl's `label` (issue #1908). When more than one stands — two
-    roots, a name two modules are both imported for — no side is renamed, the
-    bare spelling is genuinely claimed twice, and the duplicate report naming
-    both files is the answer."""
+    resolves to a.rvl's `label` (issue #1908).
+
+    Issue #3831: when more than one stands, the name is scoped to the files
+    that import it, as long as no single file sees two of the declarations
+    (`views`, from `_bare_views`). A root's own declaration and a carried type
+    cannot move, so at most one of those may exist; it keeps the bare spelling.
+    Failing one, the declaration the root files write by that name keeps it
+    when there is exactly one such, else the one the composition names
+    (`claims`), so the composition's own names do not
+    change when a module deeper in the program imports a same-named export of
+    another module. Every other owner is renamed apart, and each importing file is
+    rewritten to the spelling of the declaration it named
+    (`_apply_module_privacy`). Where a file does see two (two roots, a root
+    declaration beside an import of the name, a type of two modules used `as`
+    aliases) no side is renamed and the duplicate report naming both files is
+    the answer. One name bound by two `use` lists of a file never reaches this
+    pass: the loader refuses it (`_bind_import`).
+
+    `claims` maps a name to the modules whose declaration the composition
+    itself names: what the root files import, under an alias too, and the
+    types a service signature of the composition names. `left` collects the
+    names left as duplicates."""
+    views = views or {}
     scoped: dict[str, set[int]] = {}
     for name, owner_ids in owners.items():
         pub_ids = [i for i in owner_ids if i in by_id and name in publics(by_id[i])]
-        if len(pub_ids) < 2 or _two_copies_of_one_module(pub_ids, by_id):
+        carried_ids = {i for i in owner_ids if i not in by_id}
+        if (len(pub_ids) + len(carried_ids) < 2
+                or _two_copies_of_one_module(pub_ids, by_id)):
             continue
-        bare = {i for i in pub_ids if i in reaches.get(name, ()) or i in root_ids}
-        bare |= {i for i in owner_ids if i not in by_id}
-        if len(bare) <= 1:
-            scoped[name] = bare
+        fixed = {i for i in pub_ids if i in root_ids} | carried_ids
+        bare = fixed | {i for i in pub_ids if i in reaches.get(name, ())}
+        if len(bare) > 1 and (len(fixed) > 1
+                              or any(len(view.get(name, ())) > 1
+                                     for view in views.values())):
+            if left is not None:
+                left.append(name)
+            continue
+        if not fixed:
+            # the one declaration the root files write by this name, else the
+            # one the composition names at all, else the one that is imported
+            written = {i for root in root_ids
+                       for i in views.get(root, {}).get(name, ())}
+            for holders in (written, (claims or {}).get(name, set()), bare):
+                if len(holders & set(pub_ids)) == 1:
+                    fixed = holders & set(pub_ids)
+                    break
+        scoped[name] = fixed
     return scoped
 
 
@@ -2461,7 +2828,11 @@ def _module_private_spellings(included: list[_LoadedModule],
 
 def _apply_module_privacy(included: list[_LoadedModule],
                           carried: list | None = None,
-                          root_ids: set[int] | None = None) -> None:
+                          root_ids: set[int] | None = None,
+                          claims: dict[str, set[int]] | None = None,
+                          lent: list[_LoadedModule] | None = None,
+                          carried_by: dict | None = None,
+                          ) -> dict[tuple[str, str], tuple[str, str]]:
     """Namespace every module-private top-level declaration (roadmap 228).
 
     The merged program flattens the included modules into one flat table keyed
@@ -2487,11 +2858,28 @@ def _apply_module_privacy(included: list[_LoadedModule],
     lowering's name-keyed tables then checked one module's body against the
     other's types (`'Red' is not a case of 'Size'`), so a file importing neither
     could not be built at all. A `pub` name two included modules both declare is
-    therefore renamed apart here as well, unless the merged program genuinely
-    claims the bare spelling more than once: the module a name is `use`d FROM,
-    a root module's own declaration, and a spelling this pass cannot rewrite.
-    Where more than one such claim stands, nothing is renamed and the duplicate
-    report — naming both files — stays the answer.
+    therefore renamed apart here as well. With one claim on the bare spelling
+    (the module a name is `use`d FROM, a root module's own declaration, a
+    spelling this pass cannot rewrite) that claim keeps it.
+
+    Issue #3831: with more than one claim the name is scoped to the files that
+    import it. Two modules that each imported a same-named export of a
+    different module used to make the whole program a duplicate, though no
+    file saw both. Now each declaration takes its own spelling and every
+    importing file is rewritten to the spelling of the declaration its `use`
+    named (`_bind_imports_to_spellings`), a name written after a module alias
+    included (`fn_alias_scopes`). Nothing is renamed, and the duplicate report
+    naming both files stays the answer, only where one file sees two of the
+    declarations (`_pub_names_to_scope`).
+
+    An import alias is rewritten the same way, in the file that writes it,
+    and renames no declaration. `claims` are the types the composition's
+    service signatures name (they keep the bare spelling where one module
+    claims it), `lent` the modules outside `included` that lend a service or
+    a carried type: their imports are bound to the merged spellings too.
+
+    Returns {(namespace, name): (hint, fix)} for the duplicates left standing
+    that an import alias would resolve, for the duplicate report to carry.
     """
     # roadmap 393 (revl-harness F-H39.2): a clashing private EXTERN is not a
     # genuinely-local helper the way a private fn is. A private fn has its own
@@ -2529,37 +2917,201 @@ def _apply_module_privacy(included: list[_LoadedModule],
     # rewritten below.
     by_id = {id(module): module for module in included}
     root_ids = root_ids or set()
+    _refuse_alias_seen_twice(included, root_ids)
     reaches = _imported_bare_names(included)
-    scoped_vals = _pub_names_to_scope(val_owners, by_id, reaches, root_ids,
-                                      _public_val_names)
-    scoped_types = _pub_names_to_scope(type_owners, by_id, reaches, root_ids,
-                                       _public_type_names)
+    val_views = _bare_views(included, root_ids, "value")
+    type_views = _bare_views(included, root_ids, "type", carried)
+    left_vals: list[str] = []
+    left_types: list[str] = []
+    # what the composition itself names: the root files' imports, and the
+    # types its service signatures name
+    by_roots = _imported_bare_names(
+        [module for module in included if id(module) in root_ids])
+    type_claims = {name: set(ids) for name, ids in by_roots.items()}
+    for name, ids in (claims or {}).items():
+        type_claims.setdefault(name, set()).update(ids)
+    scoped_vals = _pub_names_to_scope(
+        val_owners, by_id, reaches, root_ids, _public_val_names,
+        val_views, by_roots, left_vals)
+    scoped_types = _pub_names_to_scope(
+        type_owners, by_id, reaches, root_ids, _public_type_names,
+        type_views, type_claims, left_types)
+    advice: dict[tuple[str, str], tuple[str, str]] = {}
+    for kind, names, views in (("value", left_vals, val_views),
+                               ("type", left_types, type_views)):
+        for name in names:
+            found = _duplicate_advice(name, kind, views, included, root_ids)
+            if found is None and kind == "type":
+                found = _carried_duplicate_advice(name, carried or [],
+                                                  carried_by or {})
+            if found is not None:
+                advice[(kind, name)] = found
 
-    # issue #3455: `{ imported as local }` binds the imported declaration
-    # under the alias in the merged namespace, whatever else collides with
-    # its original name: the rename below is the binding.
-    alias_renames: dict[tuple[int, str], str] = {}
-    for module in included:
-        for alias, (original, owner_id) in module.named_aliases.items():
-            if owner_id in by_id:
-                alias_renames[(owner_id, original)] = alias
-
+    # The spelling every declaration takes in the merged program, worked out
+    # for all modules before any is rewritten (issue #3831): an importing file
+    # is rewritten to the spelling of the declaration it named, which may sit
+    # in a module later in `included`. An alias `{ imported as local }` (issue
+    # #3455) is the importing file's word, rewritten in that file like any
+    # other import, and no declaration is renamed TO it.
+    #
+    # A declaration some file imports under an alias always takes the
+    # per-module spelling, also when the composition names it. The alias is
+    # rewritten to the declaration's spelling inside a file that may bind the
+    # declared word itself (`use { ind as pad }` beside `let ind = ...`, a
+    # parameter `ind`, the `result` an `ensures` clause binds), and a
+    # spelling the author can write would be captured by that binding. The
+    # shadow check of the rewrite reads the word the file wrote, so the word
+    # it writes in its place must be one no source binding holds.
+    aliased = {(id(binding.used), binding.kind == "type", binding.name)
+               for module in included for binding in module.bindings
+               if binding.local != binding.name}
+    renames: list[tuple[dict[str, str], dict[str, str]]] = []
     for idx, module in enumerate(included):
         program = module.program
         val_renames: dict[str, str] = {}
         type_renames: dict[str, str] = {}
         for decl in list(program.fn_decls) + list(program.externs):
-            if (id(module), decl.name) in alias_renames:
-                val_renames[decl.name] = alias_renames[(id(module), decl.name)]
-            elif _module_scopes_apart(decl, module, val_owners, scoped_vals):
+            if (_module_scopes_apart(decl, module, val_owners, scoped_vals)
+                    or (id(module), False, decl.name) in aliased):
                 val_renames[decl.name] = f"{decl.name}__m{idx}"
         for decl in program.type_decls:
-            if (id(module), decl.name) in alias_renames:
-                type_renames[decl.name] = alias_renames[(id(module), decl.name)]
-            elif _module_scopes_apart(decl, module, type_owners, scoped_types):
+            if (_module_scopes_apart(decl, module, type_owners, scoped_types)
+                    or (id(module), True, decl.name) in aliased):
                 type_renames[decl.name] = f"{decl.name}__m{idx}"
+        renames.append((val_renames, type_renames))
+    spelled = {id(module): renames[idx] for idx, module in enumerate(included)}
+    # A name only one module declares is also written with no `use`, where
+    # the program lets it resolve bare: a `pub` type anywhere, an extern, a fn
+    # from a test or a component. When an alias moved that declaration off
+    # its bare spelling, those files are rewritten to follow it.
+    ambient: tuple[dict[str, str], dict[str, str]] = ({}, {})
+    for idx, module in enumerate(included):
+        for kind, owners in ((0, val_owners), (1, type_owners)):
+            for name, spelling in renames[idx][kind].items():
+                if ((id(module), bool(kind), name) in aliased
+                        and len(owners.get(name, ())) == 1):
+                    ambient[kind][name] = spelling
+    # for a refusal that names two same-named declarations (errors.py)
+    declared_in: dict[str, set[str]] = {}
+    for kind, owners in ((0, val_owners), (1, type_owners)):
+        for name, owner_ids in owners.items():
+            if len(owner_ids) < 2:
+                continue
+            for idx, module in enumerate(included):
+                if id(module) in owner_ids:
+                    declared_in.setdefault(
+                        renames[idx][kind].get(name, name),
+                        set()).add(relpath_or_abs(module.path))
+            for used, index in carried or ():
+                if kind and used.program.type_decls[index].name == name:
+                    declared_in.setdefault(name, set()).add(
+                        relpath_or_abs(used.path))
+    _note_declaring_files({spelling: next(iter(files))
+                           for spelling, files in declared_in.items()
+                           if len(files) == 1})
+
+    for idx, module in enumerate(included):
+        program = module.program
+        val_renames, type_renames = (dict(table) for table in renames[idx])
+        loose = _bind_imports_to_spellings(module, spelled, val_renames,
+                                           type_renames, ambient)
         if val_renames or type_renames:
-            _rewrite_module(program, val_renames, type_renames)
+            _rewrite_module(program, val_renames, type_renames, loose)
+
+    # A module outside the merge lends only its services and the types carried
+    # with them, under the names it declares. What it imported is bound here.
+    for module in lent or ():
+        lent_renames: dict[str, str] = {}
+        _bind_imports_to_spellings(module, spelled, {}, lent_renames, ambient)
+        if not lent_renames:
+            continue
+        for svc in module.program.services:
+            _rewrite_service(svc, lent_renames)
+        for used, index in carried or ():
+            if used is module:
+                _rewrite_type_annotations(
+                    module.program.type_decls[index], lent_renames)
+    return advice
+
+
+def _held_type_params(decl, renames: dict[str, str],
+                      loose: set[str]) -> set[str]:
+    """The words a fn's or an extern's own type parameters hold, read as the
+    checker reads them (`collect_tparams`): its explicit `[T]` list, or with
+    none, the single-uppercase names of its signature that are not declared
+    types. Of the words being renamed, the ones this file declares or
+    imports are declared types here; a `loose` one, which the file writes
+    with no `use`, is not."""
+    declared = set(renames) - loose
+    return collect_tparams([p.type for p in decl.params] + [decl.returns],
+                           declared, explicit=decl.type_params or ())
+
+
+def _without_type_params(renames: dict[str, str], params) -> dict[str, str]:
+    """`renames` less the words a declaration's own type parameters hold:
+    inside `fn same[Ctx]` or `type Wrap[Ctx]` the word `Ctx` is the
+    parameter, whatever type of that name the program declares."""
+    if not params or not any(param in renames for param in params):
+        return renames
+    return {word: to for word, to in renames.items() if word not in params}
+
+
+def _bind_imports_to_spellings(module: _LoadedModule, spelled: dict,
+                               val_renames: dict[str, str],
+                               type_renames: dict[str, str],
+                               ambient: tuple[dict, dict] = ({}, {})
+                               ) -> set[str]:
+    """Add to a file's rename tables the names it imports whose declaration
+    is spelled otherwise in the merged program (issue #3831): a `pub` name
+    scoped to its importers, or one this file imported under an alias. A
+    name the file declares itself keeps meaning its own declaration. The
+    file's import tables then name the merged spellings, which is what the
+    scope tables built from them are checked against.
+
+    Returns the type words added for a name the file writes with no `use`
+    (`ambient`). The file neither declares nor imports such a word, so where
+    the checker reads a single-uppercase one as a type parameter, it is one
+    (`_held_type_params`)."""
+    program = module.program
+    own_vals = {decl.name for decl in list(program.fn_decls) + list(program.externs)}
+    own_types = {decl.name for decl in program.type_decls}
+    for binding in module.bindings:
+        # a module outside the merge keeps the spellings it declares
+        tables = spelled.get(id(binding.used), ({}, {}))
+        of_kind = 1 if binding.kind == "type" else 0
+        target = tables[of_kind].get(binding.name, binding.name)
+        own, table = ((own_types, type_renames) if of_kind
+                      else (own_vals, val_renames))
+        if target != binding.local and binding.local not in own:
+            table.setdefault(binding.local, target)
+    # a type of a module used `as` an alias is written bare
+    for used in module.aliases.values():
+        type_spellings = spelled.get(id(used), ({}, {}))[1]
+        for name in used.public_types:
+            target = type_spellings.get(name, name)
+            if target != name and name not in own_types:
+                type_renames.setdefault(name, target)
+    # a name written with no `use` whose one declaration is spelled otherwise.
+    # The file that imports that declaration under an alias reaches it only
+    # through the alias: there the declared word stays unbound.
+    aliased_here = {(binding.kind == "type", binding.name)
+                    for binding in module.bindings
+                    if binding.local != binding.name}
+    loose: set[str] = set()
+    for of_kind, own, table, names in (
+            (False, own_vals, val_renames, ambient[0]),
+            (True, own_types, type_renames, ambient[1])):
+        for name, target in names.items():
+            if (name in own or name in table
+                    or (of_kind, name) in aliased_here):
+                continue
+            table[name] = target
+            if of_kind:
+                loose.add(name)
+    module.named_fns = {val_renames.get(n, n) for n in module.named_fns}
+    module.named_externs = {val_renames.get(n, n) for n in module.named_externs}
+    module.named_types = {type_renames.get(n, n) for n in module.named_types}
+    return loose
 
 
 def _subst_type(t: str | None, renames: dict[str, str]) -> str | None:
@@ -2570,37 +3122,46 @@ def _subst_type(t: str | None, renames: dict[str, str]) -> str | None:
         return t
     head, args = parse_type(t)
     if args:
-        return format_type(head, [_subst_type(a, renames) for a in args])
+        # the head of an applied generic is a declared type too (`Box[Int]`)
+        return format_type(renames.get(head, head),
+                           [_subst_type(a, renames) for a in args])
     return renames.get(head, head) if head is not None else head
 
 
 def _rewrite_module(program: Program, val_renames: dict[str, str],
-                    type_renames: dict[str, str]) -> None:
+                    type_renames: dict[str, str],
+                    loose: set[str] = frozenset()) -> None:
     """Rename the module's private decls and every reference to them that lives
     inside the module (its only referents — a private name never leaks)."""
-    def subst(t: str | None) -> str | None:
-        return _subst_type(t, type_renames)
+    module_type_renames = type_renames
 
     # 1. declaration sites: rename the decl itself, then rewrite the type
     #    annotations it carries (a NON-renamed decl may still mention a renamed
     #    private type, so every decl's annotations are swept, not just renamed
-    #    ones).
+    #    ones). A declaration's own type parameters are not type names, in
+    #    its signature or in its body; they are read before any is rewritten.
+    fn_renames = {
+        id(fn): _without_type_params(
+            module_type_renames,
+            _held_type_params(fn, module_type_renames, loose))
+        for fn in program.fn_decls}
     for fn in program.fn_decls:
         fn.name = val_renames.get(fn.name, fn.name)
+        own = fn_renames[id(fn)]
         for p in fn.params:
-            p.type = subst(p.type)
-        fn.returns = subst(fn.returns)
+            p.type = _subst_type(p.type, own)
+        fn.returns = _subst_type(fn.returns, own)
     for ext in program.externs:
         ext.name = val_renames.get(ext.name, ext.name)
+        own = _without_type_params(
+            module_type_renames,
+            _held_type_params(ext, module_type_renames, loose))
         for p in ext.params:
-            p.type = subst(p.type)
-        ext.returns = subst(ext.returns)
+            p.type = _subst_type(p.type, own)
+        ext.returns = _subst_type(ext.returns, own)
     for td in program.type_decls:
         td.name = type_renames.get(td.name, td.name)
-        for fld in td.fields:
-            fld.type = subst(fld.type)
-        for case in td.cases:
-            case.payload = subst(case.payload)
+        _rewrite_type_annotations(td, type_renames)
     # item 130 Slice 5: an event decl names its RECORD, so a renamed private
     # record must carry its contract along. Left behind, the event would keep a
     # bare name that now resolves to whichever same-named record survived the
@@ -2617,6 +3178,8 @@ def _rewrite_module(program: Program, val_renames: dict[str, str],
 
     # 2. bodies: value references (shadow-aware) + body-level type annotations.
     for fn in program.fn_decls:
+        # the fn's type parameters hold their words in its body too
+        type_renames = fn_renames[id(fn)]
         # a parameter default is evaluated at the call site, outside the
         # callee's scope, so no parameter shadows a name in it
         for p in fn.params:
@@ -2631,6 +3194,7 @@ def _rewrite_module(program: Program, val_renames: dict[str, str],
         if getattr(fn, "ensures", None) is not None:
             _rewrite_expr(fn.ensures.expr, val_renames, type_renames,
                           {"result"} | {p.name for p in fn.params})
+    type_renames = module_type_renames
     for test in program.tests:
         _rewrite_body(test.body, val_renames, type_renames, set())
     for ptest in program.prop_tests:
@@ -2658,6 +3222,16 @@ def _subst_type_args(t: str | None, renames: dict[str, str]) -> str | None:
     if not args:
         return t
     return format_type(head, [_subst_type(a, renames) for a in args])
+
+
+def _rewrite_type_annotations(td, type_renames: dict[str, str]) -> None:
+    """Rewrite the type annotations a type declaration carries. Its own
+    type parameters keep their words."""
+    type_renames = _without_type_params(type_renames, td.params)
+    for fld in td.fields:
+        fld.type = _subst_type(fld.type, type_renames)
+    for case in td.cases:
+        case.payload = _subst_type(case.payload, type_renames)
 
 
 def _rewrite_service(svc, type_renames: dict[str, str]) -> None:

@@ -34,6 +34,13 @@ from __future__ import annotations
 
 PLAIN: dict[str, dict[str, str]] = {
     "G1": {
+        "two_imports": "`{name}` is brought in from two files here, so it is "
+                       "not clear which one is meant: where one of them is "
+                       "brought in, write `as` and a new name after it.",
+        "import_and_own": "`{name}` is brought in from another file and is "
+                          "also written in this one, so it is not clear which "
+                          "one is meant: where it is brought in, write `as` "
+                          "and a new name after it.",
         "codec_operand": "`{name}` is written here as a name, not as the "
                          "JSON form: bind the value to a name first, then "
                          "write `{name}` and that name with a space between.",

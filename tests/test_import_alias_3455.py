@@ -92,7 +92,11 @@ def test_duplicate_refusal_stays_without_alias(tmp_path, monkeypatch):
         'use "./b.rvl" { Header }\n'
         "pub fn f() -> Int { return 1 }\n"
     ))
-    assert message == "b.rvl:1: duplicate type `Header` (also declared in a.rvl:1)", message
+    # issue #3831: the file that imports both is the one refused, and told how
+    assert message.endswith(
+        "main.rvl:2: `Header` is imported from ./a.rvl on line 1 and from "
+        "./b.rvl on line 2; give one of them another name in its `use` list: "
+        "`Header as OtherHeader`"), message
 
 
 def test_duplicate_alias_in_one_use_list_refused(tmp_path, monkeypatch):
@@ -120,9 +124,12 @@ def test_service_import_cannot_be_aliased(tmp_path, monkeypatch):
 
 
 def test_alias_colliding_with_a_local_type_is_a_duplicate(tmp_path, monkeypatch):
+    # issue #3831: the alias is this file's word and renames no declaration,
+    # so the clash is reported in this file, where both are written
     message = _refusal(tmp_path, monkeypatch, (
         'use "./b.rvl" { Header as HttpHeader }\n'
         "pub type HttpHeader = { z: Int }\n"
         "pub fn f() -> Int { return 1 }\n"
     ))
-    assert "duplicate type `HttpHeader` (also declared in main.rvl:2)" in message, message
+    assert ("`HttpHeader` is imported from ./b.rvl on line 1 and declared on "
+            "line 2; rename one of them") in message, message

@@ -2571,7 +2571,11 @@ class Program:
     # Set by compile_files so the checker can resolve module-private vs
     # imported names without merging all files into one global namespace.
     fn_scopes: dict[int, set[str]] = field(default_factory=dict)
-    fn_alias_scopes: dict[int, dict[str, set[str]]] = field(default_factory=dict)
+    fn_alias_scopes: dict[int, dict[str, dict[str, str]]] = field(default_factory=dict)
+    # issue #3831: (namespace, name) -> (hint, fix) for a duplicate that stands
+    # because one file sees two declarations of the name and an import alias
+    # would tell them apart. Set by compile_files, read by the duplicate report.
+    duplicate_advice: dict[tuple[str, str], tuple[str, str]] = field(default_factory=dict)
     # issue #3004: bare name -> declaring file of each non-`pub` fn/extern of an
     # included module, so a body outside that module that names one is refused
     # as module-private (G1) rather than as an undeclared name.

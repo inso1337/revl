@@ -1652,6 +1652,66 @@ _IMPORT_REFUSED = {
                 "pub service Store { fn put(x: Int) -> Str }\n"),
             "sub/inner.rvl": "pub fn dice(x: Int, z: Int) -> Int { return x + z }\n",
         }),
+    # Issue #3831: a `pub` name is scoped to the modules that import it, so the
+    # clash left is one file that binds a name from two modules. A type and a
+    # value are two namespaces; an alias binds the local name.
+    "a_type_imported_from_two_modules": (
+        "`Row` is imported from ./a.rvl on line 2 and from ./b.rvl on line 3; "
+        "give one of them another name in its `use` list: `Row as OtherRow`", {
+            "sub/doc.rvl": ('use "./lib.rvl" { Store }\n'
+                            'use "./a.rvl" { Row }\n'
+                            'use "./b.rvl" { Row }\n\n' + _STORE_COMPONENT % "1"),
+            "sub/lib.rvl": "pub service Store { fn put(x: Int) -> Str }\n",
+            "sub/a.rvl": "pub type Row = { id: Int }\n",
+            "sub/b.rvl": "pub type Row = { name: Str }\n",
+        }),
+    "an_alias_that_binds_an_imported_name_again": (
+        "`raw` is imported from ./a.rvl on line 2 and from ./b.rvl on line 4; "
+        "give one of them another name in its `use` list: `other as other_raw`", {
+            "sub/doc.rvl": ('use "./lib.rvl" { Store }\n'
+                            'use "./a.rvl" { raw }\n\n'
+                            'use "./b.rvl" { other as raw }\n\n'
+                            + _STORE_COMPONENT % "1"),
+            "sub/lib.rvl": "pub service Store { fn put(x: Int) -> Str }\n",
+            "sub/a.rvl": "pub extern pure fn raw(x: Int) -> Int = @py { return x }\n",
+            "sub/b.rvl": "pub extern pure fn other(x: Int) -> Int = @py { return x }\n",
+        }),
+    "a_fn_imported_from_two_modules_in_a_used_module": (
+        "`dice` is imported from ./inner.rvl on line 1 and from ./more.rvl on "
+        "line 2; give one of them another name in its `use` list: "
+        "`dice as other_dice`", {
+            "sub/doc.rvl": _STORE_DOC % "1",
+            "sub/lib.rvl": (
+                'use "./inner.rvl" { dice }\n'
+                'use "./more.rvl" { dice }\n\n'
+                "pub service Store { fn put(x: Int) -> Str }\n"),
+            "sub/inner.rvl": "pub fn dice(x: Int) -> Int { return x }\n",
+            "sub/more.rvl": "pub fn dice(x: Int) -> Int { return x + 1 }\n",
+        }),
+    # The suggested name is one the file does not bind, and two declarations
+    # of ONE module under one word are a clash too.
+    "a_suggested_name_the_file_already_binds": (
+        "`Row` is imported from ./a.rvl on line 2 and from ./b.rvl on line 3; "
+        "give one of them another name in its `use` list: `Row as OtherRow2`", {
+            "sub/doc.rvl": ('use "./lib.rvl" { Store }\n'
+                            'use "./a.rvl" { Row, mk as OtherRow }\n'
+                            'use "./b.rvl" { Row }\n\n' + _STORE_COMPONENT % "1"),
+            "sub/lib.rvl": "pub service Store { fn put(x: Int) -> Str }\n",
+            "sub/a.rvl": ("pub type Row = { id: Int }\n"
+                          "pub fn mk() -> Int { return 1 }\n"),
+            "sub/b.rvl": "pub type Row = { name: Str }\n",
+        }),
+    "two_types_of_one_module_under_one_name": (
+        "`Held` is imported from ./a.rvl on line 2 and from ./a.rvl on line 3; "
+        "give one of them another name in its `use` list: `Tag as OtherHeld`", {
+            "sub/doc.rvl": ('use "./lib.rvl" { Store }\n'
+                            'use "./a.rvl" { Row as Held }\n'
+                            'use "./a.rvl" { Tag as Held }\n\n'
+                            + _STORE_COMPONENT % "1"),
+            "sub/lib.rvl": "pub service Store { fn put(x: Int) -> Str }\n",
+            "sub/a.rvl": ("pub type Row = { id: Int }\n"
+                          "pub type Tag = { name: Str }\n"),
+        }),
     # One `use` further down: the reference checks the names `lib.rvl` imports
     # too, though nothing of `inner.rvl` is carried.
     "a_private_fn_two_uses_away": ("`hidden` is module-private in", {
@@ -1729,6 +1789,30 @@ def test_native_driver_resolves_a_use_on_the_import_path(
     want = reference_emit[tier](compile_files([str(doc)]))
     got = compile_rvl["compile_to_at"](doc.read_text(encoding="utf-8"), tier, str(doc))
     assert got == want
+
+
+def test_native_driver_takes_one_name_imported_twice_from_one_module_3831(
+        compile_rvl, tmp_path, monkeypatch):
+    """Issue #3831, the control for the refusal above: two `use` lists that
+    bind a name from the SAME module are one binding, to the reference and to
+    the native driver, whose output is the one it gives for a single list."""
+    monkeypatch.delenv("REVL_IMPORT_PATH", raising=False)
+    once = ('use "./lib.rvl" { Store }\n'
+            'use "./a.rvl" { raw }\n\n' + _STORE_COMPONENT % "1")
+    twice = once.replace('use "./a.rvl" { raw }\n',
+                         'use "./a.rvl" { raw }\nuse "./a.rvl" { raw }\n')
+    files = {
+        "doc.rvl": twice,
+        "lib.rvl": "pub service Store { fn put(x: Int) -> Str }\n",
+        "a.rvl": "pub extern pure fn raw(x: Int) -> Int = @py { return x }\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    doc = tmp_path / "doc.rvl"
+    assert compile_files([str(doc)])["externs"][0]["name"] == "raw"
+    got = compile_rvl["compile_to_at"](twice, "py", str(doc))
+    assert not got.startswith("REFUSED|"), got[:200]
+    assert got == compile_rvl["compile_to_at"](once, "py", str(doc))
 
 
 def test_native_driver_refuses_a_bare_private_call_3004_3544(
