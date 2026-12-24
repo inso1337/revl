@@ -4702,8 +4702,8 @@ def _declare_i64_tmp(body: list[str]) -> list[str]:
 
 # issue #2147: a verbatim `@ts` body's result is coerced to the extern's
 # DECLARED return type — the result-side mirror of the argument-side seam
-# conversion (#1566, `toBigInt` in bridge.ts, the same three cases in the same
-# order, so the two sides of one boundary cannot disagree). A JS body that
+# conversion (#1566, `decodeAs` in bridge.ts, by the declared type as here, so
+# the two sides of one boundary cannot disagree). A JS body that
 # computes `Math.floor(...)` yields a `number`, the declared `Int` is a
 # `bigint` on this tier (TYPE_MAP), and JS refuses to mix the two: the emitted
 # function was annotated `bigint` and returned a `number`, so the lie surfaced
@@ -4711,7 +4711,7 @@ def _declare_i64_tmp(body: list[str]) -> list[str]:
 # BigInt and other types`. Nothing at the boundary says which numbers are
 # `Int`s, so the fix follows the declared type, exactly as the seam does.
 # A value that is not an integer number is passed through unchanged, for the
-# caller to refuse loudly — the seam's own choice, not a new one.
+# caller to refuse loudly.
 _REVL_TO_BIGINT_HELPER = """function revlToBigInt(v: unknown): bigint {
   if (typeof v === 'bigint') return v
   if (typeof v === 'number' && Number.isInteger(v)) return BigInt(v)
