@@ -492,7 +492,10 @@ def _env_seating(env_path: str | None):
             return config, str(exc)
         except OSError as exc:
             return config, f"cannot read config: {exc}"
-        problem = _env_contract_problem(ir, env, config)
+        # issue #4253: which tier hosts the boot component is not known here, so
+        # a variant's tag is left to the conductor's check of the seated table
+        problem = _env_contract_problem(
+            ir, env, config, {c["name"] for c in ir.get("components") or []})
         if problem:
             return config, problem
         return _merge_env(ir, env, config), None

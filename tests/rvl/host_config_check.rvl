@@ -18,6 +18,7 @@ use "../../stdlib/str.rvl" { contains }
 //   watch                                    a `--watch` reload onto `source`
 //   row                                      a composition row holding `next`, then the table over it
 // `plan`, `env` and `reseat` take a backend after a space: "plan ts".
+// "placement env" sends the table through `--env` beside the placement `next`.
 extern emission fn boot(route: Str, source: Str, given: Str, next: Str) -> Str = @py {
   import asyncio, contextlib, io, json, sys, tempfile, types
   from pathlib import Path
@@ -70,7 +71,7 @@ extern emission fn boot(route: Str, source: Str, given: Str, next: Str) -> Str =
                    "serve": ["serve", "--mcp", "--config"], "env": ["run", "--plan", "--env"],
                    "placement": ["run", "--once", "--placement"]}[route]
           sys.stdin = io.TextIOWrapper(io.BytesIO())  # a face that boots by mistake reads EOF
-          code = main([*flags, str(table), *(["--backend", tier] if tier else []), str(module)])
+          code = main([*flags, str(table), *(["--env", str(Path(tmp, "host.json"))] if tier == "env" else ["--backend", tier] if tier else []), str(module)])
           return "ok " + out.getvalue() if code == 0 else err.getvalue()
       except RevlError as refusal:
           return str(refusal)
@@ -288,6 +289,27 @@ test "the environment contract refuses null and a table by its own sentence" {
     assert contains(said, "\"f\" is declared " + c[0] + " and the injected value is not")
   }
   assert boot("env", bootstrap("f: Opt[Int]"), "{'f': null}", "").startsWith("ok")
+}
+
+fn on(tier: Str) -> Str {
+  return `[processes.p]
+backend = "${tier}"
+components = ["C"]
+probe = ["s.get()"]
+`
+}
+
+test "a placement's --env is judged by the tier the boot component runs on" {
+  let own = "{'f': [{'kind': 'Green'}]}"
+  let taken = boot("placement env", bootstrap("f: List[Colour]"), own, on("ts"))
+  assert !contains(taken, "is declared")
+  for (tier of ["py", "go"]) {
+    assert contains(boot("placement env", bootstrap("f: List[Colour]"), own, on(tier)), "`List[variant wire tag of no declared case]`")
+  }
+  for (c of [["List[Colour]", "[null]"], ["List[Int]", "[{'kind': 'Green'}]"], ["Int", "null"]]) {
+    let said = boot("placement env", bootstrap("f: " + c[0]), "{'f': " + c[1] + "}", on("ts"))
+    assert contains(said, "\"f\" is declared " + c[0] + " and the injected value is not")
+  }
 }
 
 test "a config extern's table is held to its declared fields" {
