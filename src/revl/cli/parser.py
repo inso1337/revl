@@ -241,6 +241,24 @@ class _Parser(argparse.ArgumentParser):
         super().error(message)
 
 
+def _add_emit_target_options(emit_cmd) -> None:
+    """`revl emit`'s target-specific options, kept out of `build_parser` so
+    that function stays within its size budget."""
+    emit_cmd.add_argument("--experimental", action="store_true",
+                          help="required by experimental targets: `--target ax` "
+                               "prints an AX task manifest for the alpha google/ax "
+                               "schema examples/ax pins "
+                               "(docs/design/ax-task-manifest.md)")
+    emit_cmd.add_argument("--runtime-import", default=None, metavar="PATH",
+                          help="the import specifier the emitted module writes for the "
+                               "runtime (typescript backend only; default "
+                               "'../runtime.ts'). The browser target loads a flat "
+                               "'./runtime.js' beside the module, so a build outside "
+                               "this checkout passes `--runtime-import ./runtime.ts` "
+                               "and lists its own runtime copy as a strip input "
+                               "(docs/ts-runtime-contract.md, issue #3531)")
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Assemble the full `revl` subcommand parser."""
     parser = _Parser(prog="revl")
@@ -3137,21 +3155,9 @@ def build_parser() -> argparse.ArgumentParser:
                                "to --backend. `temporal` renders the typescript "
                                "emitter for the Temporal TS SDK (item 253); omit "
                                "for the backend's native runtime")
-    emit_cmd.add_argument("--experimental", action="store_true",
-                          help="required by experimental targets: `--target ax` "
-                               "prints an AX task manifest for the alpha google/ax "
-                               "schema examples/ax pins "
-                               "(docs/design/ax-task-manifest.md)")
     emit_cmd.add_argument("-o", "--output", default=None, metavar="PATH",
                           help="output path (default: stdout)")
-    emit_cmd.add_argument("--runtime-import", default=None, metavar="PATH",
-                          help="the import specifier the emitted module writes for the "
-                               "runtime (typescript backend only; default "
-                               "'../runtime.ts'). The browser target loads a flat "
-                               "'./runtime.js' beside the module, so a build outside "
-                               "this checkout passes `--runtime-import ./runtime.ts` "
-                               "and lists its own runtime copy as a strip input "
-                               "(docs/ts-runtime-contract.md, issue #3531)")
+    _add_emit_target_options(emit_cmd)
 
     verify_cmd = sub.add_parser(
         "verify",
