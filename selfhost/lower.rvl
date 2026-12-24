@@ -31806,7 +31806,11 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     // `let x = verified effect …`: the reference's `verified` flag, written
     // after `bind` and `setup`; the marker shifts the statement by one token
     let isVer = atw(ts, i + 3, "verified")
-    let e0 = isVer ? i + 4 : i + 3
+    let eff = isVer ? i + 4 : i + 3
+    // `effect shared <acq>` (item 308): the ownership mode, carried on the step
+    // as `mode` after `async`; the word shifts the acquisition by one token
+    let isShared = at_word(ts, eff + 1, "shared") && atk(ts, eff + 2, "ident")
+    let e0 = isShared ? eff + 1 : eff
     // `let x = effect await <acq> undo <undo>`: the `await` marker sits between
     // `effect` and the acquisition and colours the STEP, not the expression.
     // The effect BLOCK form below is never spelled with one (`effect await {`
@@ -31883,9 +31887,14 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (!ue.ok) { return cir_fail(ts, i) }
     let step0 = "{\"step\": \"let-effect\", \"acquire\": ".concat(ae.js)
       .concat(", \"undo\": ").concat(ue.js).concat(", \"bind\": ").concat(jstr(safe)).concat("}")
-    let step1 = with_inverse(step0, site_effect_inverse(acq.e, ae.js, und.e, ue.js,
-      hostSc2, cx_at(cx, tkc(ts, acq.i + 1).line)))
-    let step = isAsync ? step_async(step1) : step1
+    let inv = site_effect_inverse(acq.e, ae.js, und.e, ue.js,
+      hostSc2, cx_at(cx, tkc(ts, acq.i + 1).line))
+    // the reference writes `mode` after `async` and before `inverse`; an owned
+    // acquisition carries no `mode` and keeps its existing key order
+    let stepA = isAsync ? step_async(step0) : step0
+    let stepM = stepA.slice(0, stepA.length() - 1).concat(", \"mode\": \"shared\"}")
+    let step1 = with_inverse(step0, inv)
+    let step = isShared ? with_inverse(stepM, inv) : (isAsync ? step_async(step1) : step1)
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, und.i, end, cx, provs, sc2, hostSc2, nacc)
   }

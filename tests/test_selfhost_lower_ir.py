@@ -2221,6 +2221,24 @@ def test_native_ir_lowers_a_bound_verified_witnessed_effect(lower_to_ir):
     assert native == reference
 
 
+# `let s = effect shared open_sock() undo close_sock(s)` (item 308): the
+# reference carries the ownership mode as `mode: "shared"` on the step, after
+# `async` and before `inverse`; the native producer refused the `shared` word.
+_SHARED_SOURCE = """type Sock = { fd: Int }
+extern pure fn close_sock(h: Sock) = @py { return None }
+extern acquire fn open_sock() -> Sock undo close_sock(result) = @py { return {"fd": 1} }
+component C { let s = effect shared open_sock() undo close_sock(s) }
+"""
+
+
+def test_native_ir_lowers_an_effect_shared_acquisition(lower_to_ir):
+    reference = compile_source(_SHARED_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_SHARED_SOURCE))["components"][0]
+    assert reference["body"][0].get("mode") == "shared"
+    assert "body" in native, native.get("unlowered")
+    assert native == reference
+
+
 def test_native_ir_lowers_a_bound_witnessed_effect(lower_to_ir):
     reference = compile_source(_BOUND_WITNESSED_SOURCE)["components"][0]
     native = json.loads(lower_to_ir(_BOUND_WITNESSED_SOURCE))["components"][0]
