@@ -295,7 +295,8 @@ type FnD = { name: Str, isEmExtern: Bool, isAsyncExtern: Bool,
              params: List[ParamN], body: List[Stmt], cachePure: Bool,
              cacheCls: Str, cacheInv: Bool, cacheTtl: Bool,
              line: Int, caps: List[Str],
-             inv: Str, isVerified: Bool, totCalls: List[Str], totOpaque: Bool }
+             inv: Str, isVerified: Bool, totCalls: List[Str], totOpaque: Bool,
+             reads: List[Str] }
 
 // A service method signature: enough to be an upper bound. `caps` is the
 // `emission[a, b]` scope list ([] when the method is plain or uncapped-
@@ -1346,7 +1347,7 @@ fn mk_fnd(nm: Str, em: Bool, asy: Bool, cs: List[Str], slots: List[Int],
            asyncSlots: slots, asyncParams: aps, params: ps, body: bd, cachePure: false,
            cacheCls: "", cacheInv: false, cacheTtl: false,
            line: ln, caps: cps, inv: "", isVerified: ver, totCalls: [],
-           totOpaque: false }
+           totOpaque: false, reads: [] }
 }
 
 fn fnd_with_inv(f: FnD, inv: Str) -> FnD {
@@ -1356,7 +1357,7 @@ fn fnd_with_inv(f: FnD, inv: Str) -> FnD {
            cachePure: f.cachePure, cacheCls: f.cacheCls,
            cacheInv: f.cacheInv, cacheTtl: f.cacheTtl,
            line: f.line, caps: f.caps, inv: inv, isVerified: f.isVerified,
-           totCalls: f.totCalls, totOpaque: f.totOpaque }
+           totCalls: f.totCalls, totOpaque: f.totOpaque, reads: f.reads }
 }
 
 // The same declaration seeded as a crossing (`isEmExtern`) or not, with the
@@ -1370,7 +1371,7 @@ fn fnd_seeded(f: FnD, seed: Bool) -> FnD {
            cachePure: f.cachePure, cacheCls: f.cacheCls,
            cacheInv: f.cacheInv, cacheTtl: f.cacheTtl,
            line: f.line, caps: [], inv: f.inv, isVerified: f.isVerified,
-           totCalls: f.totCalls, totOpaque: f.totOpaque }
+           totCalls: f.totCalls, totOpaque: f.totOpaque, reads: f.reads }
 }
 
 fn mk_msig(nm: Str, em: Bool, cs: List[Str], asy: Bool,
@@ -3147,7 +3148,7 @@ fn p_fn_v(ts: List[Token], i: Int, pg: Prog, ver: Bool) -> PStep {
                                 params: ps.ps, body: ebody, cachePure: cachePure, cacheCls: cacheCls, cacheInv: cacheInv, cacheTtl: cacheTtl,
                                 line: tkc(ts, i).line, caps: [], inv: "",
                                 isVerified: ver, totCalls: calls_in(sh.e, []),
-                                totOpaque: false }), sh.i)
+                                totOpaque: false, reads: ba_reads(sh.e, []) }), sh.i)
   }
   if (!atk(ts, rti, "{")) {
     return mk_step(bad_prog(pg, "expected { after fn signature"), rti)
@@ -3160,7 +3161,7 @@ fn p_fn_v(ts: List[Token], i: Int, pg: Prog, ver: Bool) -> PStep {
   if (stmts_have_emit(body, 0)) {
     return mk_step(bad_prog(pg, "unexpected expression in fn body"), bend)
   }
-  let tot = tot_block(ts, rti, [])
+  let tot = tot_block(ts, rti, { called: [], read: [] })
   return mk_step(push_fn(pg, { name: nm, isEmExtern: false,
                               isAsyncExtern: false,
                               callees: body_callees(body, 0, []),
@@ -3168,8 +3169,8 @@ fn p_fn_v(ts: List[Token], i: Int, pg: Prog, ver: Bool) -> PStep {
                               asyncParams: async_params_of(ps.ps),
                               params: ps.ps, body: body, cachePure: cachePure, cacheCls: cacheCls, cacheInv: cacheInv, cacheTtl: cacheTtl,
                               line: tkc(ts, i).line, caps: [], inv: "",
-                              isVerified: ver, totCalls: tot.calls,
-                              totOpaque: !tot.ok }), bend)
+                              isVerified: ver, totCalls: tot.calls.called,
+                              totOpaque: !tot.ok, reads: tot.calls.read }), bend)
 }
 
 // `_cache_clause`'s refusal of a class word it does not know, for a `cache` at
@@ -3297,18 +3298,22 @@ fn stmts_have_emit(ss: List[Stmt], i: Int) -> Bool {
 // the named callees of every expression it holds. `ok` is false where a
 // statement or an expression could not be read: the edges are then a lower
 // bound, which `verified_totality_refusal` never takes for an answer.
-type TotR = { calls: List[Str], i: Int, ok: Bool }
+// `read` is every name those expressions mention, called or not: the
+// first-class values `_emitting_capabilities` counts beside the calls.
+type TotN = { called: List[Str], read: List[Str] }
+type TotR = { calls: TotN, i: Int, ok: Bool }
 
-fn tot_no(acc: List[Str]) -> TotR { return { calls: acc, i: 0, ok: false } }
+fn tot_no(acc: TotN) -> TotR { return { calls: acc, i: 0, ok: false } }
 
-fn tot_expr(ts: List[Token], i: Int, acc: List[Str]) -> TotR {
+fn tot_expr(ts: List[Token], i: Int, acc: TotN) -> TotR {
   let r = expr_at(ts, i)
   if (is_bad(r.e)) { return tot_no(acc) }
-  return { calls: calls_in(r.e, acc), i: r.i, ok: true }
+  return { calls: { called: calls_in(r.e, acc.called), read: ba_reads(r.e, acc.read) },
+           i: r.i, ok: true }
 }
 
 // `( <expr> )` at `i`: an `if` or `while` condition.
-fn tot_cond(ts: List[Token], i: Int, acc: List[Str]) -> TotR {
+fn tot_cond(ts: List[Token], i: Int, acc: TotN) -> TotR {
   if (!atk(ts, i, "(")) { return tot_no(acc) }
   let c = tot_expr(ts, i + 1, acc)
   if (!c.ok || !atk(ts, c.i, ")")) { return tot_no(c.calls) }
@@ -3316,7 +3321,7 @@ fn tot_cond(ts: List[Token], i: Int, acc: List[Str]) -> TotR {
 }
 
 // A `{ stmt* }` block at `i`, or one statement.
-fn tot_block(ts: List[Token], i: Int, acc: List[Str]) -> TotR {
+fn tot_block(ts: List[Token], i: Int, acc: TotN) -> TotR {
   if (!atk(ts, i, "{")) { return tot_stmt(ts, i, acc) }
   var j = i + 1
   var calls = acc
@@ -3332,7 +3337,7 @@ fn tot_block(ts: List[Token], i: Int, acc: List[Str]) -> TotR {
   return tot_no(calls)
 }
 
-fn tot_if(ts: List[Token], i: Int, acc: List[Str]) -> TotR {
+fn tot_if(ts: List[Token], i: Int, acc: TotN) -> TotR {
   let c = tot_cond(ts, i + 1, acc)
   if (!c.ok) { return c }
   let th = tot_block(ts, c.i, c.calls)
@@ -3343,7 +3348,7 @@ fn tot_if(ts: List[Token], i: Int, acc: List[Str]) -> TotR {
 
 // `let`/`var` at `i`: a record or list pattern, or a name with an optional
 // `: Type`, then `= <expr>`.
-fn tot_let(ts: List[Token], i: Int, acc: List[Str]) -> TotR {
+fn tot_let(ts: List[Token], i: Int, acc: TotN) -> TotR {
   var j = i + 1
   if (atk(ts, j, "{") || atk(ts, j, "[")) {
     j = sg_group_end(ts, j)
@@ -3361,7 +3366,7 @@ fn tot_let(ts: List[Token], i: Int, acc: List[Str]) -> TotR {
   return tot_expr(ts, j + 1, acc)
 }
 
-fn tot_stmt(ts: List[Token], i: Int, acc: List[Str]) -> TotR {
+fn tot_stmt(ts: List[Token], i: Int, acc: TotN) -> TotR {
   if (atw(ts, i, "let") || atw(ts, i, "var")) { return tot_let(ts, i, acc) }
   if (atw(ts, i, "return")) {
     if (atk(ts, i + 1, "}")) { return { calls: acc, i: i + 1, ok: true } }
@@ -4612,12 +4617,13 @@ fn reached_caps(called: List[Str], caps: CapsT, i: Int,
 }
 
 fn emit_caps(fs: List[FnD]) -> CapsT {
-  return emit_caps_reach(fs, false)
+  return emit_caps_reach(fs, false, false)
 }
 
-fn emit_caps_reach(fs: List[FnD], include_values: Bool) -> CapsT {
+fn emit_caps_reach(fs: List[FnD], include_values: Bool, reads: Bool) -> CapsT {
   var caps: CapsT = Map.empty()
   let names = fn_names_of(fs)
+  var known: Map[Str, Str] = Map.empty()
   var i = 0
   while (i < fs.length()) {
     // `capabilities or (name,)`, the reference's seed (`_emitting_capabilities`)
@@ -4627,6 +4633,17 @@ fn emit_caps_reach(fs: List[FnD], include_values: Bool) -> CapsT {
       caps = caps.set(fs[i].name,
                       fs[i].caps.length() > 0 ? fs[i].caps : [fs[i].name])
     }
+    known = known.set(fs[i].name, "1")
+    i += 1
+  }
+  // what each fn refers to; with `reads`, every name its whole body mentions
+  // too, of which only those that name one of `fs` carry a capability
+  var refs: List[List[Str]] = []
+  i = 0
+  while (i < fs.length()) {
+    let f = fs[i]
+    let vals = include_values ? col_values_body(f.body, 0, names, f.callees) : f.callees
+    refs = refs.push(reads ? names_known(f.reads, known, 0, vals) : vals)
     i += 1
   }
   var changed = true
@@ -4635,8 +4652,7 @@ fn emit_caps_reach(fs: List[FnD], include_values: Bool) -> CapsT {
     i = 0
     while (i < fs.length()) {
       let f = fs[i]
-      let refs = include_values ? col_values_body(f.body, 0, names, f.callees) : f.callees
-      let reached = reached_caps(refs, caps, 0, [])
+      let reached = reached_caps(refs[i], caps, 0, [])
       let cur = caps_of(caps, f.name)
       if (reached.length() > 0 && !subset_of(reached, cur)) {
         caps = caps.set(f.name, union_into(cur, reached))
@@ -4646,6 +4662,11 @@ fn emit_caps_reach(fs: List[FnD], include_values: Bool) -> CapsT {
     }
   }
   return caps
+}
+
+fn names_known(xs: List[Str], known: Map[Str, Str], i: Int, acc: List[Str]) -> List[Str] {
+  if (i >= xs.length()) { return acc }
+  return names_known(xs, known, i + 1, known.has(xs[i]) ? union_into(acc, [xs[i]]) : acc)
 }
 
 // The `Async[T]` parameter-index table: callable name -> the slots an arrow
@@ -4986,7 +5007,7 @@ fn not_a_method_msg(what: Str, svcName: Str) -> Str {
 fn host_emit_head(e: Expr, cx: Ctx) -> Bool {
   return match e {
     Call(c) => match c.target {
-      Var(n) => contains(cx.emittingNames, n),
+      Var(n) => whole_caps(cx, n).length() > 0,
       _      => false,
     },
     _ => false,
@@ -5043,7 +5064,126 @@ fn walk_one_stmt(s: Stmt, cx: Ctx, a: Ac) -> Ac {
   let rcx = is_wit_root(s, scx) ? ctx_acq_root(scx, true) : scx
   // an `emit` step's marker covers its head call alone (issue #1175); a
   // compensate slot is a teardown region and stays marked throughout
-  return walk_expr(s.e, marked, s.kind == "emit" ? ctx_emit_pos(rcx, "head") : rcx, na)
+  let wa = walk_expr(s.e, marked, s.kind == "emit" ? ctx_emit_pos(rcx, "head") : rcx, na)
+  if (s.kind != "emit") { return wa }
+  return emit_head_check(s.bind == "" ? s.e : bound_emit_head(s.e), cx, wa)
+}
+
+// What the marker of `let x = emit …` covers: `emit` binds there as a prefix
+// operator does, and the reader keeps the whole right-hand side as its operand.
+fn bound_emit_head(e: Expr) -> Expr {
+  return match e {
+    Bin(b) => b.paren ? e : bound_emit_head(b.l),
+    If(x)  => bound_emit_head(x.cond),
+    _      => e,
+  }
+}
+
+// The head under an `emit`, judged once its expression is walked, as the
+// reference reads `_is_emission_call` off the lowered node. Three answers: a
+// known crossing is admitted, a head known not to be one is refused with
+// `_node_desc`'s name for it, and one the gate cannot tell is left as it was.
+fn emit_head_check(e: Expr, cx: Ctx, a: Ac) -> Ac {
+  let d = a.msg != "" ? "" : emit_head_desc(e, cx)
+  return d == "" ? a
+    : ac_refuse(a, "G4", "`emit` on ".concat(d).concat(", which is not declared `emission`"))
+}
+
+// The head is judged on a lowered node, so a type refusal inside its own
+// statement, or an earlier one, is the reference's first.
+fn typed_before_head(a: Ac, tv: Verd, line: Int) -> Bool {
+  return tv.v != "" && tv.line <= line && starts_with(a.msg, "`emit` on ")
+}
+
+// What the head is, when it is known not to cross; "" otherwise. A nested
+// `emit` and the forms refused on their own account have no name here.
+fn emit_head_desc(e: Expr, cx: Ctx) -> Str {
+  return match e {
+    Call(c) => match c.target {
+      Var(f)    => emit_fn_desc(f, cx),
+      Field(fl) => emit_op_desc(fl.target, fl.name, cx),
+      _         => "a call to `None`",
+    },
+    Var(v)      => emit_name_desc(v, cx),
+    IntLit(_)   => "a lit expression",
+    FloatLit(_) => "a lit expression",
+    StrLit(_)   => "a lit expression",
+    BoolLit(_)  => "a lit expression",
+    Bin(_)      => "a bin expression",
+    Un(_)       => "a un expression",
+    Field(f)    => match f.target {
+                     Var(v) => v == "config" ? "a config expression"
+                       : (starts_with(tenv_get(cx.svcTys, v), "@spawn:")
+                           ? "a instance-get expression" : "a field expression"),
+                     _ => "a field expression",
+                   },
+    OptField(_) => "a optfield expression",
+    OptCall(_)  => "a optcall expression",
+    Index(_)    => "a index expression",
+    If(_)       => "a if expression",
+    Rec(_)      => "a record expression",
+    RecUpd(_)   => "a record_update expression",
+    Lst(_)      => "a list expression",
+    Arrow(_)    => "a arrow expression",
+    Match(_)    => "a match expression",
+    Templ(_)    => "a format expression",
+    Decode(_)   => "a decode expression",
+    Encode(_)   => "a encode expression",
+    _           => "",
+  }
+}
+
+fn emit_name_desc(v: Str, cx: Ctx) -> Str {
+  if (contains(cx.scopeNames, v) || !contains(cx.fnNames, v)) { return "a name expression" }
+  return is_upper_name(v) && v != "None" ? "a adt expression" : "a var expression"
+}
+
+// A bare-name call. A fn is known not to emit only when neither its calls nor
+// the names it mentions reach an emission and every body it reaches was read.
+fn emit_fn_desc(f: Str, cx: Ctx) -> Str {
+  if (contains(cx.scopeNames, f) || f == "Some") { return "a call to `None`" }
+  if (whole_caps(cx, f).length() > 0
+      || mget_str(cx.provKeySvc, whole_key(f)) != "") { return "" }
+  if (is_upper_head(f) || !contains(cx.fnNames, f)) { return "" }
+  return is_upper_name(f) ? "a adt expression" : "a fn expression"
+}
+
+// A method call, by what its receiver resolves to: a requirement, a provision
+// read off a spawn handle (written out or through a local alias), a value of a
+// service type, or a value of a type that holds no service.
+fn emit_op_desc(recv: Expr, op: Str, cx: Ctx) -> Str {
+  let k = match recv { Var(v) => v, _ => "" }
+  if (cx.reqMap.has(k)) {
+    let d = find_msig(svc_of(cx, mget_str(cx.reqMap, k)), op, 0)
+    return d.name == "" || d.isEm || contains(cx.scopeNames, k) ? ""
+      : "`".concat(k).concat(".").concat(op).concat("`")
+  }
+  if (is_upper_head(k)) {
+    return k == "Map" && op == "empty" ? "a maplit expression" : "a host expression"
+  }
+  let ref = match recv {
+    Var(v)   => mget_str(cx.provAlias, v),
+    Field(f) => match f.target {
+                  Var(h) => starts_with(tenv_get(cx.svcTys, h), "@spawn:")
+                    ? h.concat("#").concat(f.name) : "",
+                  _ => "",
+                },
+    _        => "",
+  }
+  let cut = ref.indexOf("#")
+  if (cut != 0 - 1) {
+    let key = ref.slice(cut + 1, ref.length())
+    let d = handle_msig(ref.slice(0, cut), key, op, cx)
+    return d.name == "" || d.isEm ? ""
+      : "`".concat(key).concat(".").concat(op).concat("`")
+  }
+  let sd = svc_recv_msig(recv, op, cx)
+  if (sd.name != "") { return sd.isEm ? "" : "a call to `".concat(op).concat("`") }
+  let ty = infer(recv, cx.svcTys)
+  let vals = ["Str", "Int", "Int32", "Float", "Bool", "Bytes", "List", "Map", "Opt", "Result"]
+  return is_builtin_method(op)
+      && contains(vals, parse_head(ty == "" ? tenv_get(cx.svcTys, "param ".concat(k)) : ty))
+    ? "a builtin expression" : ""
 }
 
 // ---- the emission-crossing rules of issue #1437 ----------------------------
@@ -5102,9 +5242,25 @@ fn appr_info(ts: List[Token], pg: Prog) -> ApprI {
     }
     i += 1
   }
-  return { req: approval_req_tokens(ts), vcaps: emit_caps_reach(pg.fns, true),
+  var vcaps = emit_caps_reach(pg.fns, true, false)
+  let whole = emit_caps_reach(pg.fns, true, true)
+  i = 0
+  while (i < pg.fns.length()) {
+    let n = pg.fns[i].name
+    vcaps = vcaps.set(whole_key(n), caps_of(whole, n))
+    i += 1
+  }
+  return { req: approval_req_tokens(ts), vcaps: vcaps,
            wit: wit, exts: exts, edges: approval_edges_of(ts) }
 }
+
+// What a call of `n` crosses over its WHOLE body: the statements `p_stmts` keeps
+// no expression of (`assert`, `+=`, a pattern `let`) count too, and a mention
+// counts as a call. An `emit` head and the provider upper bound read it; it
+// rides in `ApprI.vcaps` under `fn#<name>`, for the reason `ext_inv_key` gives.
+fn whole_caps(cx: Ctx, n: Str) -> List[Str] { return caps_of(cx.appr.vcaps, whole_key(n)) }
+
+fn whole_key(n: Str) -> Str { return "fn#".concat(n) }
 
 // The capability tokens an extern declaring `requires approval` makes
 // unreachable without an edge: its `[caps]` scope when it declares one, else
@@ -5268,7 +5424,7 @@ fn appr_req_caps(key: Str, op: Str, cx: Ctx) -> List[Str] {
 }
 
 fn appr_name_caps(n: Str, cx: Ctx) -> List[Str] {
-  let reach = caps_of(cx.appr.vcaps, n)
+  let reach = whole_caps(cx, n)
   if (reach.length() == 0) { return [] }
   // a direct emission extern keeps its declared order; a helper's reach is
   // `sorted(env.emitting_caps[name])`
@@ -6694,8 +6850,8 @@ fn walk_expr(e: Expr, marked: Bool, cx: Ctx, a: Ac) -> Ac {
     Encode(u)  => walk_expr(u.e, marked, cx, a),
     Emit(u)    => cx.emitPos == "args"
                     ? ac_refuse(a, "G4", nested_emit_msg())
-                    : appr_check(u.e, "", cx,
-                        walk_expr(u.e, true, ctx_emit_pos(cx, emit_head_pos(marked, cx)), a)),
+                    : appr_check(u.e, "", cx, emit_head_check(u.e, cx,
+                        walk_expr(u.e, true, ctx_emit_pos(cx, emit_head_pos(marked, cx)), a))),
     Call(c)    => call_check(c.target, c.args, marked, cx, a),
     Field(f)   => field_check(f.target, marked, cx, a),
     OptField(f) => field_check(f.target, marked, cx, a),
@@ -7196,12 +7352,14 @@ fn fn_call(name: Str, args: List[Expr], marked: Bool, cx: Ctx, a: Ac) -> Ac {
     }
     if (na.msg != "") { return na }
   }
-  if (contains(cx.emittingNames, name)) {
+  // over its whole body; a name bound here is the local's, so that is not read
+  let reach = contains(cx.scopeNames, name) ? caps_of(cx.caps, name) : whole_caps(cx, name)
+  if (reach.length() > 0) {
     // deduped, as `_method_emissions`'s `note` is — see `req_call`
     na = { msg: "", tag: "", labels: union_into(na.labels, [name.concat("()")]),
-           ecaps: union_into(na.ecaps, caps_of(cx.caps, name)),
+           ecaps: union_into(na.ecaps, reach),
            areach: na.areach, aops: na.aops, avals: na.avals,
-           unnamed: union_into(na.unnamed, caps_of(cx.caps, name)) }
+           unnamed: union_into(na.unnamed, reach) }
   }
   if (contains(cx.colored, name)) {
     na = { msg: "", tag: "", labels: na.labels, ecaps: na.ecaps,
@@ -7923,7 +8081,7 @@ fn scope_names_of(comp: CompD) -> List[Str] {
   return provs_scope(comp.provs, 0, stmt_binds(comp.setup, 0, []))
 }
 
-fn build_maps(pg: Prog) -> Ctx {
+fn build_maps(pg: Prog, ts: List[Token]) -> Ctx {
   var svcs: Map[Str, SvcD] = Map.empty()
   var si = 0
   while (si < pg.svcs.length()) {
@@ -7938,12 +8096,14 @@ fn build_maps(pg: Prog) -> Ctx {
   var emitting: List[Str] = []
   var ai: List[Str] = []
   var pks = prov_key_svc(pg)
+  let open = opaque_fns(pg.fns, used_names(ts))
   var fi = 0
   while (fi < pg.fns.length()) {
     let f = pg.fns[fi]
     if (caps_of(caps, f.name).length() > 0) { emitting = emitting.push(f.name) }
     if (f.isAsyncExtern) { ai = ai.push(f.name) }
     if (f.inv != "") { pks = pks.set(ext_inv_key(f.name), f.inv) }
+    if (contains(open, f.name)) { pks = pks.set(whole_key(f.name), "1") }
     fi += 1
   }
   return mk_ctx(svcs, Map.empty(), caps, colored, emitting, ai,
@@ -7957,6 +8117,44 @@ fn build_maps(pg: Prog) -> Ctx {
 // map in it overflowed the gate crate's at-the-bound stack test
 // (crates/revl-gate/tests/admit.rs `a_source_at_the_level_bound_is_still_decided`).
 fn ext_inv_key(name: Str) -> Str { return "extern#".concat(name) }
+
+// Every name a `use` line writes: the imported names and their local aliases.
+fn used_names(ts: List[Token]) -> List[Str] {
+  var out: List[Str] = []
+  var i = 0
+  while (i < ts.length()) {
+    if (atw(ts, i, "use")) {
+      let end = skip_line(ts, i)
+      while (i < end) {
+        if (atk(ts, i, "ident")) { out = out.push(tkc(ts, i).text) }
+        i += 1
+      }
+    } else { i += 1 }
+  }
+  return out
+}
+
+// The fns that reach a body the reader could not read, or a name a `use` brings
+// in: whether one emits is not known. They ride in `provKeySvc` too, under
+// `fn#<name>`, which only `emit_fn_desc` reads.
+fn opaque_fns(fs: List[FnD], used: List[Str]) -> List[Str] {
+  var out: List[Str] = []
+  var changed = true
+  while (changed) {
+    changed = false
+    var i = 0
+    while (i < fs.length()) {
+      let f = fs[i]
+      if (!contains(out, f.name)
+          && (f.totOpaque || any_in(f.reads, used) || any_in(f.reads, out))) {
+        out = out.push(f.name)
+        changed = true
+      }
+      i += 1
+    }
+  }
+  return out
+}
 
 // Issue #2842: the `emission` extern a callable's value refusal names
 // (`emission_value_externs`) rides in the same table under `emit#<name>`, for
@@ -8186,7 +8384,7 @@ fn svc_seed(cx: Ctx) -> List[Bind] {
   while (i < ks.length()) {
     let cut = ks[i].indexOf("#")
     let sv = match cx.provKeySvc.lookup(ks[i]) { Some(v) => v, None => "" }
-    if (cut != 0 - 1) {
+    if (cut != 0 - 1 && !starts_with(ks[i], whole_key(""))) {
       env = tenv_put(env, "field @spawn:".concat(ks[i].slice(0, cut)).concat(".")
                             .concat(ks[i].slice(cut + 1, ks[i].length())), sv)
     }
@@ -8227,7 +8425,8 @@ fn svc_shadow(env: List[Bind], names: List[Str]) -> List[Bind] {
 // mentions a service is typed at that type and marked `param <name>`, so a
 // call through it is the crossing `svc_recv_msig` resolves, and the provider
 // upper bound reads it at the op's declared scope (`svc_recv_note`). Every
-// other parameter shadows a same-named local, as before.
+// other parameter shadows a same-named local, as before, and keeps its written
+// type under `param <name>`, which only `emit_op_desc` reads.
 fn svc_param_tys(env: List[Bind], pm: ProvM, decl: MSig, cx: Ctx) -> List[Bind] {
   var out = env
   var i = 0
@@ -8238,7 +8437,7 @@ fn svc_param_tys(env: List[Bind], pm: ProvM, decl: MSig, cx: Ctx) -> List[Bind] 
     let n = pm.params[i]
     out = svc_ty_mentions(ty, cx)
       ? tenv_put(tenv_put(tenv_put(out, n, ty), "param ".concat(n), "1"), "@live", "1")
-      : tenv_put(tenv_put(out, n, ""), "param ".concat(n), "")
+      : tenv_put(tenv_put(out, n, ""), "param ".concat(n), ty)
     i += 1
   }
   return out
@@ -8304,9 +8503,16 @@ fn ctx_svc(cx: Ctx, tys: List[Bind]) -> Ctx {
 fn svc_recv_msig(recv: Expr, op: Str, cx: Ctx) -> MSig {
   let none = find_msig(svc_of(cx, ""), "", 0)
   if (!svc_live(cx)) { return none }
-  let ty = infer(recv, cx.svcTys)
+  let ty = delegated_ty(infer(recv, cx.svcTys))
   if (ty == "" || !cx.svcs.has(parse_head(ty))) { return none }
   return find_msig(svc_of(cx, parse_head(ty)), op, 0)
+}
+
+// A received `Delegate[S]` exposes S's operations (issue #2693), so a call on
+// one resolves in S, as `_service_receiver_decl` unwraps it.
+fn delegated_ty(ty: Str) -> Str {
+  let args = type_args(ty)
+  return parse_head(ty) == "Delegate" && args.length() == 1 ? ty_trim(args[0]) : ty
 }
 
 // `lower._is_record_type` over the gate's own typing environment: a structural
@@ -8339,11 +8545,13 @@ fn svc_field_spelling(base: Str, name: Str) -> Str {
 
 // The marker rule for a call through a service-typed local: an unmarked
 // emission is refused as the provision's own call is, spelled as written.
-// "" when the call is not such a crossing or is marked.
+// "" when the call is not such a crossing or is marked, and for a `Delegate[S]`
+// receiver, whose calls only an `emit` head and the provider upper bound judge.
 fn svc_local_refusal(recv: Expr, op: Str, marked: Bool, cx: Ctx) -> Str {
   if (marked) { return "" }
   let decl = svc_recv_msig(recv, op, cx)
-  if (decl.name == "" || !decl.isEm) { return "" }
+  if (decl.name == "" || !decl.isEm
+      || parse_head(infer(recv, cx.svcTys)) == "Delegate") { return "" }
   let sp = svc_recv_spelling(recv)
   let spelled = sp == "" ? op : sp.concat(".").concat(op)
   return "call to emission `".concat(spelled).concat("` must be marked `emit` (G4)")
@@ -11282,14 +11490,14 @@ fn check_cache_fns(fns: List[FnD], locals: List[Str]) -> Verd {
     n += 1
   }
   if (!has_cache) { return no_verd() }
-  let caps = emit_caps_reach(fns, true)
+  let caps = emit_caps_reach(fns, true, false)
   var seeded: List[FnD] = []
   var q = 0
   while (q < fns.length()) {
     seeded = seeded.push(fnd_seeded(fns[q], contains(locals, fns[q].name)))
     q += 1
   }
-  let writes = locals.length() > 0 ? emit_caps_reach(seeded, true) : Map.empty()
+  let writes = locals.length() > 0 ? emit_caps_reach(seeded, true, false) : Map.empty()
   var i = 0
   while (i < fns.length()) {
     let f = fns[i]
@@ -11583,18 +11791,6 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
   let o1s = act_o1(comp.setup, 0, hm_rows(ir_stratum_env(gtys), comp), scx,
                    o1_cx(ts, gtys))
   let sa = walk_stmts(comp.setup, 0, scx, empty_ac(), o1s.hit)
-  // O1 is raised once its statement is typed and its async composition judged,
-  // so the type layer and the A1 rules below still answer for that statement
-  // and the ones before it
-  let isO1 = sa.msg != "" && sa.tag == "G7" && sa.msg == o1s.hit.msg
-  if (sa.msg != "" && !isO1) {
-    // a walk verdict with no statement line is a post-body aggregate, which
-    // the reference reaches only after every name is bound
-    let rl = refusal_line(comp.setup, 0, scx, empty_ac(), o1s.hit)
-    if (arb.v != "" && (rl == 0 || arb.line < rl)) { return arb }
-    return mk_verd(tagged(sa.tag, sa.msg), rl == 0 ? comp.line : rl)
-  }
-  let o1v = isO1 ? mk_verd(tagged("G7", sa.msg), o1s.hit.line) : no_verd()
   // the ACTIVATION body's own type layer, run where the reference runs it: the
   // setup statements are lowered with the same machinery a provide-method body
   // is (`_lower_component_setup_stmt`'s `_sweep`), and a requirement call in one
@@ -11608,6 +11804,19 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
                             ea_stream_rows(hm_rows(ir_stratum_env(gtys), comp),
                                            comp.streamReqs, 0))
   let setupTv = mth_type_verdict(comp.setup, 0, eaEnv, scx, "", "", comp.line)
+  // O1 is raised once its statement is typed and its async composition judged,
+  // so the type layer and the A1 rules below still answer for that statement
+  // and the ones before it
+  let isO1 = sa.msg != "" && sa.tag == "G7" && sa.msg == o1s.hit.msg
+  if (sa.msg != "" && !isO1) {
+    // a walk verdict with no statement line is a post-body aggregate, which
+    // the reference reaches only after every name is bound
+    let rl = refusal_line(comp.setup, 0, scx, empty_ac(), o1s.hit)
+    if (arb.v != "" && (rl == 0 || arb.line < rl)) { return arb }
+    if (typed_before_head(sa, setupTv, rl)) { return setupTv }
+    return mk_verd(tagged(sa.tag, sa.msg), rl == 0 ? comp.line : rl)
+  }
+  let o1v = isO1 ? mk_verd(tagged("G7", sa.msg), o1s.hit.line) : no_verd()
   if (setupTv.v != "") {
     // the per-statement A1 rules below are raised while the statements are
     // lowered too, so an A1 statement EARLIER than the type verdict wins
@@ -11681,11 +11890,6 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
       let rb = mth_rebind(pm, union_into(pm.params, compLocals),
                           stmt_bind_lines(comp.setup, 0, []), comp.name, 0)
       let a = walk_method_stmts(pm.body, 0, mcx, empty_ac())
-      if (a.msg != "") {
-        let rl = refusal_line(pm.body, 0, mcx, empty_ac(), no_o1())
-        if (rb.v != "" && (rl == 0 || rb.line < rl)) { return rb }
-        return mk_verd(tagged(a.tag, a.msg), body_line(pm.body, mcx, comp.line))
-      }
       // docs/design/457 T3a, the provide-method half: the reference lowers a
       // provide-method body with the ordinary fn-body machinery
       // (`_lower_pure_stmt`), so every expression in one is TYPED exactly as a
@@ -11701,6 +11905,12 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
       let mtv = mth_type_verdict(arrow_typed_body(pm), 0, menv, mcx,
                                  tk_solid(taint_strip(decl.ret), gtys), pm.name,
                                  comp.line)
+      if (a.msg != "") {
+        let rl = refusal_line(pm.body, 0, mcx, empty_ac(), no_o1())
+        if (rb.v != "" && (rl == 0 || rb.line < rl)) { return rb }
+        if (typed_before_head(a, mtv, rl)) { return mtv }
+        return mk_verd(tagged(a.tag, a.msg), body_line(pm.body, mcx, comp.line))
+      }
       if (mtv.v != "") { return mtv }
       // the missing-return rule, which the reference raises once the whole body
       // is lowered and so after every statement verdict above.
@@ -19790,6 +20000,8 @@ fn ba_reads(e: Expr, acc: List[Str]) -> List[Str] {
     Var(n)      => union_into(acc, [n]),
     Bin(b)      => ba_reads(b.r, ba_reads(b.l, acc)),
     Un(u)       => ba_reads(u.e, acc),
+    Decode(u)   => ba_reads(u.e, acc),
+    Encode(u)   => ba_reads(u.e, acc),
     Emit(u)     => ba_reads(u.e, acc),
     Call(c)     => ba_reads_all(c.args, 0, ba_reads(c.target, acc)),
     Field(f)    => ba_reads(f.target, acc),
@@ -23413,7 +23625,7 @@ fn collect_nonlink(ts: List[Token], pg: Prog, hands: List[MHand],
   // call head resolves against (`call_head_declared`). Read off the token
   // stream rather than out of `Prog`, because `p_top` steps over `type`
   // declarations structurally — see `type_ctors`.
-  let base = ctx_evals(ctx_appr(ctx_amb_ops(ctx_with_callables(build_maps(pg), type_ctors(ts)),
+  let base = ctx_evals(ctx_appr(ctx_amb_ops(ctx_with_callables(build_maps(pg, ts), type_ctors(ts)),
                                   amb_ops_map(ambOps, 0, Map.empty())),
                       appr_info(ts, pg)), ts, pg)
   // ---- the FAIL-FAST phases (the reference RAISES these before its collect-all

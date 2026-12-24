@@ -2633,3 +2633,346 @@ def test_the_native_pipeline_refuses_what_the_reference_refuses_for_replay(
     unlowered = [c["unlowered"] for c in json.loads(ns["lower_to_ir"](source))["components"]
                  if "unlowered" in c]
     assert ns["admit_src"](source) != "" or unlowered, name
+
+
+# What an `emit` head may name: an operation or a callable the reference's
+# `_is_emission_call` holds to be an emission, and nothing else. The gate refuses
+# with the reference's own message.
+_STEP_SERVICES = ("event E(key: id) { id: Str, n: Int }\n"
+                  "service Sink { emission async fn write(v: Str) "
+                  "emission fn put(v: Str) fn ok(v: Str) -> Str }\n")
+_STEP_SUB = ("  let src = effect Stream.source() undo src.close()\n"
+             "  let sub = subscribe src undo sub.close()\n")
+
+
+def _steps_local(body: str) -> str:
+    return (_STEP_SERVICES + "component C requires sink: Sink {\n"
+            + _STEP_SUB + body + "}\n")
+
+
+# Externs and a spawned provider: what an `emit` head reaches besides a
+# required service (`_is_emission_call`).
+_STEP_REACH = ("extern pure fn pf(x: Str) -> Str = @py { return x }\n"
+               "extern emission fn ef(x: Str) -> Str = @py { return x }\n"
+               "extern emission fn eu(x: Str) = @py { return }\n"
+               "service Inner { emission fn charge(m: Str) fn peek(m: Str) -> Str }\n"
+               "component Worker provides inner: Inner {\n"
+               "  provide inner { fn charge(m) { return } fn peek(m) { return m } }\n}\n")
+
+
+def _steps_reach(body: str, sub: bool = True) -> str:
+    return (_STEP_SERVICES + _STEP_REACH + "component C requires sink: Sink {\n"
+            + "  let w = effect spawn Worker with { } undo w.dispose()\n"
+            + (_STEP_SUB if sub else "") + body + "}\n")
+
+
+def _top_reach(body: str) -> str:
+    return (_STEP_SERVICES + _STEP_REACH + "component C requires sink: Sink {\n"
+            + body + "}\n")
+
+
+def _top_handler(body: str) -> str:
+    return (_STEP_SERVICES + _STEP_REACH
+            + "component H requires sink: Sink, feed: Stream[E] {\n"
+            + body + "}\n")
+
+
+def _method(body: str, param: str = "", emission: str = "emission ") -> str:
+    name = param.partition(":")[0]
+    return (_STEP_SERVICES + _STEP_REACH
+            + "service Svc { " + emission + "fn go(x: Str" + param + ") -> Int }\n"
+            + "component C requires sink: Sink provides svc: Svc {\n"
+            + "  let w = effect spawn Worker with { } undo w.dispose()\n"
+            + "  provide svc {\n    fn go(x" + name + ") {\n " + body
+            + "\n return 1 }\n  }\n}\n")
+
+
+# The positive half of the `emit` head rule: a crossing through a spawn handle
+# or an emission extern is admitted and lowers as the reference's, in a timer,
+# an iteration and a component body.
+_EMISSION_HEADS = {
+    "timer-handle-emission": _steps_reach('  every 1s { emit w.inner.charge("t") }\n'),
+    "every-in-emission-extern": _steps_reach("  every o in sub { emit eu(o) }\n"),
+    "component-emission-extern": _steps_reach('  emit eu("t")\n', sub=False),
+    "bound-in-a-sum": _method('let r = emit ef(x) + "a"'),
+    "bound-beside-another": _method("let r = emit ef(x) + emit ef(x)"),
+    "bound-in-a-comparison": _method('var r = emit ef(x) == x && x == "a"'),
+    "bound-in-a-condition": _method('let r = emit ef(x) == "a" ? x : pf(x)'),
+}
+
+
+@pytest.mark.parametrize("name", list(_EMISSION_HEADS))
+def test_an_emission_head_is_admitted_and_lowers_as_the_reference(ns, name):
+    source = _EMISSION_HEADS[name]
+    reference = compile_source(source)
+    assert ns["admit_src"](source) == ""
+    native = json.loads(ns["lower_to_ir"](source))
+    assert all("unlowered" not in c for c in native["components"]), native
+    assert native["components"] == reference["components"]
+
+
+def _refused_as_the_reference(ns, source: str, message: str) -> None:
+    with pytest.raises(RevlError) as refused:
+        compile_source(source)
+    assert message in str(refused.value)
+    assert ns["admit_src"](source) == "G4|" + message
+
+
+def _not_emission(head: str) -> str:
+    return f"`emit` on {head}, which is not declared `emission`"
+
+
+# Fns whose emission sits in a statement `p_stmts` keeps no expression of, or
+# that only name the extern: the reference follows a mention by name
+# (`emission_analysis._calls_in`), so `emit g(...)` is admitted.
+_REACHES_AN_EMISSION = {
+    "compound-assignment": "fn g(x: Str) -> Str { var y = x\n  y += ef(x)\n  return y }\n",
+    "assert": 'fn g(x: Str) -> Str { assert ef(x) == "a"\n  return x }\n',
+    "assert-in-an-if": 'fn g(x: Str) -> Str { if (x == "a") { assert ef(x) == "a" }\n'
+                       "  return x }\n",
+    "record-pattern": "fn g(x: Str) -> Str { let { a } = { a: ef(x) }\n  return a }\n",
+    "assert-in-a-block-arm": (
+        'fn g(x: Str) -> Str { return match Some(x) { Some(q) => { assert ef(q) == "a"\n'
+        "  q }, None => x } }\n"),
+    "named-in-a-compound-assignment": (
+        "fn g(ef: Str) -> Str { var y = ef\n  y += ef\n  return y }\n"),
+    "through-another-fn": ('fn k(x: Str) -> Str { assert ef(x) == "a"\n  return x }\n'
+                           "fn g(x: Str) -> Str { return k(x) }\n"),
+    "parameter-of-the-same-name": "fn g(ef: Str) -> Str { return ef }\n",
+    "local-of-the-same-name": "fn g(x: Str) -> Str { let ef = x\n  return ef }\n",
+    "decode-in-an-assert": (
+        "type DecodeError = { path: Str, expected: Str, found: Str }\n"
+        "type Note = { a: Str }\nfn g(ef: Str) -> Str {\n"
+        "  assert match decode Note from ef { Ok(_) => true, Err(_) => false }\n"
+        '  return "a" }\n'),
+    "encode-in-an-assert": 'fn g(ef: Str) -> Str { assert encode ef == "a"\n  return "a" }\n',
+}
+
+
+# name -> (source, the head as the reference names it)
+_NON_EMISSION_HEADS = {
+    "timer-service": (_steps_local('  every 1s { emit sink.ok("t") }\n'), "`sink.ok`"),
+    "timer-handle": (_steps_reach('  every 1s { emit w.inner.peek("t") }\n'), "`inner.peek`"),
+    "timer-extern": (_steps_reach('  every 1s { emit pf("t") }\n'), "a fn expression"),
+    "every-in-handle": (_steps_reach("  every o in sub { emit w.inner.peek(o) }\n"),
+                        "`inner.peek`"),
+    "every-in-extern": (_steps_reach("  every o in sub { emit pf(o) }\n"), "a fn expression"),
+    "on-required-extern": (_top_handler("  on E as e { emit pf(e.id) }\n"), "a fn expression"),
+    "component-service": (_top_reach('  emit sink.ok("t")\n'), "`sink.ok`"),
+    "component-handle": (_steps_reach('  emit w.inner.peek("t")\n', sub=False), "`inner.peek`"),
+    "component-extern": (_top_reach('  emit pf("t")\n'), "a fn expression"),
+    "component-builtin": (_top_reach('  emit "a".trim()\n'), "a builtin expression"),
+    "component-host": (_top_reach('  emit Job.run("a")\n'), "a host expression"),
+    "component-constructor": (_top_reach('  emit Some("a")\n'), "a call to `None`"),
+    "component-compensate": (_top_reach('  emit eu("a") compensate emit pf("b")\n'),
+                             "a fn expression"),
+    "nested-marker": (_top_reach('  emit (emit pf("a"))\n'), "a fn expression"),
+    "method-parameter": (_method("emit x"), "a name expression"),
+    "method-parameter-builtin": (_method("emit x.trim()"), "a builtin expression"),
+    "method-in-an-if": (_method('if (x == "a") { emit pf(x) }'), "a fn expression"),
+    "method-bound": (_method("let r = emit pf(x)"), "a fn expression"),
+    "method-bound-in-a-sum": (_method('let r = emit pf(x) + "a"'), "a fn expression"),
+    "method-bound-sum": (_method('let r = emit (ef(x) + "a")'), "a bin expression"),
+    "method-in-a-list": (_method("let r = [emit pf(x)]"), "a fn expression"),
+    "method-handle-alias": (_method("let t = w.inner\n emit t.peek(x)"), "`inner.peek`"),
+    "method-local-arrow": (_method("let f = (y: Str) => pf(y)\n emit f(x)"),
+                           "a call to `None`"),
+    "method-parameter-named-as-a-fn": (
+        _REACHES_AN_EMISSION["assert"] + _method("emit g(x)", ", g: (Str) -> Str"),
+        "a call to `None`"),
+    "method-delegate": (_method("emit d.ok(x)", ", d: Delegate[Sink]"), "a call to `ok`"),
+    "method-service-parameter": (_method("emit d.ok(x)", ", d: Sink"), "a call to `ok`"),
+}
+
+
+@pytest.mark.parametrize("name", list(_NON_EMISSION_HEADS))
+def test_an_emit_head_that_is_no_emission_is_refused_as_the_reference(ns, name):
+    source, head = _NON_EMISSION_HEADS[name]
+    _refused_as_the_reference(ns, source, _not_emission(head))
+
+
+# The gate names a head that is no call by its node kind, as `_node_desc` does.
+_HEAD_KINDS = {
+    "lit": '"a"', "bin": "1 + 2", "un": "!true", "format": '`a ${pf("b")}`',
+    "list": "[1]", "index": "[1][0]", "if": '(1 > 0 ? "a" : "b")',
+    "encode": 'encode "a"', "config": "config.why", "record": '{ a: "x" }',
+}
+
+
+@pytest.mark.parametrize("kind", list(_HEAD_KINDS))
+def test_an_emit_head_that_is_no_call_is_named_by_its_kind(ns, kind):
+    source = _top_reach('  config { why: Str = "w" }\n  emit ' + _HEAD_KINDS[kind] + "\n")
+    _refused_as_the_reference(ns, source, _not_emission(f"a {kind} expression"))
+
+
+# A type refusal inside the head's own statement comes first, as it does where
+# the reference lowers the head before it judges it.
+def test_a_type_refusal_in_an_emit_head_comes_before_the_head(ns):
+    for source in (_top_reach("  emit pf(1)\n"), _method("emit pf(1)")):
+        with pytest.raises(RevlError, match="argument 1 of `pf"):
+            compile_source(source)
+        assert ns["admit_src"](source) == "T1|argument 1 of `pf(...)` expects `Str`, got `Int`"
+
+
+# A fn whose body names no emission.
+_KNOWN_PURE = {
+    "a-pure-call": 'fn g(x: Str) -> Str { assert pf(x) == "a"\n  return x }\n',
+    "an-unread-parameter": 'fn g(ef: Str) -> Str { return "a" }\n',
+    "an-unread-local": 'fn g(x: Str) -> Str { let ef = x\n  return "a" }\n',
+    "a-field-name": "fn g(x: Str) -> Str { let r = { ef: x }\n  return r.ef }\n",
+    "template-text": "fn g(x: Str) -> Str { return `ef ${x}` }\n",
+}
+
+
+@pytest.mark.parametrize("name", list(_REACHES_AN_EMISSION))
+def test_an_emit_of_a_fn_that_reaches_an_emission_in_any_statement_lowers(ns, name):
+    source = _REACHES_AN_EMISSION[name] + _top_reach('  emit g("a")\n')
+    reference = compile_source(source)
+    assert ns["admit_src"](source) == ""
+    native = json.loads(ns["lower_to_ir"](source))
+    assert all("unlowered" not in c for c in native["components"]), native
+    assert native["components"] == reference["components"]
+
+
+@pytest.mark.parametrize("name", list(_KNOWN_PURE))
+def test_an_emit_of_a_fn_that_reaches_no_emission_is_refused(ns, name):
+    source = _KNOWN_PURE[name] + _top_reach('  emit g("a")\n')
+    _refused_as_the_reference(ns, source, _not_emission("a fn expression"))
+
+
+# The same fns against the provider's bound: a method not declared `emission` may
+# not reach the extern through `g`.
+@pytest.mark.parametrize("name", ["compound-assignment", "assert", "record-pattern",
+                                  "through-another-fn"])
+def test_a_plain_method_may_not_reach_an_emission_through_any_statement(ns, name):
+    decl = _REACHES_AN_EMISSION[name]
+    _refused_as_the_reference(
+        ns, decl + _method("emit g(x)", emission=""),
+        "`Svc.go` is declared plain, but this implementation reaches `a host emission`, `g()`")
+
+
+# The bound covers a delegated operation too.
+def test_a_plain_method_may_not_reach_a_delegated_emission(ns):
+    _refused_as_the_reference(
+        ns, _method("emit d.put(x)", ", d: Delegate[Sink]", ""),
+        "`Svc.go` is declared plain, but this implementation reaches `Delegate.put`")
+
+
+# The bound reads the body and not the marker. A parameter named as the fn is a
+# local, so a call of it reaches nothing.
+def test_the_bound_of_a_plain_method_names_a_call_and_not_a_parameter(ns):
+    decl = _REACHES_AN_EMISSION["assert"]
+    source = decl + _method("let r = g(x)", emission="")
+    with pytest.raises(RevlError):
+        compile_source(source)
+    assert ns["admit_src"](source) == (
+        "G4|`Svc.go` is declared plain, but this implementation reaches `g()`")
+    source = decl + _method("let r = g(x)", ", g: (Str) -> Str", "")
+    compile_source(source)
+    assert ns["admit_src"](source) == ""
+
+
+# An approval an extern requires is owed by an `emit` of a fn that reaches it in
+# any statement.
+def test_an_emit_of_a_fn_owes_the_approval_its_whole_body_reaches(ns):
+    decl = ("extern emission fn wipe(x: Str) -> Str requires approval = @py { return x }\n"
+            'fn g(x: Str) -> Str { assert wipe(x) == "a"\n  return x }\n')
+    source = decl + _top_reach('  emit g("a")\n')
+    with pytest.raises(RevlError, match="approval") as refused:
+        compile_source(source)
+    assert ns["admit_src"](source).split("|", 1)[1] in str(refused.value)
+
+
+# A provide method's `Delegate[S]` parameter reaches S's operations
+# (`_is_emission_call` and `_service_receiver_decl` unwrap it), so an `emit`
+# through it is admitted. A handler has no `Delegate[S]` binder to emit through.
+_DELEGATE_HEADS = {
+    "method-emit-delegated-emission": _method("emit d.put(x)", ", d: Delegate[Sink]"),
+    "method-emit-delegated-emission-plain-arg": _method(
+        "emit d.put(d.ok(x))", ", d: Delegate[Sink]"),
+}
+
+
+@pytest.mark.parametrize("name", list(_DELEGATE_HEADS))
+def test_the_gate_admits_an_emit_through_a_delegated_service(ns, name):
+    source = _DELEGATE_HEADS[name]
+    compile_source(source)
+    assert ns["admit_src"](source) == ""
+
+
+# The type of these receivers is not inferred, so the gate cannot tell whether
+# the operation is the service's. The reference admits each.
+def _receiver_method(decls: str, param: str, body: str) -> str:
+    return (_STEP_SERVICES + _STEP_REACH + decls
+            + "service Svc { emission fn go(s: " + param + ", x: Str) -> Int }\n"
+            + "component C requires sink: Sink provides svc: Svc {\n"
+            + "  let w = effect spawn Worker with { } undo w.dispose()\n"
+            + "  provide svc {\n    fn go(s, x) { " + body + " return 1 }\n  }\n}\n")
+
+
+_UNTYPED_RECEIVERS = {
+    "fn-result": _receiver_method(
+        "fn idf(a: Sink) -> Sink { return a }\n", "Sink", "emit idf(s).put(x)"),
+    "generic-fn-result": _receiver_method(
+        "fn idf[T](a: T) -> T { return a }\n", "Sink", "emit idf(s).put(x)"),
+    "generic-fn-over-a-list": _receiver_method(
+        "fn hd[T](a: List[T]) -> T { return a[0] }\n", "List[Sink]", "emit hd(s).put(x)"),
+    "generic-fn-over-a-delegate": _receiver_method(
+        "fn idf[T](a: T) -> T { return a }\n", "Delegate[Sink]", "emit idf(s).put(x)"),
+    "generic-fn-over-a-handle-field": _receiver_method(
+        "fn idf[T](a: T) -> T { return a }\n", "Sink", "emit idf(w.inner).charge(x)"),
+}
+
+
+@pytest.mark.parametrize("name", list(_UNTYPED_RECEIVERS))
+def test_the_gate_admits_an_emit_on_a_receiver_it_cannot_type(ns, name):
+    source = _UNTYPED_RECEIVERS[name]
+    compile_source(source)
+    assert ns["admit_src"](source) == ""
+
+
+def test_a_nested_emit_marker_is_admitted_as_the_reference(ns):
+    source = _top_reach('  emit (emit sink.put("a"))\n')
+    compile_source(source)
+    assert ns["admit_src"](source) == ""
+
+
+# What an imported name reaches is not in the document, so a fn that calls one
+# is not known to emit nothing. The reference reads the module and admits each.
+_USED_MODULE = {"sh.rvl": (
+    "pub extern emission fn sh(x: Str) -> Str = @py { return x }\n"
+    "pub fn relay(x: Str) -> Str { return sh(x) }\n")}
+
+
+def _user(use: str, fns: str, step: str = 'emit rl("a")') -> str:
+    return (f'use "sh.rvl" {use}\n{fns}'
+            "service Svc { emission fn go(x: Str) -> Int }\n"
+            "component C provides svc: Svc {\n"
+            "  provide svc { fn go(x) { " + step + "\n return 1 } }\n}\n")
+
+
+_USED_NAMES = {
+    "an-emission-extern": _user("{ sh }", "fn rl(x: Str) -> Str { return sh(x) }\n"),
+    "a-fn": _user("{ relay }", "fn rl(x: Str) -> Str { return relay(x) }\n"),
+    "a-renamed-extern": _user("{ sh as run }", "fn rl(x: Str) -> Str { return run(x) }\n"),
+    "a-module-alias": _user("as m", "fn rl(x: Str) -> Str { return m.relay(x) }\n"),
+    "through-another-fn": _user("{ sh }", "fn rl(x: Str) -> Str { return in1(x) }\n"
+                                          "fn in1(x: Str) -> Str { return sh(x) }\n"),
+    "in-an-assert": _user("{ sh }", "fn rl(x: Str) -> Str { assert sh(x) == x\n return x }\n"),
+}
+
+
+@pytest.mark.parametrize("name", list(_USED_NAMES))
+def test_the_gate_admits_an_emit_of_a_fn_that_reaches_an_imported_name(ns, name):
+    source = _USED_NAMES[name]
+    compile_source(source, modules=_USED_MODULE)
+    assert ns["admit_src"](source) == ""
+
+
+def test_an_emit_of_a_pure_fn_beside_an_import_is_refused(ns):
+    source = _user("{ sh }", "fn rl(x: Str) -> Str { return x }\n")
+    message = _not_emission("a fn expression")
+    with pytest.raises(RevlError) as refused:
+        compile_source(source, modules=_USED_MODULE)
+    assert message in str(refused.value)
+    assert ns["admit_src"](source) == "G4|" + message
