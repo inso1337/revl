@@ -590,8 +590,6 @@ def config_notes(ir: dict, config: dict, booted: list) -> list:
     """What a run could object to in a `--config` table and recovery, which
     boots only ``booted``, does not refuse (issue #4185): each names a
     component, an extern or a field, never a value."""
-    from .composition import configure_rows_from_host  # noqa: PLC0415
-    from .errors import RevlError  # noqa: PLC0415
     from .run import _boot_component, _config_externs  # noqa: PLC0415
 
     components = {c["name"]: c for c in ir.get("components") or []}
@@ -613,45 +611,74 @@ def config_notes(ir: dict, config: dict, booted: list) -> list:
     for name in externs:
         table, fields = config.get(name, {}), {f["name"] for f in externs[name]["config"]}
         notes += [f"`{f}` is not a config field of `{name}`" for f in table if f not in fields]
-        try:
-            configure_rows_from_host(ir, {name: table}, "<--config>", required=False)
-        except RevlError as error:
-            notes.append(_valueless(error))
+        notes += [f"config field `{f}` of `{name}` does not fit its type"
+                  for f in _mistyped(ir, config, externs[name])]
     return notes
 
 
+def _mistyped(ir: dict, config: dict, unit: dict) -> list:
+    """The fields of ``unit``, a component or an extern, whose value in
+    ``config`` does not fit the declared type."""
+    from .composition import configure_rows_from_host  # noqa: PLC0415
+    from .errors import RevlError  # noqa: PLC0415
+
+    name, found = unit["name"], []
+    for field in unit.get("config") or []:
+        if field["name"] in config.get(name, {}):
+            own = {name: {field["name"]: config[name][field["name"]]}}
+            try:
+                configure_rows_from_host(ir, own, "<--config>", required=False)
+            except RevlError:   # its text can hold a variant's tag
+                found.append(field["name"])
+    return found
+
+
 def _unbootable(ir: dict, module: Any, config: dict, wanted: list, placed: bool) -> dict:
-    """``{component: [problem]}`` for each of ``wanted`` whose table the run on
-    the same route refuses: what its schema answers, and the check of `revl run`
-    or, when ``placed``, of `revl run --placement`. What only `revl run` refuses
-    is then a note."""
-    from .composition import unfit_config  # noqa: PLC0415
+    """``{component: [problem]}`` for each of ``wanted`` that has a mistyped or
+    missing value, or an extern in reach that has a mistyped one, so that no
+    compensation runs with it. What else `revl run` refuses is a problem too,
+    or a note when the run was ``placed``: `--placement` takes it."""
+    from .boundary import _boundary  # noqa: PLC0415
     from .errors import RevlError  # noqa: PLC0415
     from .mcp.session import Session, SessionError  # noqa: PLC0415
-    from .run import _decode_wire_config, component_config  # noqa: PLC0415
-    from bridge import SeamTagError  # noqa: PLC0415 (on sys.path once emitted)
+    from .run import _config_externs, _decode_wire_config, component_config  # noqa: PLC0415
+    from bridge import _decode_value  # noqa: PLC0415 (on sys.path once emitted)
 
+    externs = {e["name"]: _mistyped(ir, config, e) for e in _config_externs(ir)}
+    reach = _boundary(ir) if any(externs.values()) else {}
     problems: dict = {}
-    for name in wanted:
+    for comp in [c for c in ir["components"] if c["name"] in wanted]:
+        name, wrong = comp["name"], _mistyped(ir, config, comp)
+        try:
+            table = component_config(ir, config, name)
+            _decode_wire_config(table, module)
+        except RevlError as error:   # two composition rows place it
+            problems[name] = [_valueless(error)]
+            continue
+        except TypeError:   # a variant's tag with no case, or not its payload
+            for field, value in table.items():
+                try:
+                    _decode_value(value, module)
+                except TypeError:
+                    wrong.append(field)
         schema = (getattr(module, name, None) or {}).get("Config")
+        issues = schema._resolve(table)[2] if schema else []
+        issues += [f'config field "{f["name"]}" expects {f["type"]}'
+                   for f in comp.get("config") or [] if f["name"] in wrong]
+        issues += [f'config field "{field}" of extern `{e["name"]}` does not fit its type'
+                   for e in (reach.get(name) or {}).get("externs") or []
+                   for field in externs.get(e["name"], ())]
         try:
-            table = _decode_wire_config(component_config(ir, config, name), module)
-            issues = schema._resolve(table)[2] if schema else []
-        except SeamTagError:   # its text holds the tag
-            issues = ["a variant value names no declared case"]
-        except RevlError as error:
-            issues = [_valueless(error)]
-        own = {name: config[name]} if name in config else {}
-        try:
-            Session()._admit_host_config(ir, own)
+            if not issues and name in config:
+                Session()._admit_host_config(ir, {name: config[name]})
         except (RevlError, SessionError) as error:
-            if not placed or unfit_config(ir, own, "<--config>"):
-                issues = issues or [_valueless(error)]
-            elif not issues:
+            if not placed:
+                issues = [_valueless(error)]
+            else:
                 print(f"note: `{name}` boots as under `revl run --placement`, "
                       f"though {_valueless(error)}", file=sys.stderr)
         if issues:
-            problems[name] = issues
+            problems[name] = list(dict.fromkeys(issues))
     return problems
 
 
@@ -675,11 +702,19 @@ def boot_providers(ir: dict, module: Any, keys: set, config: dict, *,
     that needs a component whose config does not fit has no service: its calls
     are residue, and the others run. ``placed`` says the run was a placement."""
     from .mcp.session import Session, SessionError  # noqa: PLC0415
+    from .run import _config_externs  # noqa: PLC0415
 
     wanted = _provider_closure(ir, keys)
     for note in config_notes(ir, config, wanted):
         print(f"note: {note}", file=sys.stderr)
     problems = _unbootable(ir, module, config, wanted, placed)
+    # an extern called directly, whose own config is mistyped. A recovery that
+    # boots nothing has never asked, and calls it
+    for extern in _config_externs(ir) if wanted else []:
+        if _mistyped(ir, config, extern) and hasattr(module, extern["name"]):
+            delattr(module, extern["name"])   # its calls are then `unresolved`
+            print(f"note: recovery does not call `{extern['name']}` itself: correct "
+                  f"the --config table and run it again", file=sys.stderr)
     lost = [key for key in sorted(keys) if problems.keys() & _provider_closure(ir, {key})]
     if lost:
         _report_unbootable(ir, problems, lost)

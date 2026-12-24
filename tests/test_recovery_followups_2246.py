@@ -10,7 +10,6 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "backends" / "python"))
 import replay  # noqa: E402
 import runtime  # noqa: E402
-from revl.recovery import recover  # noqa: E402
 
 try:  # noqa: SIM105
     import cordis  # noqa: F401
@@ -95,20 +94,6 @@ def test_cli_maps_the_driver_exception_to_one_line_exit_1(
     assert len(err) == 1 and err[0].startswith("error: WAL contains unresolved")
 
 
-def test_cli_pre_check_still_exits_1_with_one_line(tmp_path, capsys):
-    """Regression guard only: the pre-check already behaved this way on the
-    base, so this test was never shown failing."""
-    from revl.__main__ import main  # noqa: PLC0415
-    wal = _unsettled_wal(tmp_path / "run.wal")
-    source = tmp_path / "app.rvl"
-    source.write_text("component C { }\n", encoding="utf-8")
-    code = main(["run", "--once", str(source), "--wal", wal,
-                 "--require-settled-wal"])
-    err = capsys.readouterr().err.strip().splitlines()
-    assert code == 1
-    assert len(err) == 1 and "Traceback" not in err[0]
-
-
 # --- seq guard: the rest is in tests/rvl/recover_seqless.rvl ---------------------------
 
 def test_reissue_deferred_seqless_flushed_does_not_settle_a_seqless_descriptor(
@@ -118,26 +103,3 @@ def test_reissue_deferred_seqless_flushed_does_not_settle_a_seqless_descriptor(
     outcome = runtime.reissue_deferred(
         object(), str(wal), [{"record": "deferred-emission", "call": _CALL}])
     assert outcome == {None: "unresolved"}
-
-
-def test_recover_window_path_seqless_flushed_keeps_the_emission_owed(
-        tmp_path, monkeypatch):
-    """commit-approved with NO activation-complete is the approved-to-discharged
-    window, so `recover` takes `_roll_forward_window` (not `_roll_forward`)."""
-    import revl.recovery as recovery  # noqa: PLC0415
-    path = str(tmp_path / "window.wal")
-    replay.WriteAheadLog(path, ir={}, generation=1).open().close()
-    with open(path, "a", encoding="utf-8") as handle:
-        for record in ({"record": "commit-approved"},
-                       {"record": "deferred-emission", "call": _CALL},
-                       {"record": "flushed"}):
-            handle.write(json.dumps(record) + "\n")
-    reached = []
-    real = recovery._roll_forward_window
-    monkeypatch.setattr(recovery, "_roll_forward_window",
-                        lambda *a, **k: reached.append(1) or real(*a, **k))
-    report = recover(path)
-    assert reached == [1]
-    assert report["residue"]["clean"] is False
-    assert report["flushed"] == []
-    assert [(o["seq"], o["referent"]) for o in report["owedFlushes"]] == [(None, "s.m")]

@@ -619,17 +619,21 @@ run`, and `--config` the config it ran with. Recover then:
    composition may both say `generation 1`; the opening number tells them
    apart.
    **A `--config` table that does not fit costs only the compensations that
-   need it** (issue #4185). When it is wrong for a component recovery boots
-   (step 3) and the run on the same route would have refused it (`revl run` for
-   a wrong type or shape, an undeclared field or a missing required field,
-   `revl run --placement` for less), that component is not booted, nor what
-   requires it. The calls through them stay residue and the exit status is 1;
-   every other compensation runs. An `error:` on stderr names the component and
-   the field and says what stays undone: correct the table and run recover
-   again, which makes only the calls still owed. Values the run took with
-   `--env` go in this table under the boot component's name. Everything else
-   that does not fit is a `note:` naming the component, extern or field. Only a
-   file that holds no table of tables is refused whole.
+   need it** (issue #4185). A component recovery boots (step 3) is not booted,
+   nor what requires it, when a value in its table does not fit the declared
+   type, a list element included, or when a required field is missing, whichever
+   way the run was started. After `revl run` an undeclared field counts too;
+   after `--placement`, which takes one, it is a note. The calls through them
+   stay residue and the exit status is 1; every other compensation runs. An
+   `error:` on stderr names the component and the field and says what stays
+   undone: correct the table and run recover again, which makes only the calls
+   still owed. Values the run took with `--env` go in this table under the boot
+   component's name. Everything else that does not fit is a `note:` naming the
+   component, extern or field. A `null` or a table in an extern's own config,
+   where the type takes none, costs what calls that extern, unless recovery has
+   no component to boot. As in a run, a wrong scalar inside a record, a
+   `Map` or a variant's payload, or in an extern's own config, is not checked.
+   Only a file that holds no table of tables is refused whole.
 2. **Loads the composition's emitted module without activating it**, through
    the driver's own plug seam, so extern config and bound secrets are
    installed and no activation body runs again.

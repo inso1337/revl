@@ -36,6 +36,32 @@ test "a flushed record with no seq does not flush a deferred emission with none"
     {"record": "commit-approved"}, {"record": "flushed"}]`) == "[[], [], 0, 1, [{\"kind\": \"deferred-emission\", \"seq\": null}], 1]"
 }
 
+// `commit-approved` with no `activation-complete`: recover takes the window rule
+test "an approved emission stays owed when the flushed record names no seq" {
+  let ran = revl(["recover", "--wal", "run.wal", "--json"], ["run.wal", `{"generation": 1, "record": "header", "walVersion": 1}
+{"record": "commit-approved"}
+{"record": "deferred-emission", "call": {"receiver": "s", "method": "m", "args": []}}
+{"record": "flushed"}
+`], "real")
+  assert ran[0] == "1"
+  assert contains(ran[2], "window rule")
+  assert contains(ran[2], "\"flushed\": []")
+  assert contains(ran[2], "\"seq\": null")
+  assert contains(ran[2], "\"referent\": \"s.m\"")
+  assert contains(ran[2], "committed with 1 OWED flush(es)")
+  assert contains(ran[2], "\"clean\": false")
+}
+
+test "`revl run --require-settled-wal` refuses an unsettled WAL in one line" {
+  let ran = revl(["run", "--once", "app.rvl", "--wal", "run.wal", "--require-settled-wal"], ["app.rvl", "component C { }", "run.wal",
+    `{"generation": 1, "record": "header", "walVersion": 1}
+{"boundary": {"class": "emission", "compensated": false, "detail": {"args": ["x"], "key": "bus", "method": "send", "service": "Bus"}, "referent": "process-crossing"}, "component": "Svc", "inverse": {"reason": "one-way", "reconstructible": false}, "kind": "emission", "label": "bus.send", "origin": {"phase": "activation"}, "record": "effect", "seq": 1, "site": "<f>:0", "source": null, "stepIndex": 0}
+`], "real")
+  assert ran[0] == "1"
+  assert ran[1] == `error: WAL contains unresolved crossings: [{"kind": "emission", "seq": 1}]
+`
+}
+
 test "`revl recover` still owes an emission whose completion names no seq" {
   let ran = revl(["recover", "--wal", "run.wal", "--json"], ["run.wal", `{"generation": 1, "record": "header", "walVersion": 1}
 {"components": ["Svc"], "generation": 1, "record": "activation-complete"}
