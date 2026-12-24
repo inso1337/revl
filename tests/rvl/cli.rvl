@@ -1,0 +1,48 @@
+// The revl command line, run by the tests in this directory.
+
+// Runs `revl ARGS` in this process, in an empty directory holding `files` (a
+// name, its text, the next name, ..), and answers [exit code, stderr, stdout,
+// the lines the program wrote to `log` on one line, what the boot was handed or left open].
+// An exception that reaches the user is a "Traceback" exit code.
+//   TAKEN in an argument   a loopback port that is already in use
+//   latch                  the E-Stop latch, when `files` has one
+// `boot` says what a serve boots: "real" the program, "untls" the program with
+// its TLS files left unread, "record" nothing, the config being the last answer,
+// and "broken" a fault of revl's own.
+pub extern emission fn revl(args: List[Str], files: List[Str], boot: Str) -> List[Str] = @py {
+  import contextlib, io, json, os, socket, tempfile, threading, traceback
+  from pathlib import Path
+  from unittest import mock
+  from revl.__main__ import main
+  out, err, last = io.StringIO(), io.StringIO(), []
+  def booted(ir, config=None, **_):
+      if boot == "broken":
+          raise RuntimeError("a fault of its own")
+      last.append(json.dumps(config))
+      return 0
+  held = lambda: (len(os.listdir("/dev/fd")), threading.active_count())
+  with contextlib.ExitStack() as on:
+      tmp = on.enter_context(tempfile.TemporaryDirectory())
+      on.enter_context(contextlib.chdir(tmp))
+      on.enter_context(mock.patch.dict(os.environ, REVL_ESTOP_LATCH=str(Path(tmp, "latch"))))
+      taken = str(on.enter_context(socket.create_server(("127.0.0.1", 0))).getsockname()[1])
+      for name, text in zip(files[::2], files[1::2]):
+          Path(name).write_text(text)
+      if boot == "untls":
+          on.enter_context(mock.patch("revl.mcp.http_guard.server_tls_context", lambda exposure: None))
+          with contextlib.suppress(OSError):   # the resolver keeps a connection of its own
+              socket.getaddrinfo("no.such.host.invalid", 1)
+      if boot in ("record", "broken"):
+          on.enter_context(mock.patch("revl.mcp.composed.serve_composition", booted))
+          on.enter_context(mock.patch("revl.mcp.http_face.serve_http", booted))
+      before = held()
+      with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+          try:
+              code = str(main([a.replace("TAKEN", taken) for a in args]))
+          except Exception:
+              code = traceback.format_exc()
+      if any(now > then for now, then in zip(held(), before)):
+          last.append(f"left open: {before} then {held()}")
+      log = " ".join(Path("log").read_text().split("\n")[:-1]) if Path("log").exists() else ""
+      return [code, err.getvalue().replace(taken, "TAKEN"), out.getvalue(), log, " ".join(last)]
+}
