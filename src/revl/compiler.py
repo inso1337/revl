@@ -1639,22 +1639,18 @@ def compile_files(paths: list[str], manifest: dict | None = None,
                           closed_world=closed_world, cache_dir=cache_dir)
 
 
-def _compile_files(paths: list[str], manifest: dict | None = None,
-                   replacing: tuple[str, ...] = (),
-                   sources: dict[str, str] | None = None,
-                   profile: AdmissionProfile | None = None,
-                   profiles: dict[str, AdmissionProfile | None] | None = None,
-                   operator_sources: dict[str, str] | None = None,
-                   report: dict | None = None,
-                   *, disk_relative_use: bool = True,
-                   closed_world: bool = False,
-                   cache_dir: str | None = None) -> dict:
-    """One compile, exactly as the caller asked: `compile_files` above."""
-    # item 426 S4: resolve the per-root profile map keyed by abspath. Every root
-    # in `paths` gets an entry: its own profile from `profiles` (looked up by the
-    # given spelling or its abspath) or, failing that, the single `profile`
-    # default. `profiles=None` leaves the map empty of overrides, so `_profile_for`
-    # returns `profile` for every root — the pre-split single-profile behaviour.
+def declaration_key(module: _LoadedModule, kind: str, index: int) -> tuple[str, str, int]:
+    return (module.path, kind, index)
+
+
+def merge_roots(paths, sources=None, profile=None, profiles=None,
+                operator_sources=None, report=None, disk_relative_use=True,
+                closed_world=False, cache_dir=None) -> tuple:
+    """Load the root modules and merge what they declare, refusing a component
+    or a service that two of them declare. `admit_composition` calls this over
+    the whole resulting composition before it compiles a layer's delta."""
+    # item 426 S4: the per-root profile map, keyed by abspath: a root's entry in
+    # `profiles` (under either spelling), else the single `profile` default.
     per_root_profiles: dict[str, AdmissionProfile | None] = {}
     for p in paths:
         ap = os.path.abspath(p)
@@ -1662,15 +1658,9 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
             per_root_profiles[ap] = profiles.get(p, profiles.get(ap))
         else:
             per_root_profiles[ap] = profile
-    # #640: hand the loader the FULL per-root map, INCLUDING explicit `None`
-    # overrides. Filtering `None` out here dropped an explicit trusted-`None`
-    # override back onto `_profile_for`'s fallback (the restrictive `profile`
-    # default), so a trusted root's legitimate extern was refused at LOAD time,
-    # before per-root enforcement could honour the override. An explicit `None`
-    # must survive as a distinct (inert-profile) entry, not become an absent key.
-    # Roots not named in `profiles` still resolve to `profile` via `_profile_for`
-    # whether their entry is present (value == `profile`) or absent, so this is
-    # byte-identical for the default and single-profile paths.
+    # #640: the loader gets the FULL map, explicit `None` overrides included. A
+    # `None` filtered out here would fall back to the restrictive `profile` in
+    # `_profile_for`, and a trusted root's own extern be refused at LOAD time.
     loader = _ModuleLoader(sources, profile, profiles=per_root_profiles,
                            operator_sources=operator_sources,
                            disk_relative_use=disk_relative_use,
@@ -1690,32 +1680,29 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     _canonicalize_identical_module_copies(loader, root_modules)
 
     merged = Program(filename=paths[0] if paths else "<none>")
-    seen_services: dict[str, str] = {}
-    seen_components: dict[str, str] = {}
+    declared: dict[str, dict[str, str]] = {"service": {}, "component": {}}
     # A loaded module can appear more than once in the root list (or be reached
     # both as a root and through an import), so declarations need deduplication.
     # Do not use id(decl) here: object addresses are recycled after collection and
     # can make an unrelated declaration disappear from the merged program.
     emitted_keys: set[tuple[str, str, int]] = set()
 
-    def declaration_key(module: _LoadedModule, kind: str, index: int) -> tuple[str, str, int]:
-        return (module.path, kind, index)
+    def declare(kind: str, name: str, module: _LoadedModule, line: int,
+                path: str | None = None) -> None:
+        if name in declared[kind]:
+            raise RevlError(module.path, line, f"duplicate {kind} `{name}` "
+                            f"(also declared in {declared[kind][name]})")
+        declared[kind][name] = path or module.path
 
     # Components and services from the root modules are the composition.
     # Components are never imported; services are pub by default.
     for module in root_modules:
         for index, svc in enumerate(module.program.services):
-            if svc.name in seen_services:
-                raise RevlError(module.path, svc.line,
-                                f"duplicate service `{svc.name}` (also declared in {seen_services[svc.name]})")
-            seen_services[svc.name] = module.path
+            declare("service", svc.name, module, svc.line)
             merged.services.append(svc)
             emitted_keys.add(declaration_key(module, "service", index))
         for index, comp in enumerate(module.program.components):
-            if comp.name in seen_components:
-                raise RevlError(module.path, comp.line,
-                                f"duplicate component `{comp.name}` (also declared in {seen_components[comp.name]})")
-            seen_components[comp.name] = module.path
+            declare("component", comp.name, module, comp.line)
             merged.components.append(comp)
             emitted_keys.add(declaration_key(module, "component", index))
         # fault tests name a component, and components are never imported, so
@@ -1749,12 +1736,27 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
                     service_index = used.program.services.index(svc)
                     key = declaration_key(used, "service", service_index)
                     if key not in emitted_keys:
-                        if svc.name in seen_services:
-                            raise RevlError(module.path, use.line,
-                                            f"duplicate service `{svc.name}` (also declared in {seen_services[svc.name]})")
-                        seen_services[svc.name] = used.path
+                        declare("service", svc.name, module, use.line, used.path)
                         merged.services.append(svc)
                         emitted_keys.add(key)
+    return merged, loader, root_modules, per_root_profiles, declared, emitted_keys
+
+
+def _compile_files(paths: list[str], manifest: dict | None = None,
+                   replacing: tuple[str, ...] = (),
+                   sources: dict[str, str] | None = None,
+                   profile: AdmissionProfile | None = None,
+                   profiles: dict[str, AdmissionProfile | None] | None = None,
+                   operator_sources: dict[str, str] | None = None,
+                   report: dict | None = None,
+                   *, disk_relative_use: bool = True,
+                   closed_world: bool = False,
+                   cache_dir: str | None = None) -> dict:
+    """One compile, exactly as the caller asked: `compile_files` above."""
+    merged, loader, root_modules, per_root_profiles, declared, emitted_keys = \
+        merge_roots(paths, sources, profile, profiles, operator_sources, report,
+                    disk_relative_use, closed_world, cache_dir)
+    seen_services, seen_components = declared["service"], declared["component"]
 
     # Pure declarations emitted into the IR: every root module plus the
     # transitive closure of modules whose pure declarations are imported.
@@ -2120,9 +2122,9 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     if ambient is not None and ambient["withdrawn"]:
         # the running owner of a provision is decided before the allowlist
         # reads the candidate's provision of that key as its own wiring
-        # Per-root `profiles=` is the composition fold's delta: what it
-        # withdraws is the composition document's own `replace`, already
-        # decided there, and the same rows admit in the full compile.
+        # Per-root `profiles=` is the composition fold's delta. It withdraws a
+        # running component only where the document replaces or removes its row:
+        # `admit_composition` has already refused a name two files declare.
         if _owners is None:
             _check_running_owner(
                 document, ambient["withdrawn"], manifest,
@@ -2134,9 +2136,7 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
                 {name: owner[1] for name, owner in _owners.items()},
                 {name: per_root_profiles.get(os.path.abspath(path), profile)
                  for name, path in seen_components.items()})
-    if loader.diffs_operator_text:
-        _enforce_document_per_root(document, _owners)
-    elif profiles is None:
+    if _owners is None:
         _enforce_document(document, profile)
     else:
         # #643: carry each component's owning ROOT (its declaring root abspath),
