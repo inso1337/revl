@@ -2408,6 +2408,25 @@ def test_native_ir_lowers_a_handoff_declaration(lower_to_ir):
     assert native == reference, (json.dumps(native), json.dumps(reference))
 
 
+# `route model on <action> { … }` (item 512): a prelude PERMISSION checked at
+# admission; the reference contributes no IR for it and `continue`s past it.
+# The native body reader had no arm for it and refused the component body.
+_ROUTE_MODEL_SOURCE = """model role cloud off_device
+service O { fn classify() -> Int }
+component C provides o: O {
+  route model on classify { * -> cloud }
+  provide o { fn classify() = 1 }
+}
+"""
+
+
+def test_native_ir_steps_over_a_route_model_block(lower_to_ir):
+    reference = compile_source(_ROUTE_MODEL_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_ROUTE_MODEL_SOURCE))["components"][0]
+    assert "body" in native, (native.get("unlowered"), json.dumps(reference))
+    assert native == reference, (json.dumps(native), json.dumps(reference))
+
+
 def test_native_ir_lowers_a_bound_witnessed_effect(lower_to_ir):
     reference = compile_source(_BOUND_WITNESSED_SOURCE)["components"][0]
     native = json.loads(lower_to_ir(_BOUND_WITNESSED_SOURCE))["components"][0]

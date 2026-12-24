@@ -32139,6 +32139,17 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
   // `handoff <key>: <Type>` (roadmap item 53) is a prelude declaration too: the
   // reference records it on the component as `handoff` and emits no body step;
   // `ir_handoff` writes that key, so the walk steps over the declaration here
+  // `route model on <action> { … }` (item 512) is a prelude PERMISSION checked
+  // at admission: the reference `continue`s past it and contributes no IR, so
+  // the walk steps over the block structurally
+  if (ati(ts, i, "route") && ati(ts, i + 1, "model")) {
+    var rk = i + 2
+    while (rk < end && !atk(ts, rk, "{")) { rk += 1 }
+    if (!atk(ts, rk, "{")) { return cir_fail(ts, i) }
+    let rce = close_brace(ts, rk)
+    if (rce == 0 - 1) { return cir_fail(ts, i) }
+    return cir_body(ts, rce, end, cx, provs, sc, hostSc, acc)
+  }
   if (atw(ts, i, "handoff") && atk(ts, i + 1, "ident") && atk(ts, i + 2, ":")) {
     let hr = type_at(ts, i + 3)
     if (!hr.ok) { return cir_fail(ts, i) }
