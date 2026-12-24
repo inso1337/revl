@@ -198,20 +198,17 @@ test "message not evaluated on success" {
 }
 """
 
-def _run_py_capture(source: str, capsys):
-    from revl.test import run_py
-    verdict, _ = run_py(compile_source(source, "msg.rvl"))
-    return verdict, capsys.readouterr().out
-
-def test_issue_repro_assert_message_is_printed_on_failure(capsys):
+def test_issue_repro_assert_message_is_printed_on_failure():
     """The issue's exact repro now parses, fails, and prints its message."""
-    verdict, out = _run_py_capture(
+    tests = _run_python_tests(
         'fn code() -> Int { return 1 }\n'
         'test "assert with a message" {\n'
         '  assert code() == 0, "the command failed"\n'
-        '}\n', capsys)
-    assert verdict == "fail"
-    assert "msg.rvl:3: assert code() == 0" in out, out
+        '}\n')
+    with pytest.raises(AssertionError) as failure:
+        tests["assert with a message"]()
+    out = str(failure.value)
+    assert ":3: assert code() == 0" in out, out
     assert "left  = 1" in out and "right = 0" in out, out
     assert "message: the command failed" in out, out
     # the message is not part of the shown source text

@@ -2119,7 +2119,8 @@ pub fn v3_stmt(node: Any, indent: Int, counter: Int, acx: ACx) -> StmtOut {
         condition = "revlEq($revl_l, $revl_r)"
         if (op == "!=" || op == "!==") { condition = `!${condition}` }
       }
-      let values = `"\n  left  = " + revlShow($revl_l) + "\n  right = " + revlShow($revl_r)`
+      let m = ts_assert_message(node, condition, right.counter, a)
+      let values = `"\n  left  = " + revlShow($revl_l) + "\n  right = " + revlShow($revl_r)${m.text}`
       // an ordering in a test body keeps the truthy matcher, with the source
       // position, the failed `&&` operand and both values as its message
       // (issue #3513)
@@ -2129,12 +2130,21 @@ pub fn v3_stmt(node: Any, indent: Int, counter: Int, acx: ACx) -> StmtOut {
       return { lines: [
         `${pad}{ const $revl_l = ${left.text}, $revl_r = ${right.text};`,
         check
-      ], counter: right.counter }
+      ], counter: m.counter }
     }
     let r = ts_expr(e, counter, a)
     var source = value_str(value_field(node, "source"))
     if (source == "") { source = r.text }
     let shown = ts_json_dumps(assert_head(node, source))
+    if (value_has(node, "message")) {
+      // bind the condition once so the message guard does not evaluate it a
+      // second time (the reference's `$revl_c`)
+      let m = ts_assert_message(node, "$revl_c", r.counter, a)
+      if (a.test_mode) {
+        return { lines: [`${pad}{ const $revl_c = ${r.text}; expect($revl_c, ${shown}${m.text}).toBeTruthy() }`], counter: m.counter }
+      }
+      return { lines: [`${pad}{ const $revl_c = ${r.text}; if (!($revl_c)) throw new Error(${shown}${m.text}) }`], counter: m.counter }
+    }
     if (a.test_mode) { return { lines: [`${pad}expect(${r.text}, ${shown}).toBeTruthy()`], counter: r.counter } }
     return { lines: [`${pad}if (!(${r.text})) throw new Error(${shown})`], counter: r.counter }
   }
@@ -2142,6 +2152,16 @@ pub fn v3_stmt(node: Any, indent: Int, counter: Int, acx: ACx) -> StmtOut {
   if (step == "break") { return { lines: [`${pad}break`], counter: counter } }
   if (step == "continue") { return { lines: [`${pad}continue`], counter: counter } }
   return { lines: [`${pad}<<UNSUPPORTED-STEP:${step}>>`], counter: counter }
+}
+
+// `assert cond, msg` (the reference's `_ts_assert_message`): a JS expression
+// appending the author's message to the failure text, guarded by `holds` (true
+// when the check passed) so the message is evaluated only on failure, even in
+// an eagerly-evaluated `expect(..., message)` argument. Empty without one.
+fn ts_assert_message(node: Any, holds: Str, counter: Int, a: ACx) -> Rendered {
+  if (!value_has(node, "message")) { return { text: "", counter: counter } }
+  let r = ts_expr(value_field(node, "message"), counter, a)
+  return { text: ` + ((${holds}) ? "" : "\n  message: " + (${r.text}))`, counter: r.counter }
 }
 
 // An equality `assert` inside an in-file `test` body. It lowers through
@@ -2158,10 +2178,11 @@ fn test_assert(node: Any, e: Any, pad: Str, counter: Int, a: ACx) -> StmtOut {
   var source = value_str(value_field(node, "source"))
   if (source == "") { source = `${left.text} ${op} ${right.text}` }
   let shown = ts_json_dumps(assert_head(node, source))
+  let m = ts_assert_message(node, `revlEq($revl_l, $revl_r) === ${want}`, right.counter, a)
   return { lines: [
     `${pad}{ const $revl_l = ${left.text}, $revl_r = ${right.text};`,
-    `${pad}  expect(revlEq($revl_l, $revl_r), ${shown} + "\n  left  = " + revlShow($revl_l) + "\n  right = " + revlShow($revl_r)).toBe(${want}) }`
-  ], counter: right.counter }
+    `${pad}  expect(revlEq($revl_l, $revl_r), ${shown} + "\n  left  = " + revlShow($revl_l) + "\n  right = " + revlShow($revl_r)${m.text}).toBe(${want}) }`
+  ], counter: m.counter }
 }
 
 // ============================================================== UI UNITS

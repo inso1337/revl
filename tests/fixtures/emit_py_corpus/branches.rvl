@@ -29,6 +29,8 @@ fn assertions(x: Int) {
   assert x <= 9
   assert x > -1
   assert !(x == 2)
+  assert x != 3, "x is three"
+  assert !(x == 4), `x is ${x}`
   empty_map()
   return
 }

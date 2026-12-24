@@ -48,6 +48,8 @@ fn asserts(a: Int, b: Int, ok: Bool) {
   assert a == b
   assert a != b
   assert ok
+  assert ok, "ok was false"
+  assert a != b, `a is ${a}`
   return
 }
 // issue #3513: in a test body an ordering and a bare condition keep the truthy
@@ -58,6 +60,7 @@ test "an ordering, a bare condition and a chain of them" {
   assert n > 2
   assert ok && n < 4 &&
     n == 3
+  assert ok, `n is ${n}`
 }
 fn destructured(r: Row, xs: List[Int]) -> Int {
   let { x } = r

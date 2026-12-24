@@ -7336,8 +7336,7 @@ def _lower_lifecycle_body(decl: TestDecl, program: Program, services: dict, file
                     hint="the lifecycle assertion is `assert no_residue` (§7.1); anything else "
                          "after `assert` is a Bool expression over this test's `let` bindings",
                 )
-            _bool_cond(expr, type_env, types, filename, "assert")
-            _assert_message_is_str(stmt, type_env, types, filename)
+            _assert_types(stmt, expr, type_env, types, filename)
             body.extend(_assert_steps(
                 stmt,
                 lambda operand: _lower_pure_expr(operand, scope, callables, {},
@@ -7445,9 +7444,11 @@ def _bool_cond(expr, type_env: dict, types: dict, filename: str, where: str) -> 
         raise mismatch(filename, getattr(expr, "line", 0), f"`{where}` condition", "Bool", t)
 
 
-def _assert_message_is_str(stmt, type_env: dict, types: dict, filename: str) -> None:
-    """`assert cond, msg`: the message is a `Str`, checked at compile time even
-    though it is evaluated only when the condition is false."""
+def _assert_types(stmt, cond, type_env: dict, types: dict, filename: str) -> None:
+    """`assert cond[, msg]`: the condition is a `Bool`, and the optional message
+    a `Str`, checked at compile time even though it is evaluated only when the
+    condition is false."""
+    _bool_cond(cond, type_env, types, filename, "assert")
     message = getattr(stmt, "message", None)
     if message is None:
         return
@@ -8097,8 +8098,7 @@ def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: l
         infer_ast(stmt.expr, type_env, types, filename)
         body.append({"step": "expr", "expr": _lower_pure_expr(stmt.expr, scope, callables, alias_fns, filename, type_env, types)})
     elif isinstance(stmt, AssertStmt):
-        _bool_cond(stmt.expr, type_env, types, filename, "assert")
-        _assert_message_is_str(stmt, type_env, types, filename)
+        _assert_types(stmt, stmt.expr, type_env, types, filename)
         body.extend(_assert_steps(
             stmt,
             lambda operand: _lower_pure_expr(operand, scope, callables, alias_fns,
