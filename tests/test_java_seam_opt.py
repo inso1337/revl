@@ -3,9 +3,8 @@
 The java tier's `Opt` is `java.util.Optional`, its records and variants are
 classes. Both java runners read an argument or a reply by its declared type and
 write one with the same codec (`SeamCodec`, backends/java/placement/Estop.java).
-These run real placements, two processes and a UDS seam, between a java process
-and cordis-py. With `REVL_REQUIRE_TIERS` naming py and java, a missing runtime
-FAILS instead of skipping.
+These run real two-process placements between java and cordis-py. With
+`REVL_REQUIRE_TIERS` naming py and java, a missing runtime FAILS, not skips.
 """
 
 from __future__ import annotations
@@ -65,6 +64,7 @@ def _need_tiers(classes: str | None) -> None:
 
 def _probes(tmp_path: Path, provider: str, consumer: str, app: str = "seam_opt.rvl",
             exprs=tuple(EXPECTED), classes: str = "") -> dict[str, str]:
+    _need_tiers(classes)
     probes = ", ".join("'" + p + "'" for p in exprs)
     (tmp_path / "app.toml").write_text(
         f'[processes.prov]\nbackend = "{provider}"\ncomponents = ["P"]\n\n'
@@ -85,26 +85,21 @@ def _probes(tmp_path: Path, provider: str, consumer: str, app: str = "seam_opt.r
     return out
 
 
-#: The runtimes a java process runs on: the stub, and real cordis4j where its
-#: classes are (None skips; no CI job has both them and cordis-py).
+#: the java runtimes; None skips (no CI job has both the real classes and cordis-py)
 RUNTIMES = pytest.mark.parametrize(
     "classes", ["", os.environ.get("REVL_CORDIS4J_CLASSES") or None], ids=["stub", "real"])
-PAIRS = pytest.mark.parametrize("provider, consumer", [("py", "java"), ("java", "py")],
-                                ids=["py-serves-java", "java-serves-py"])
+PAIRS = pytest.mark.parametrize("provider, consumer", [("py", "java"), ("java", "py")])
 
 
 @RUNTIMES
 @PAIRS
 def test_an_opt_crosses_the_java_seam_in_every_position(tmp_path, provider, consumer, classes):
-    _need_tiers(classes)
     assert _probes(tmp_path, provider, consumer, classes=classes) == EXPECTED
 
 
 @RUNTIMES
 @PAIRS
 def test_every_value_shape_crosses_the_java_seam(tmp_path, provider, consumer, classes):
-    """`seam_values.rvl`: each probe is true when argument and reply both arrive."""
-    _need_tiers(classes)
     ops = ("rec nested variants opt recs varis opts table results pair tree limits floats secret"
            " send_bytes take_bytes").split()
     got = _probes(tmp_path, provider, consumer, "seam_values.rvl", [f"ops.{o}(3)" for o in ops], classes)
