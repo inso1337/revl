@@ -772,9 +772,9 @@ def _origin(link_ns, spans, line: int):
 
 def test_the_line_map_carries_a_diagnostic_back_to_the_file_it_was_written_in(
         link_ns, link_sources, link_line_map, tmp_path):
-    """A type error on line 4 of the used module. The reference reports
-    lib.rvl:4; the merged text reports a line of the one file it is. The map
-    turns that line back into lib.rvl:4."""
+    """A type error on line 4 of the used module. The reference reports line 4
+    of the used module; the merged text reports a line of the one file it is.
+    The map turns that line back into line 4 of the used module."""
     files = {
         "main.rvl": 'use "./lib.rvl" { bad }\n\n\nfn f() -> Int { return bad() }\n',
         "lib.rvl": '// one\n// two\npub fn bad() -> Int {\n  return "s"\n}\n',
