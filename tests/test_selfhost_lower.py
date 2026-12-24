@@ -10096,3 +10096,122 @@ def test_a_reach_that_omits_the_scope_is_a_known_open_gate_gap(admit):
     for src in admitted:
         assert _ref(src) == ("", ""), src
         _agree(admit, src)
+
+
+# ---------------------------------------------------- shared / replay / lease
+#
+# The gate refused valid `effect shared`, provider-side `replay(n)` and
+# `effect lease` acquisitions that the reference admits: the statement reader
+# took `shared` and `replay` as operands (a G1 undeclared-requirement
+# refusal), and the foreign-form scan read the lease capability
+# `fs.write(path="/tmp")` as a keyword-argument call. Each form, and the
+# invalid variants of it, must get the reference's verdict.
+
+_SRL_SOCK = """type Sock = { fd: Int }
+extern pure fn close_sock(h: Sock) = @py { return None }
+extern acquire fn open_sock() -> Sock undo close_sock(result) = @py { return {"fd": 1} }
+"""
+_SRL_LOCK = """extern pure fn unlock() = @py { return None }
+extern acquire fn lock() -> Unit undo unlock() = @py { return None }
+"""
+_SRL_SINK = """service Sink { emission fn write(v: Str) -> Int }
+component C requires sink: Sink {
+  BODY
+  every o in sub { emit sink.write(o) }
+}
+"""
+_SRL_LEASE = """extern emission[fs.write(path="/tmp")] fn wr(sink: Str, msg: Str) = @py {
+    return
+}
+service Ops { emission fn go(sink: Str, msg: Str) }
+component Agent provides ops: Ops {
+  BODY
+  provide ops { fn go(sink, msg) { emit wr(sink, msg) } }
+}
+"""
+_SRL_SRC = "let src = effect Stream.source() replay(4) undo src.close()"
+
+# (name, program, reference tag): "" admits, "*" is refused with any tag.
+_SHARED_REPLAY_LEASE = [
+    ("shared at an acquire binding", _SRL_SOCK + """component C {
+  let s = effect shared open_sock() undo close_sock(s)
+}
+""", ""),
+    ("shared holder lends its handle", _SRL_SOCK + """service S { fn get() -> Sock }
+component P provides s: S {
+  let sock = effect shared open_sock() undo close_sock(sock)
+  provide s { fn get() { return sock } }
+}
+""", ""),
+    ("shared on a non-resource acquire", _SRL_LOCK + """component C {
+  let s = effect shared lock() undo unlock()
+}
+""", "*"),
+    ("await shared", _SRL_SOCK + """component C {
+  let s = effect await shared open_sock() undo close_sock(s)
+}
+""", "A1"),
+    ("shared hand-closed in a method", _SRL_SOCK + """service S { fn ping() -> Int }
+component P provides s: S {
+  let sock = effect shared open_sock() undo close_sock(sock)
+  provide s { fn ping() { let x = close_sock(sock)  return 1 } }
+}
+""", "*"),
+    ("unbound shared", _SRL_SOCK + """component C {
+  effect shared open_sock() undo close_sock(result)
+}
+""", "*"),
+    ("source replay alone", """component C {
+  """ + _SRL_SRC + """
+}
+""", ""),
+    ("source replay subscribed within its backlog", _SRL_SINK.replace("BODY", _SRL_SRC + """
+  let sub = subscribe src replay(2) undo sub.close()"""), ""),
+    ("source replay subscribed past its backlog", _SRL_SINK.replace("BODY", _SRL_SRC + """
+  let sub = subscribe src replay(8) undo sub.close()"""), "*"),
+    ("replay on a non-stream acquire", """component C {
+  let m = effect Map.new() replay(4) undo m.drop()
+}
+""", "*"),
+    ("lease", _SRL_LEASE.replace(
+        "BODY", 'let l = effect lease fs.write(path="/tmp") ttl 10m uses 3 undo l.revoke()'), ""),
+    ("lease with ttl only", _SRL_LEASE.replace(
+        "BODY", 'let l = effect lease fs.write(path="/tmp") ttl 1m undo l.revoke()'), ""),
+    ("lease undone by another disposer", _SRL_LEASE.replace(
+        "BODY", 'let l = effect lease fs.write(path="/tmp") ttl 1m undo l.dispose()'), "*"),
+    ("unbounded lease", _SRL_LEASE.replace(
+        "BODY", 'let l = effect lease fs.write(path="/tmp") undo l.revoke()'), "*"),
+    ("await lease", _SRL_LEASE.replace(
+        "BODY", 'let l = effect await lease fs.write(path="/tmp") ttl 1m undo l.revoke()'), "*"),
+]
+
+
+@pytest.mark.parametrize("case", _SHARED_REPLAY_LEASE,
+                         ids=[n.replace(" ", "-") for n, _, _ in _SHARED_REPLAY_LEASE])
+def test_shared_replay_and_lease_effects_agree(admit, case):
+    name, src, tag = case
+    ref_tag, _ = _ref(src)
+    if tag == "*":
+        assert ref_tag != "", f"corpus bug: {name}"
+    else:
+        assert ref_tag == tag, f"corpus bug: {name}: {ref_tag!r}"
+    if ref_tag.startswith("OUT:"):
+        if name in _SRL_OUT_OF_SLICE:
+            # The reference refuses in a check this gate does not judge
+            # (resource typing, O1 hand-close, replay backlog / source kind):
+            # admitting is the gate's no-objection, but any refusal it does
+            # give must be the reference's own sentence.
+            got = admit(src)
+            assert got in ("", "BAD|" + ref_tag[len("OUT:"):]), (name, got)
+        else:
+            _same_parse_refusal(admit, src)
+    else:
+        _agree(admit, src)
+
+
+_SRL_OUT_OF_SLICE = {
+    "shared on a non-resource acquire",
+    "shared hand-closed in a method",
+    "source replay subscribed past its backlog",
+    "replay on a non-stream acquire",
+}
