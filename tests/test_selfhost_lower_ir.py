@@ -2315,6 +2315,31 @@ def test_native_ir_carries_a_required_stream_replay(lower_to_ir):
     assert native == reference
 
 
+# `let w = effect spawn Worker undo w.dispose()` in a provide method: a
+# per-invocation child. The reference lowers it through the same `spawn` node
+# the activation body uses; the native method reader refused the statement.
+_METHOD_SPAWN_SOURCE = """service S { fn f(a: Int) -> Int }
+component Worker { }
+component C provides s: S {
+  provide s {
+    fn f(a) {
+      let w = effect spawn Worker undo w.dispose()
+      return a
+    }
+  }
+}
+"""
+
+
+def test_native_ir_lowers_a_spawn_in_a_provide_method(lower_to_ir):
+    reference = next(c for c in compile_source(_METHOD_SPAWN_SOURCE)["components"]
+                     if c["name"] == "C")
+    native = next(c for c in json.loads(lower_to_ir(_METHOD_SPAWN_SOURCE))["components"]
+                  if c["name"] == "C")
+    assert "body" in native, native.get("unlowered")
+    assert native == reference
+
+
 def test_native_ir_lowers_a_bound_witnessed_effect(lower_to_ir):
     reference = compile_source(_BOUND_WITNESSED_SOURCE)["components"][0]
     native = json.loads(lower_to_ir(_BOUND_WITNESSED_SOURCE))["components"][0]

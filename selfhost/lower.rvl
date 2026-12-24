@@ -30880,7 +30880,24 @@ fn cir_method_stmts(ts: List[Token], lo: Int, hi: Int, cx: CCtx, sc: List[Bind],
     let name = tkc(ts, lo + 1).text
     // a spawn inside a provide method is a per-INVOCATION child, which is not
     // the activation-scoped acquisition `cir_spawn` builds; it keeps refusing.
-    if (atw(ts, lo + 4, "spawn")) { return cir_fail_why(ts, lo, "a per-invocation `spawn` handle") }
+    // a spawn inside a provide method is a per-INVOCATION child: the reference
+    // lowers it through the same `spawn` node and `asserted` inverse the
+    // activation body's instance acquisition carries (`_lower_spawn`)
+    if (atw(ts, lo + 4, "spawn")) {
+      let sp = cir_spawn(ts, lo + 4, sc, hostSc, cx_at(cx, tkc(ts, lo + 4).line))
+      if (!sp.ok) { return cir_fail_why(ts, lo, "a per-invocation `spawn` head") }
+      if (!atw(ts, sp.i, "undo")) { return cir_fail_why(ts, lo, "a `spawn` without `undo`") }
+      let ssc = sc.push({ name: name, ty: instance_ty(sp.comp) })
+      let sund = expr_at(ts, sp.i + 1)
+      if (is_bad(sund.e)) { return cir_fail_why(ts, lo, "a `spawn` undo expression") }
+      let sue = cir_expr(sund.e, ssc, hostSc, cx_at(cx, tkc(ts, sp.i + 1).line))
+      if (!sue.ok) { return cir_fail_why(ts, lo, "a `spawn` undo expression outside the producer's expression surface") }
+      let sstep = with_inverse("{\"step\": \"let-effect\", \"acquire\": ".concat(sp.js)
+        .concat(", \"undo\": ").concat(sue.js).concat(", \"bind\": ").concat(jstr(name)).concat("}"),
+        "asserted")
+      let snacc = acc == "" ? sstep : acc.concat(", ").concat(sstep)
+      return cir_method_stmts(ts, sund.i, hi, cx, ssc, hostSc, snacc, top)
+    }
     let acq = expr_at(ts, lo + 4)
     if (is_bad(acq.e)) { return cir_fail_why(ts, lo, "an `effect` bracket's acquisition") }
     let ae = cir_expr(acq.e, sc, hostSc, cx_at(cx, tkc(ts, lo + 4).line))
