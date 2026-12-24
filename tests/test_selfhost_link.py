@@ -120,6 +120,7 @@ COLLISIONS: dict[str, str] = {
     "selfhost/emit_py.rvl": "newline",
     "selfhost/emit_rust.rvl": "rstrip",
     "selfhost/emit_ts_temporal.rvl": "local_ident",
+    "selfhost/hostref.rvl": "utf8_encode_scalar",
     "selfhost/lower.rvl": "BlkR",
     "selfhost/unit_cache.rvl": "utf8_encode_scalar",
     "tools/host_ratchet.rvl": "count_nl",
@@ -127,7 +128,7 @@ COLLISIONS: dict[str, str] = {
 
 # The self-host documents among them: what the privacy rename has to clear
 # before the self-host links itself.
-SELFHOST_COLLISIONS = 10
+SELFHOST_COLLISIONS = 11
 
 # A used module's `assert` (file, line) or `continue` (line): the first
 # differing path. Equal once `file` and `line` are taken off every step.
@@ -145,6 +146,8 @@ PRODUCER_GAPS: dict[str, str] = {
     "examples/app/private_notes.rvl": "/services/PrivateNotesApi/methods",
     "examples/app/private_notes_sqlite.rvl": "/services/PrivateNotesApi/methods",
     "examples/memory_service.rvl": "/components[0]",
+    # lower.rvl stamps `unique` on a push after an assert call; the reference does not (#4277)
+    "selfhost/kernel_boundary.rvl": "/tests[2]/body[1]/body[1]/body[2]",
     "stdlib/asset.rvl": "/externs[0]",
     "stdlib/channel.rvl": "/",
     "stdlib/socket.rvl": "/services/Wire/methods/take/capabilities",

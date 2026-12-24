@@ -64,7 +64,7 @@
 
 ["function", "component-method-expression-renderer-and-tuple-return-conven", "_comp_checked_expr", 11, 11]
 
-["function", "component-method-expression-renderer-and-tuple-return-conven", "_comp_infer", 17, 17]
+["function", "component-method-expression-renderer-and-tuple-return-conven", "_comp_infer", 18, 18]
 
 ["function", "component-method-expression-renderer-and-tuple-return-conven", "_comp_infer_match", 4, 4]
 
@@ -72,7 +72,7 @@
 
 ["function", "component-method-expression-renderer-and-tuple-return-conven", "_emit_return", 21, 21]
 
-["function", "component-method-expression-renderer-and-tuple-return-conven", "_expr", 62, 62]
+["function", "component-method-expression-renderer-and-tuple-return-conven", "_expr", 64, 64]
 
 ["function", "component-method-expression-renderer-and-tuple-return-conven", "_format", 2, 2]
 
@@ -111,6 +111,10 @@
 ["function", "extern-declared-compensate-item-254-issue-1592-compensated", "_reaches_declared", 7, 7]
 
 ["function", "extern-declared-compensate-item-254-issue-1592-compensated", "_timer_has_compensate", 1, 1]
+
+["reason", "go-extern-param-name-refusal", "#3620 refuses an inline @go extern parameter named with a Go keyword or literal, or inside the emitter's helper namespace. No document in the go refusal corpus spells one."]
+
+["function", "go-extern-param-name-refusal", "_v3_extern_param", 4, 4]
 
 ["reason", "host-body-scanner-standalone-bootstrap", "`_host_body_scanner` is the lazy import of the shared `revl.host_body` scanner added for the host-body containment fixes (#3130, #3131, #3162, #3164, #3166). Its `except ModuleNotFoundError` arm runs only when `emit.py` is executed as a script with `revl` not importable, an invocation mode that no corpus document and no refusal document reaches. It is the same class recorded for the `_refuse_deferred_emissions` and `_refuse_validated_emissions` bootstrap above. On the tiers whose corpus carries a host-bodied extern the import and the return are reached and only that arm stays unrun; the java and wasm corpora carry no host-bodied extern, so the whole helper stays unrun there."]
 
@@ -340,7 +344,7 @@
 
 ["reason", "remaining-entry-paths-accept-the-package-name-compatibility", "Remaining entry paths accept the package_name compatibility option, reject unsupported IR versions/lifecycle placement, or assemble live component/host/realm/runtime output after the pure-module early return -- including item 421 F6(e)'s `reflect` import for a live component holding a declared `Secret[T]` with no lifecycle in play. A module-only v3 document takes the pure typed-core path before any of this code, and until issue #2260 a component document could not stand in as a corpus case, because emit_go.rvl excluded the live component surface. The F6(e) guard is pinned by backends/go/test_secret_registry_go.py::test_a_live_component_reaches_the_reflect_import_without_a_lifecycle instead. Issue #1347 adds three statements: `Int.to_int32` in a component METHOD body flags the checked narrow `revlToI32`, so this path resets `_COMP_NEEDS_OVERFLOW32` and writes the helper that the pure typed-core path emits off `ctx.needs_overflow32`. It sits in the same live-component assembly after the pure-module early return. Issue #1669 adds two statements: an ir_version 3 document that carries a `lifecycle test`, components and a module `fn` takes the combined renderer, because the live stc-go path never renders module fns. A lifecycle document is not a go corpus case (selfhost/emit_go.rvl names its components instead); backends/go/test_module_fn_lifecycle_1669.py runs it under `go test` against the pinned stc-go. Issue #2198 adds three statements: an `Int` negation in a component METHOD body flags the checked `revlSub`, so this path resets `_COMP_NEEDS_OVERFLOW` and writes the helper the pure typed-core path emits off `ctx.needs_overflow`. It sits in the same live-component assembly after the pure-module early return. Issue #2259 adds five more on the same path: the resets of `_COMP_NEEDS_FLOAT_DIV` and `_COMP_NEEDS_FLOAT_REM`, and the writes of the `revlDiv` helper and the `math` import that a method body's true division or Float `%` flags. Issue #2260 ports this live path for a v3 document of services and provide-only components with nothing top-level, so the corpus now runs its routing, its flag resets, its import block and preamble assembly; what stays unrun is the ir_version 1/2 tier, the lifecycle, spawn, stream, secret, timer and record-mode arms, and the extern, type and sealed Result branches a provide-only component never reaches. Issue #2262 adds the guard and the write of the `revlAddI32`/`revlSubI32`/`revlMulI32` helpers that a method body's Int32 `+ - *` or unary minus flags through `_COMP_NEEDS_ARITH32`; comp_live_int32_arith.rvl reaches both on this path, and comp_provide_arith.rvl reaches the combined path's same helpers off `_COMP_NEEDS_OVERFLOW32`. Issue #2481 adds one: the live component path imports `runtime/debug` (as `revldebug`) when the rendered body carries a lifecycle test's recovered-panic stack. The self-host go port declines lifecycle tests, so no corpus document needs the import; tests/test_go_panic_outside_activation.py builds modules that do."]
 
-["function", "remaining-entry-paths-accept-the-package-name-compatibility", "_emit", 33, 33]
+["function", "remaining-entry-paths-accept-the-package-name-compatibility", "_emit", 36, 36]
 
 ["reason", "remaining-fallbacks-reject-a-signature-without-a-parenthesiz", "Remaining fallbacks reject a signature without a parenthesized argument list or without its closing parenthesis; canonical frontend function types are well formed."]
 
@@ -414,7 +418,7 @@
 
 ["reason", "the-go-v3-expr-arms-the-frontend-never", "The `_go_v3_expr` arms the frontend never feeds: a malformed node, an unknown binary or unary operator, an unknown expression kind, a nullary case read as a bare name and a user constructor in call shape (both compatibility IR: the frontend lowers a declared variant application as `adt`), and an unpinned `Map.empty()` (the checker requires the annotation the frontend threads onto the node, so neither the fallback read of that pin nor the refusal runs). Functional record update is the one refusal here a document reaches, tests/fixtures/emit_go_refusals/record_update.rvl."]
 
-["function", "the-go-v3-expr-arms-the-frontend-never", "_go_v3_expr", 8, 8]
+["function", "the-go-v3-expr-arms-the-frontend-never", "_go_v3_expr", 9, 9]
 
 ["reason", "the-item-445-unique-stamp-lands-only-on", "The item 445 `unique` stamp lands only on a self-rebind through `push`/`set`/`remove` of the binding itself, so the two guards that reject a stamped write through another method or from another receiver never fail. The destructive `append`, map store and `delete` are in the corpus (emit_go_corpus/stdlib_surface.rvl, loop_shapes.rvl)."]
 

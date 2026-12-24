@@ -1,0 +1,74 @@
+// The demand-pulled reader helpers on the wasm tier: `indexOf`, `split`,
+// `join`, `to_char`, the single-character ASCII classifiers and Str ordering.
+// None of their helpers is in the always-emitted preamble: each one is appended
+// only when a body calls it, in a fixed order that does not follow the source.
+
+// Str.indexOf: a byte scan answering a code-point index, -1 when absent.
+fn find(s: Str, needle: Str) -> Int { return s.indexOf(needle) }
+fn findLit(s: Str) -> Int { return s.indexOf("é") }
+fn findFrom(s: Str, needle: Str, start: Int) -> Int { return s.indexOf(needle, start) }
+fn findFromExpr(s: Str, start: Int) -> Int { return s.indexOf("ab", start + 1) }
+
+// List.indexOf: Str elements compare by bytes, Int/Int32/Bool by the slot's
+// i64 pattern (an Int needle sits natively, the narrower ones are widened).
+fn whichStr(xs: List[Str], x: Str) -> Int { return xs.indexOf(x) }
+fn whichInt(xs: List[Int], x: Int) -> Int { return xs.indexOf(x) }
+fn whichInt32(xs: List[Int32], x: Int32) -> Int { return xs.indexOf(x) }
+fn whichBool(xs: List[Bool], x: Bool) -> Int { return xs.indexOf(x) }
+fn whichStrFrom(xs: List[Str], x: Str, start: Int) -> Int { return xs.indexOf(x, start) }
+fn whichIntFrom(xs: List[Int], x: Int, start: Int) -> Int { return xs.indexOf(x, start) }
+fn whichBoolFrom(xs: List[Bool], start: Int) -> Int { return xs.indexOf(true, start) }
+
+// The result is an Int like any other: inferred at a `let`, fed to arithmetic.
+fn pastNeedle(s: Str, needle: Str) -> Int {
+  let i = s.indexOf(needle)
+  if (i < 0) { return i }
+  return i + needle.length()
+}
+
+// split / join, and the two composed: the List[Str] a split answers is the
+// receiver join expects, and its type is inferred at the `let`.
+fn pieces(s: Str, sep: Str) -> List[Str] { return s.split(sep) }
+fn glue(xs: List[Str], sep: Str) -> Str { return xs.join(sep) }
+fn respace(s: Str) -> Str {
+  let parts = s.split(",")
+  return parts.join(" ")
+}
+fn fieldCount(s: Str) -> Int { return s.split(";").length() }
+fn hasField(s: Str, f: Str) -> Bool { return s.split(";").indexOf(f) >= 0 }
+
+// Int.to_char: the UTF-8 encoding of one Unicode scalar value, "" otherwise.
+fn ch(n: Int) -> Str { return n.to_char() }
+fn crlf() -> Str { return 13.to_char().concat(10.to_char()) }
+fn chLen(n: Int) -> Int {
+  let c = n.to_char()
+  return c.length()
+}
+
+// The classifiers: exactly one ASCII byte in the class, false otherwise.
+fn digit(c: Str) -> Bool { return c.is_digit() }
+fn alpha(c: Str) -> Bool { return c.is_alpha() }
+fn alnum(c: Str) -> Bool { return c.is_alnum() }
+fn space(c: Str) -> Bool { return c.is_space() }
+fn digitAt(s: Str, i: Int) -> Bool { return s.charAt(i).is_digit() }
+fn word(c: Str) -> Bool {
+  let ok = c.is_alnum()
+  return ok || c == "_"
+}
+
+// Str ordering: byte order over UTF-8 is code-point order.
+fn lt(a: Str, b: Str) -> Bool { return a < b }
+fn le(a: Str, b: Str) -> Bool { return a <= b }
+fn gt(a: Str, b: Str) -> Bool { return a > b }
+fn ge(a: Str, b: Str) -> Bool { return a >= b }
+fn between(lo: Str, x: Str, hi: Str) -> Bool { return lo <= x && x < hi }
+fn smaller(a: Str, b: Str) -> Str {
+  if (a < b) { return a }
+  return b
+}
+
+// A join whose type is inferred (a `let`, and the receiver of another method).
+fn joinedLen(xs: List[Str]) -> Int {
+  let j = xs.join("")
+  return j.length() + xs.join("-").indexOf("-")
+}

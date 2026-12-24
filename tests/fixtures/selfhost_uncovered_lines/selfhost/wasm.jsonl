@@ -28,10 +28,6 @@
 
 ["function", "generated-python-substitutes-these-tiny-rvl-helper-bodies", "wty", 1, 1]
 
-["reason", "only-non-generic-and-unrecognized-generic-negative-layout", "Only non-generic and unrecognized-generic negative layout lookups remain. Valid tagged declarations resolve their layouts; bare Some covers the empty-expected-type return."]
-
-["function", "only-non-generic-and-unrecognized-generic-negative-layout", "tagged_layout", 1, 1]
-
 ["reason", "only-unsupported-literal-kind-markers-and-the-unknown", "Only unsupported literal/kind markers, the direct-IR non-finite Float literal marker (tested separately), and the unknown Some-payload default Int remain. Supported payloads have an inferable type."]
 
 ["function", "only-unsupported-literal-kind-markers-and-the-unknown", "render_inner", 3, 3]
@@ -63,10 +59,6 @@
 ["reason", "remaining-fallbacks-reject-unsupported-operators-types-integ", "Remaining fallbacks reject unsupported operators/types. Integer remainder uses i64.rem_s; true division is dispatched through float_instr, not the integer instruction table."]
 
 ["function", "remaining-fallbacks-reject-unsupported-operators-types-integ", "bin_instr", 2, 2]
-
-["reason", "remaining-false-return-is-a-missing-declared-type", "Remaining false return is a missing declared type lookup; valid record allocations have a declaration or hit the separately deferred anonymous-record path."]
-
-["function", "remaining-false-return-is-a-missing-declared-type", "is_record_type", 1, 1]
 
 ["reason", "remaining-false-returns-handle-empty-bodies-if-without", "Remaining false returns handle empty bodies, if without else and nondiverging final statements. Only non-Unit result functions invoke this query; frontend return checking rejects such fall-through typed bodies."]
 

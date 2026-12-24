@@ -202,7 +202,7 @@ def test_a_nesting_past_the_depth_cap_is_a_port_only_miss(emitted, tmp_path, mon
     got = emitted["unit_key"](text, str(unit), unit_cache.compiler_digest(), os.getcwd())
     program = unit_cache._Encoder().value(revl_parser.Parser(text, str(unit)).parse())
     deep: object = 1
-    for _ in range(2000):
+    for _ in range(600):  # past the port cap of 400; 3.11 json reads about 950
         deep = [deep]
     program["n"][1]["filename"] = deep
     blob = json.dumps({"key": key, "program": program}, separators=(",", ":"))
