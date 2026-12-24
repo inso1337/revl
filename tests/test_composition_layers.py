@@ -890,6 +890,24 @@ layer Tune for Demo {
     assert rows["db"]["config"]["pool"] == 32
 
 
+def test_confined_replace_of_a_base_row_agrees_with_full(tmp_path):
+    """A stack layer's `replace` of a base row is the composition document's
+    own decision. Confined, the delta path admits the replacement row under
+    its trust profile into the base manifest and reaches the verdict and the
+    manifest of the full compile."""
+    doc = _project(tmp_path, "pg", pg=PG_SWAP)
+
+    full = admit_composition(str(doc), str(tmp_path), confine=True, full=True)
+    incr = admit_composition(str(doc), str(tmp_path), confine=True)
+
+    assert [c["name"] for c in incr["components"]] == ["PgDatabase"]
+    providers = lambda document: sorted(  # noqa: E731
+        (entry["name"], tuple(entry["provides"]))
+        for entry in document["manifest"]["components"])
+    assert providers(incr) == providers(full)
+    assert ("PgDatabase", ("db",)) in providers(incr)
+
+
 def test_incremental_admission_refuses_what_full_refuses(tmp_path):
     """A delta that does not admit is refused on the SAME ground either way: the
     incremental path is a better message over the same gate, never a weaker one

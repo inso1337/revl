@@ -140,8 +140,8 @@ to the extern's **declared return type** on the way out. `Int` is a `bigint` on
 this tier, while a verbatim JS body naturally yields a `number`, most often
 from `Math.floor(...)`. For a body declared `-> Int`, the emitter wraps it as
 `return revlToBigInt((() => { ... })())`. The body keeps its shape and its own
-`return` statements, and the value that leaves the function is a `bigint`. The coercion follows the three cases that `bridge.ts`'s
-`toBigInt` uses at the wire seam (issue #1566), in the same order, so the two
+`return` statements, and the value that leaves the function is a `bigint`. The coercion follows the declared type, as `bridge.ts`'s
+`decodeAs` does at the wire seam (issue #1566), so the two
 sides of one boundary cannot disagree, and it is applied to the declared type
 rather than to a guessed value
 because nothing at the boundary says which numbers are `Int`s. `Int` is the
