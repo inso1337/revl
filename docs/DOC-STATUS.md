@@ -173,6 +173,7 @@ regenerated rather than edited.
 | stability.md | needs-work | 0 |  |
 | state-handoff.md | needs-work | 21 |  |
 | stdlib-2.0.md | current | 0 | yes |
+| stdlib-derived.md | current | 0 |  |
 | stdlib-json.md | needs-work | 58 |  |
 | stdlib-list.md | current | 14 |  |
 | stdlib-memory.md | current | 0 |  |
