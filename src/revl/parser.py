@@ -56,6 +56,26 @@ from .lexer import Token, lex
 # same accepted tree.
 NESTING_LIMIT = 200
 
+# QUAL-05: `Parser.stmt` dispatches a keyword-headed statement through this
+# table, one `_stmt_<keyword>` method per keyword, instead of one long chain of
+# `if tok.value == ...` branches. A handler returns `_STMT_FALL_THROUGH` when
+# the keyword does not head a statement in the current stratum, so `stmt` goes
+# on to the contextual forms and its closing diagnostic exactly as before.
+_STMT_FALL_THROUGH = object()
+_STMT_KEYWORDS: dict[str, str] = {
+    "intercept": "_stmt_intercept",
+    "handoff": "_stmt_handoff",
+    "provide": "_stmt_provide",
+    "subscribe": "_stmt_subscribe",
+    "fail": "_stmt_fail",
+    "emit": "_stmt_emit",
+    "return": "_stmt_return",
+    "verified": "_stmt_verified",
+    "effect": "_stmt_effect",
+    "while": "_stmt_while",
+    "for": "_stmt_for",
+}
+
 # Realm labels become part of capability addresses on some backends. Keep the
 # address grammar deliberately narrower than a general string literal so labels
 # cannot introduce namespace or target-language syntax.
@@ -6768,6 +6788,15 @@ class Parser:
                 op = self.next().value + "="
                 self.next()
             return AssignStmt(tok.value, self.pure_expr(), tok.line, op)
+        # QUAL-05: a keyword-headed statement dispatches through
+        # `_STMT_KEYWORDS` to one `_stmt_<keyword>` method each. A handler that
+        # does not own the token in this stratum returns `_STMT_FALL_THROUGH`,
+        # which leaves it to the contextual forms and the closing diagnostic.
+        handler = _STMT_KEYWORDS.get(tok.value) if tok.kind == "kw" else None
+        if handler is not None:
+            node = getattr(self, handler)(tok, in_method, in_async_method)
+            if node is not _STMT_FALL_THROUGH:
+                return node
         if tok.kind == "kw" and tok.value in ("let", "var"):
             mutable = tok.value == "var"
             self.next()
@@ -6879,55 +6908,6 @@ class Parser:
             # the fn grammar never reads the clause.
             acting = self._acting_clause() if self._at_acting_clause() else None
             return LetStmt(bind, bound, mutable, tok.line, declared, acting)
-        if tok.kind == "kw" and tok.value == "verified":
-            # `verified effect … undo …` — the effect is marked for inverse
-            # round-trip testing (syntax-2.0 §7, roadmap item 26). `verified`
-            # heads a body statement only before `effect`; `verified fn` is a
-            # top-level declaration, never a body statement.
-            self.next()
-            if not self.at("kw", "effect"):
-                tok2 = self.peek()
-                raise self.err(tok2.line,
-                               f"expected `effect` after `verified`, found {tok2.value!r}",
-                               hint="inside a body, `verified` marks an effect for inverse "
-                                    "round-trip testing: `verified effect … undo …`")
-            acquire, undo, line, setup, is_async, mode, replay = \
-                self.effect_form(tok.line)
-            if mode == "shared":
-                raise self.err(
-                    line,
-                    "`effect shared …` must be bound: a shared handle is a "
-                    "COUNTED holder, so the acquiring frame must name it",
-                    hint="write `let h = effect shared <cap>.open() undo "
-                         "h.close()`; the binding is holder #1 of the shared "
-                         "grant (item 308, S1)")
-            _refuse_unbound_replay(self, replay, line)
-            return EffectStmt(acquire, undo, line, setup, verified=True,
-                              is_async=is_async)
-        if tok.kind == "kw" and tok.value == "effect":
-            acquire, undo, line, setup, is_async, mode, replay = \
-                self.effect_form(tok.line)
-            if mode == "shared":
-                raise self.err(
-                    line,
-                    "`effect shared …` must be bound: a shared handle is a "
-                    "COUNTED holder, so the acquiring frame must name it",
-                    hint="write `let h = effect shared <cap>.open() undo "
-                         "h.close()`; the binding is holder #1 of the shared "
-                         "grant (item 308, S1)")
-            _refuse_unbound_replay(self, replay, line)
-            return EffectStmt(acquire, undo, line, setup, is_async=is_async)
-        if tok.kind == "kw" and tok.value == "subscribe":
-            # item 130: a subscription must be bound — its inverse `close` names
-            # the subscription handle, so a bare `subscribe orders undo …` has no
-            # name for the teardown to close (the same reason `spawn` must bind).
-            raise self.err(
-                tok.line,
-                "a `subscribe` must be bound to a subscription handle: "
-                "`let sub = subscribe <stream> undo sub.close()`",
-                hint="the subscription is a single-consumer acquisition whose "
-                     "inverse `close` needs a name; bind it with `let` (item 130)",
-            )
         if tok.kind == "ident" and tok.value == "on" and self._at_event_handler():
             # item 130 Slice 5: `on <Event> as <x> in <sub> { … }`, the typed-
             # event handler. It parses to the SAME `StreamIterStmt` the Slice 4
@@ -6973,16 +6953,6 @@ class Parser:
                          "(docs/time-coeffect.md)",
                 )
             return self.timer()
-        if tok.kind == "kw" and tok.value == "fail":
-            if in_method:
-                raise self.err(
-                    tok.line,
-                    "`fail` is only allowed in a component activation body (A8)",
-                    hint="provide-method bodies run while the component is ACTIVE; "
-                         "deliberate L-Raise is an activation-time transition",
-                )
-            self.next()
-            return FailStmt(self.pure_expr(), tok.line)
         if tok.kind == "kw" and tok.value == "if":
             if in_method:
                 # issue #548 review item 2: an `if` STATEMENT in a provide-method
@@ -6995,17 +6965,6 @@ class Parser:
                 # the half-emitting-conditional question stays out of scope.
                 return self._method_if(in_async_method)
             return self.component_if()
-        if tok.kind == "kw" and tok.value == "while" and in_method:
-            # issue #548 review item 1: a `while` STATEMENT in a provide-method
-            # body. The sharpest wall in the review — sanctioned recursion is the
-            # only current answer and it dies on rust/java/wasm. Same pure-body
-            # rule as the method `if`.
-            return self._method_while(in_async_method)
-        if tok.kind == "kw" and tok.value == "for" and in_method:
-            return self._method_for(in_async_method)
-        if tok.kind == "kw" and tok.value == "emit":
-            self.next()
-            return self._emit_stmt(tok.line, is_async=False)
         if tok.kind == "kw" and tok.value == "await":
             if in_method and not in_async_method:
                 raise self.err(
@@ -7026,14 +6985,6 @@ class Parser:
                 self.next()
                 return self._emit_stmt(tok.line, is_async=True)
             return AwaitStmt(self.pure_expr(), tok.line)
-        if tok.kind == "kw" and tok.value == "return":
-            if not in_method:
-                raise self.err(tok.line, "`return` is only allowed inside a provide method body")
-            self.next()
-            # a void operation returns nothing: `fn f(x) { return }`
-            if self.at("}"):
-                return ReturnStmt(None, tok.line)
-            return ReturnStmt(self.pure_expr(), tok.line)
         if tok.kind == "kw" and tok.value == "isolate":
             if in_method:
                 raise self.err(tok.line, "`isolate` is not allowed inside a method body")
@@ -7071,25 +7022,6 @@ class Parser:
                          "like `isolate`/`intercept`: it names what the action may "
                          "reach before any dependency access (item 512)")
             return self.model_route_stmt()
-        if tok.kind == "kw" and tok.value == "intercept":
-            if in_method:
-                raise self.err(tok.line, "`intercept` is not allowed inside a method body")
-            self.next()
-            key = self._provision_key()
-            self.expect("kw", "with")
-            return InterceptStmt(key, self.record_literal(), tok.line)
-        if tok.kind == "kw" and tok.value == "handoff":
-            if in_method:
-                raise self.err(tok.line, "`handoff` is not allowed inside a method body")
-            self.next()
-            key = self._provision_key(what="a provided key")
-            self.expect(":")
-            state_type = self.type_()
-            return HandoffStmt(key, state_type, tok.line)
-        if tok.kind == "kw" and tok.value == "provide":
-            if in_method:
-                raise self.err(tok.line, "`provide` is not allowed inside a method body")
-            return self.provide()
         if tok.kind == "kw" and tok.value in ("break", "continue"):
             # issue #548: a provide-method `while`/`for` body now carries
             # `break`/`continue` too, so inside a method loop they land as loop
@@ -7125,6 +7057,114 @@ class Parser:
             f"expected a statement (`let`, `effect`, `emit`, `fail`, `if`{', `return`' if in_method else ', `provide`'}), found {tok.value!r}",
             hint="revl bodies contain only effect forms — plain expressions have no effect to record (G6)",
         )
+
+    # --- keyword-dispatched statements (QUAL-05) ------------------------------
+    # Each handler takes the statement's head token (not yet consumed) and the
+    # stratum flags `stmt` received; `_STMT_KEYWORDS` maps the keyword to it.
+
+    def _stmt_intercept(self, tok, in_method: bool, in_async_method: bool):
+        if in_method:
+            raise self.err(tok.line, "`intercept` is not allowed inside a method body")
+        self.next()
+        key = self._provision_key()
+        self.expect("kw", "with")
+        return InterceptStmt(key, self.record_literal(), tok.line)
+
+    def _stmt_handoff(self, tok, in_method: bool, in_async_method: bool):
+        if in_method:
+            raise self.err(tok.line, "`handoff` is not allowed inside a method body")
+        self.next()
+        key = self._provision_key(what="a provided key")
+        self.expect(":")
+        state_type = self.type_()
+        return HandoffStmt(key, state_type, tok.line)
+
+    def _stmt_provide(self, tok, in_method: bool, in_async_method: bool):
+        if in_method:
+            raise self.err(tok.line, "`provide` is not allowed inside a method body")
+        return self.provide()
+
+    def _stmt_subscribe(self, tok, in_method: bool, in_async_method: bool):
+        # item 130: a subscription must be bound — its inverse `close` names
+        # the subscription handle, so a bare `subscribe orders undo …` has no
+        # name for the teardown to close (the same reason `spawn` must bind).
+        raise self.err(
+            tok.line,
+            "a `subscribe` must be bound to a subscription handle: "
+            "`let sub = subscribe <stream> undo sub.close()`",
+            hint="the subscription is a single-consumer acquisition whose "
+                 "inverse `close` needs a name; bind it with `let` (item 130)",
+        )
+
+    def _stmt_fail(self, tok, in_method: bool, in_async_method: bool):
+        if in_method:
+            raise self.err(
+                tok.line,
+                "`fail` is only allowed in a component activation body (A8)",
+                hint="provide-method bodies run while the component is ACTIVE; "
+                     "deliberate L-Raise is an activation-time transition",
+            )
+        self.next()
+        return FailStmt(self.pure_expr(), tok.line)
+
+    def _stmt_emit(self, tok, in_method: bool, in_async_method: bool):
+        self.next()
+        return self._emit_stmt(tok.line, is_async=False)
+
+    def _bare_effect_stmt(self, tok, verified: bool) -> "EffectStmt":
+        acquire, undo, line, setup, is_async, mode, replay = \
+            self.effect_form(tok.line)
+        if mode == "shared":
+            raise self.err(
+                line,
+                "`effect shared …` must be bound: a shared handle is a "
+                "COUNTED holder, so the acquiring frame must name it",
+                hint="write `let h = effect shared <cap>.open() undo "
+                     "h.close()`; the binding is holder #1 of the shared "
+                     "grant (item 308, S1)")
+        _refuse_unbound_replay(self, replay, line)
+        return EffectStmt(acquire, undo, line, setup, verified=verified,
+                          is_async=is_async)
+
+    def _stmt_verified(self, tok, in_method: bool, in_async_method: bool):
+        # `verified effect … undo …` — the effect is marked for inverse
+        # round-trip testing (syntax-2.0 §7, roadmap item 26). `verified`
+        # heads a body statement only before `effect`; `verified fn` is a
+        # top-level declaration, never a body statement.
+        self.next()
+        if not self.at("kw", "effect"):
+            tok2 = self.peek()
+            raise self.err(tok2.line,
+                           f"expected `effect` after `verified`, found {tok2.value!r}",
+                           hint="inside a body, `verified` marks an effect for inverse "
+                                "round-trip testing: `verified effect … undo …`")
+        return self._bare_effect_stmt(tok, verified=True)
+
+    def _stmt_effect(self, tok, in_method: bool, in_async_method: bool):
+        return self._bare_effect_stmt(tok, verified=False)
+
+    def _stmt_while(self, tok, in_method: bool, in_async_method: bool):
+        # issue #548 review item 1: a `while` STATEMENT in a provide-method
+        # body. The sharpest wall in the review — sanctioned recursion is the
+        # only current answer and it dies on rust/java/wasm. Same pure-body
+        # rule as the method `if`. Outside a method it heads no statement.
+        if not in_method:
+            return _STMT_FALL_THROUGH
+        return self._method_while(in_async_method)
+
+    def _stmt_for(self, tok, in_method: bool, in_async_method: bool):
+        if not in_method:
+            return _STMT_FALL_THROUGH
+        return self._method_for(in_async_method)
+
+    def _stmt_return(self, tok, in_method: bool, in_async_method: bool):
+        if not in_method:
+            raise self.err(tok.line, "`return` is only allowed inside a provide method body")
+        self.next()
+        # a void operation returns nothing: `fn f(x) { return }`
+        if self.at("}"):
+            return ReturnStmt(None, tok.line)
+        return ReturnStmt(self.pure_expr(), tok.line)
 
     # --- provide-method control flow (issue #548) --------------------------
     # `if`/`while`/`for` STATEMENTS in a provide-method body. Their arms hold
