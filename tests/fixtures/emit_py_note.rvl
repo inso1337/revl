@@ -1,0 +1,23 @@
+// issue #3504: `note(...)` in test bodies, the `note` step and the
+// `REVL_NOTES` / `_revl_note` prelude only a noting module carries. A
+// one-argument note, a labelled one, and one nested in an `if` arm (the
+// prelude's walk into a nested block). It sits beside emit_py_corpus/
+// because selfhost/lower.rvl does not lower `note`.
+
+fn double(n: Int) -> Int {
+  return n * 2
+}
+
+test "plain" {
+  assert double(2) == 4
+}
+
+test "noted" {
+  let status = double(100)
+  note(status)
+  note("doubled", double(3))
+  if (status > 1) {
+    note("big", `status=${status}`)
+  }
+  assert status == 200
+}

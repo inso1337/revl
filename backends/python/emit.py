@@ -6491,16 +6491,26 @@ def _emit_externs(externs: list, crossings: dict | None = None,
     return out
 
 
+def _steps_note(steps) -> bool:
+    """True iff a test body holds a `note` step at any depth (issue #3504)."""
+    return any(step.get("step") == "note"
+               or any(_steps_note(step.get(key)) for key in ("then", "else", "body"))
+               for step in steps or [])
+
 def _emit_tests(tests: list, uses_tasks: bool = False) -> "_Lines":
     out = _Lines()
     out.add(0, "REVL_TESTS = []")
-    # issue #3504: the values a test's `note(...)` recorded; the runner clears
-    # it before each test and reads it after
-    out.add(0, "REVL_NOTES = []")
     out.add(0)
-    out.add(0, "def _revl_note(label, value):")
-    out.add(1, "REVL_NOTES.append((label, value))")
-    out.add(0)
+    if any(_steps_note(test.get("body")) for test in tests):
+        # issue #3504: the values a test's `note(...)` recorded; the runner
+        # clears it before each test and reads it after. Only a module whose
+        # tests note something carries it, so every other module's bytes are
+        # unchanged.
+        out.add(0, "REVL_NOTES = []")
+        out.add(0)
+        out.add(0, "def _revl_note(label, value):")
+        out.add(1, "REVL_NOTES.append((label, value))")
+        out.add(0)
     if any(test.get("lifecycle") for test in tests):
         out.extend(_emit_lifecycle_harness(uses_tasks))
     for index, test in enumerate(tests):

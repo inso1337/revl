@@ -671,6 +671,11 @@ LOWER_GAP_DOCS: dict[str, tuple[str, ...]] = {
         # `services` rows. `ul_link_externs` now appends the extern section of
         # every module in the document's pure closure, in the reference's
         # order, and the document is byte-exact on py and ts.)
+        # issue #3504: a test body's `note(...)`. selfhost/emit_py.rvl emits
+        # the `note` step and the `REVL_NOTES` prelude byte-exact from the
+        # reference IR; selfhost/lower.rvl does not lower `note` yet, so the
+        # fully-native chain emits the document without them.
+        "../emit_py_note.rvl",
     ),
     "ts": (
         # (issue #2317: `block_arm_records.rvl` left this list. A block match
