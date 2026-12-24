@@ -477,12 +477,14 @@ def _check_claims(row: RowDecl, header: _Header, doc: str,
 
 
 def config_misfit(value: object, declared: str | None,
-                  types: dict | None = None) -> str | None:
+                  types: dict | None = None,
+                  tagged: bool = True) -> str | None:
     """What a config value supplies where `declared` takes no `null` or no
     table, or None when it fits (issue #4253).
 
     `null` fits `Opt[T]` and `Unit`. A table fits a `Map`, a record, and a
-    variant or `Result` as its wire tag. The parts of a list or table are held
+    variant or `Result` as its wire tag; with `tagged` off (ts reads its own
+    `{"kind": ..}` form) any table does. The parts of a list or table are held
     to their own declared types. The answer is spelled as a type
     (`List[null]`, `{cap: table}`), so it never carries a value or a map key:
     a config field may be a credential. Every other mismatch is
@@ -491,7 +493,7 @@ def config_misfit(value: object, declared: str | None,
     if head in ("Opt", "Secret") and args:
         if value is None and head == "Opt":
             return None
-        return config_misfit(value, args[0], types)
+        return config_misfit(value, args[0], types, tagged)
     entry = (types or {}).get(head) or {}
     if not entry and head not in _CONFIG_DATA_SCALARS | _CONFIG_DATA_CONTAINERS:
         return None
@@ -512,6 +514,8 @@ def config_misfit(value: object, declared: str | None,
                  for name, ftype in (entry.get("fields") or {}).items()
                  if name in value]
     elif entry.get("kind") == "variant" or (head == "Result" and len(args) == 2):
+        if not tagged:
+            return None
         cases = entry.get("cases") or [{"name": "Ok", "payload": args[0]},
                                        {"name": "Err", "payload": args[1]}]
         case = next((c for c in cases if c["name"] == value.get("$kind")), None)
@@ -523,18 +527,18 @@ def config_misfit(value: object, declared: str | None,
     else:
         return "table"
     for spelled, part, ptype in parts:
-        found = config_misfit(part, ptype, types)
+        found = config_misfit(part, ptype, types, tagged)
         if found is not None:
             return spelled % found
     return None
 
 
 def unfit_config(document: dict, config: dict | None,
-                 where: str) -> RevlError | None:
+                 where: str, native: set | tuple = ()) -> RevlError | None:
     """The refusal for the first `null` or table the host `config` supplies to
     a component's or a config extern's field that takes none (issue #4253), or
     None. The routes that do not run `_check_config` over the host table ask
-    this before anything starts."""
+    this before anything starts. `native` names the units that run on ts."""
     for kind in ("component", "extern"):
         for unit in document.get(f"{kind}s") or []:
             supplied = (config or {}).get(unit["name"])
@@ -543,7 +547,8 @@ def unfit_config(document: dict, config: dict | None,
                 if not isinstance(supplied, dict) or name not in supplied:
                     continue
                 found = config_misfit(supplied[name], declared,
-                                      document.get("types"))
+                                      document.get("types"),
+                                      unit["name"] not in native)
                 if found is not None:
                     return RevlError(
                         where, 1,
@@ -609,7 +614,8 @@ def _row_value_type(value: object, declared: str | None,
 def _check_config(row: RowDecl, header: _Header, doc: str,
                   rel: str, *, rowless: bool = False,
                   required: bool = True,
-                  types: dict | None = None) -> dict[str, object]:
+                  types: dict | None = None,
+                  tagged: bool = True) -> dict[str, object]:
     """A config value that does not fit the declared type does not admit, and
     the refusal names the field and the declared type (426 §3.2). Same shape as
     `_lower_lifecycle_config` (lower.py:4197), one tier up.
@@ -632,9 +638,9 @@ def _check_config(row: RowDecl, header: _Header, doc: str,
                 f"`{name}` is not a config field of `{header.name}` "
                 f"({'host config' if rowless else owner})",
                 hint=f"config fields of `{header.name}` in `{rel}`: {known}")
-        actual = _row_value_type(value, cfg.type, types)
+        actual = _row_value_type(value, cfg.type, types if tagged else None)
         if actual is None or compatible(cfg.type, actual):
-            actual = config_misfit(value, cfg.type, types)
+            actual = config_misfit(value, cfg.type, types, tagged)
         if actual is not None:
             raise RevlError(
                 doc, line,
@@ -2738,7 +2744,8 @@ HOST_LAYER = "<host>"
 
 def configure_rows_from_host(document: dict, config: dict | None,
                              where: str = "<host config>", *,
-                             required: bool = True) -> dict:
+                             required: bool = True,
+                             native: set | tuple = ()) -> dict:
     """The admitted `document` with the host-supplied config table folded into
     its rows, at the invocation overlay's rank (issue #3484, 426 §3.1 level 3).
 
@@ -2764,7 +2771,8 @@ def configure_rows_from_host(document: dict, config: dict | None,
         return document
     by_name = {c["name"]: c for c in (document or {}).get("components") or []}
     # issue #4253: a config extern's table arrives through the same host config
-    unfit = unfit_config({**(document or {}), "components": []}, config, where)
+    unfit = unfit_config({**(document or {}), "components": []}, config, where,
+                         native)
     if unfit is not None:
         raise unfit
     # issue #3535: a table for a component no row places is typed against the
@@ -2786,7 +2794,8 @@ def configure_rows_from_host(document: dict, config: dict | None,
         _check_config(decl, _IRHeader(component), where,
                       component.get("source") or "<module>",
                       rowless=True, required=required and name in started,
-                      types=(document or {}).get("types"))
+                      types=(document or {}).get("types"),
+                      tagged=name not in native)
     if not rows:
         return document
     changed = False
@@ -2803,7 +2812,8 @@ def configure_rows_from_host(document: dict, config: dict | None,
                        config=[(n, v, 1) for n, v in merged.items()])
         checked = _check_config(decl, _IRHeader(component), where,
                                 row.get("source", "?"),
-                                types=(document or {}).get("types"))
+                                types=(document or {}).get("types"),
+                                tagged=component["name"] not in native)
         new_row = dict(row)
         new_row["config"] = checked
         new_row["provenance"] = [

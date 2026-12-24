@@ -113,6 +113,11 @@ fields and payloads are held to their own types. This holds on every route:
 reload. The refusal spells what was supplied as a type (`List[null]`, `table`)
 and never prints a value or a map key.
 
+The ts tier does not read the wire tag yet. A component there takes a variant or
+`Result` in the form its own code uses, `{"kind": "Green"}` with `"value"` for a
+payload, so where a component runs on ts any table is let through for such a
+type and only `null` is refused.
+
 ## Addressing: two spellings, both exact
 
 ```revl sketch

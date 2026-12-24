@@ -357,7 +357,8 @@ def _under_violation(value, prefix: str) -> str | None:
     return "the value resolves outside the prefix"
 
 
-def _env_contract_problem(ir: dict, env: dict, config: dict) -> str | None:
+def _env_contract_problem(ir: dict, env: dict, config: dict,
+                          native=()) -> str | None:
     """The environment-contract violations, as one diagnostic, or ``None``.
 
     Enforces rules 1, 2 and 4 above (rule 3 is the existing
@@ -384,7 +385,8 @@ def _env_contract_problem(ir: dict, env: dict, config: dict) -> str | None:
         f'"{f["name"]}" is declared {f.get("type")} and the injected value is not'
         for f in boot.get("config") or []
         if f["name"] in env and f.get("type") not in _ENV_TYPE_CHECKS
-        and config_misfit(env[f["name"]], f.get("type"), ir.get("types"))]
+        and config_misfit(env[f["name"]], f.get("type"), ir.get("types"),
+                          name not in native)]
     # rule 1 — one door.
     if config.get(name):
         problems.append(
@@ -3574,7 +3576,10 @@ def run_command(args, hold_once: bool = False) -> int:
     # field, or a value outside its declared bound refuses the boot here, with
     # the diagnostic available on an interpreter that has no cordis at all (the
     # same reason the required-config preflight lives here).
-    problem = _env_contract_problem(ir, env, config)
+    # issue #4253: ts reads a variant in its own form, so its tag is not judged
+    native = {u["name"] for u in (*(ir.get("components") or []),
+                                  *(ir.get("externs") or []))} if backend == "ts" else ()
+    problem = _env_contract_problem(ir, env, config, native)
     if problem is not None:
         return _fail(problem, lifecycle.CONFIG)
     # issue #3596: the host `--config` table is checked and folded the way a
@@ -3586,7 +3591,7 @@ def run_command(args, hold_once: bool = False) -> int:
     from .composition import configure_rows_from_host  # noqa: PLC0415
     try:
         ir = configure_rows_from_host(ir, config, "<--config>",
-                                      required=False)
+                                      required=False, native=native)
     except RevlError as exc:
         return _fail(str(exc), lifecycle.CONFIG)
     config = _merge_env(ir, env, config)

@@ -2226,9 +2226,11 @@ def swap_admission(files, running_ir: dict, component: str, backend: str,
                                   replacing=(component,))
     except RevlError as exc:
         return None, str(exc)
-    # issue #4253: an edit can retype a field, so the placement's `[config]`
-    # is held to the candidate's declarations as it was to the running ones
-    unfit = unfit_config(candidate, config, "<placement>")
+    # issue #4253: an edit can retype a field, so the placement's table for the
+    # component is held to the candidate's declarations
+    unfit = unfit_config(candidate, {component: (config or {}).get(component)},
+                         "<placement>",
+                         {component} if _canonical_backend(backend) == "node" else ())
     if unfit is not None:
         return None, str(unfit)
 
@@ -4286,6 +4288,17 @@ def _placed_components(processes: dict, components: dict) -> tuple[dict, str | N
     return placed, None
 
 
+def _unfit_placed(ir: dict, config: dict, where: str, placed: dict,
+                  processes: dict) -> object:
+    """`unfit_config` over a placement. ts reads a variant in its own form, so
+    a tag is not judged for what a node process loads (an extern may be)."""
+    native = {c for c, p in placed.items()
+              if _canonical_backend(processes[p].get("backend", "py")) == "node"}
+    if native:
+        native |= {e["name"] for e in ir.get("externs") or []}
+    return unfit_config(ir, config, where, native)
+
+
 def _estop_halt_report(record: dict, latch: str, roster: dict,
                        backends: dict, disposition: dict,
                        inventories: dict) -> str:
@@ -4443,7 +4456,7 @@ def run_placement(files, placement_path: str, once: bool = False,
     # issue #4253: a config value the field cannot take is refused here too,
     # before any process is spawned
     placed, problem = _placed_components(processes, components)
-    problem = problem or unfit_config(ir, config, placement_path)
+    problem = problem or _unfit_placed(ir, config, placement_path, placed, processes)
     if problem:
         print(f"error: {problem}", file=sys.stderr)
         return 1
