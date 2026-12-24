@@ -657,6 +657,45 @@ must fault, checked narrowing that must fault out of range, `-Int32.MIN`, and
 the widen/narrow coercions on py/ts/go/wasm, with rust/java behind
 `REVL_CROSS_TIER_SLOW=1`.
 
+## Float math
+
+`Float` has a small specified math surface, the same on every tier, so geometry
+and physics need no host extern. Each is a method on the receiver.
+
+| operation | result | NaN | ±infinity | other notes |
+|---|---|---|---|---|
+| `x.sqrt()` | `Float` | NaN | `+inf` -> `+inf`; `-inf` -> NaN | a negative operand is NaN; `-0.0` stays `-0.0` |
+| `x.abs()` | `Float` | NaN | `+inf` | `-0.0` -> `0.0` |
+| `x.floor()` | `Float` | NaN | unchanged | a zero result keeps the operand's sign (`(-0.5).ceil()` is `-0.0`) |
+| `x.ceil()` | `Float` | NaN | unchanged | as `floor` |
+| `x.trunc()` | `Float` | NaN | unchanged | toward zero |
+| `x.round()` | `Float` | NaN | unchanged | a half rounds **away from zero**: `0.5` -> `1`, `2.5` -> `3`, `-2.5` -> `-3` |
+| `a.min(b)` | `Float` | NaN if either is NaN | ordered as usual | `-0.0` is below `0.0` |
+| `a.max(b)` | `Float` | NaN if either is NaN | ordered as usual | `0.0` is above `-0.0` |
+| `x.floor_to_int()` | `Int` | faults | faults | toward −∞; faults outside the `Int` range |
+| `x.trunc_to_int()` | `Int` | faults | faults | toward zero; faults outside the `Int` range |
+| `x.round_to_int()` | `Int` | faults | faults | half away from zero; faults outside the `Int` range |
+| `n.to_float()` | `Float` | | | `Int` -> `Float`, rounding to binary64 above 2^53 |
+
+`round` is half away from zero rather than each host's own rule: JS
+`Math.round` rounds a half up (`-2.5` -> `-2`), python `round` and wasm
+`f64.nearest` round a half to even. The `Float -> Int` forms are named for the
+rounding they apply, in the style of `div_floor` and `div_trunc`, and fault
+with `revl: Float to Int out of range` on NaN, an infinity or a result outside
+`[-2^63, 2^63-1]`. wasm faults with a trap (`i64.trunc_f64_s`), which carries
+no message, as with its other faults.
+
+Every operation here is exact (IEEE 754 requires a correctly rounded `sqrt`),
+so the results are bit-identical across the tiers that lower them.
+`tests/test_float_math_surface.py` executes the pinned values and the three
+faults on py, ts and wasm (ts wherever `backends/typescript/node_modules` is
+installed). go, rust and java do not lower this surface yet: their emitters
+stop with an emit error on these builtins rather than compute a host-specific
+answer.
+`sin`, `cos`, `atan2`, `pow`, `exp` and `log` are a later slice: they need a
+math library on wasm, and whether they agree bit-for-bit or within a tolerance
+is not yet specified.
+
 ## Float division by zero
 
 IEEE defines it as a *value*, not a fault: `1.0 / 0.0` is `+infinity`,
