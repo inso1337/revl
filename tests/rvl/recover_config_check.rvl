@@ -121,8 +121,8 @@ test "a table that is right for every provider recovery boots says nothing" {
 
 // Agent goes through Desk, which reads its url from the boot component, and
 // through Log, which needs neither. `more` is what Desk's config declares
-// besides, and `step` what Agent does
-fn chain(more: Str, step: Str) -> Str {
+// besides, `more_undo` what its compensation does besides, and `step` what Agent does
+fn chain(more: Str, more_undo: Str, step: Str) -> Str {
   return hosts() + `
 type Box = { w: Int, t: Str }
 type Pace = Fast | Slow(Int)
@@ -141,7 +141,7 @@ component Desk requires place: Where provides tickets: Tickets {
   config { prefix: Str, limit: Int = 4, tags: List[Int]${more} }
   provide tickets {
     fn file(t) { emit tell("filed:" + place.url() + config.prefix + t) }
-    fn withdraw(t) { emit tell("withdrawn:" + place.url() + config.prefix + t) }
+    fn withdraw(t) { emit tell("withdrawn:" + place.url() + config.prefix + t) ${more_undo} }
   }
 }
 component Log provides notes: Notes {
@@ -167,7 +167,19 @@ extern emission fn half(line: Str) -> Int = @py { return open("log", "a").write(
 extern emission fn send(line: Str) -> Int config { url: Str = "s-" } = @py { return open("log", "a").write(str(_revl_config["url"]) + line + "\\n") }
 extern emission fn del(line: Str) -> Int config { url: Str = "d-" } = @py { return open("log", "a").write(str(_revl_config["url"]) + line + "\\n") }
 fn wipe(t: Str) -> Int { return half(t) + send(t) }
-fn drop(t: Str) -> Int { return half(t) + del(t) }`
+fn drop(t: Str) -> Int { return half(t) + del(t) }
+extern pure fn mark(n: Int) -> Int config { url: Str = "m-" } = @py { return open("log", "a").write(str(_revl_config["url"]) + str(n) + "\\n") }
+fn apply(f: (Int) -> Int, n: Int) -> Int { return f(n) }
+fn passed(t: Str) -> Int { return half(t) + apply(mark, 1) }
+fn ping(t: Str, n: Int) -> Int { return if (n == 0) { mark(1) } else { pong(t, n - 1) } }
+fn pong(t: Str, n: Int) -> Int { return half(t) + ping(t, n) }
+fn first(t: Str, n: Int) -> Int { return if (n == 0) { mark(1) } else { second(t, n - 1) } }
+fn second(t: Str, n: Int) -> Int { return third(t, n) }
+fn third(t: Str, n: Int) -> Int { return half(t) + first(t, n) }
+fn inner(t: Str) -> Int {
+  let g = (n: Int) => apply(mark, n)
+  return half(t) + g(1)
+}`
 }
 
 // what the run given `table` and `--env` leaves, on either route
@@ -246,7 +258,7 @@ fn odds(files: List[Str], c: List[Str], now: Str, fixed: Str) -> Str {
 
 test "recovery runs every compensation it ran before the table was checked" {
   for (route of ["run", "placed"]) {
-    let files = chained(route, chain("", ""), desk())
+    let files = chained(route, chain("", "", ""), desk())
     for (c of tables()) {
       let who = ran_for(recover(files, c[0])[3])
       assert c[1] == "" || contains(who, c[1])
@@ -257,7 +269,7 @@ test "recovery runs every compensation it ran before the table was checked" {
 test "a table that does not fit leaves the calls that need its component, for another recover" {
   var failed: List[Str] = []
   for (route of ["run", "placed"]) {
-    let files = chained(route, chain("", ""), desk())
+    let files = chained(route, chain("", "", ""), desk())
     for (c of tables()) {
       let odd = odds(files, c, if (route == "run") { c[2] } else { c[3] }, right())
       if (odd != "") { failed = failed.concat([route + " " + odd]) }
@@ -286,7 +298,7 @@ fn mistyped() -> List[List[Str]] {
 }
 
 test "a value the run had right and recovery has mistyped never reaches a compensation" {
-  let source = chain(", f: Float, g: Float = 1.5, o: Opt[Int], m: Map[Str, Int], b: Box, p: Pace", "")
+  let source = chain(", f: Float, g: Float = 1.5, o: Opt[Int], m: Map[Str, Int], b: Box, p: Pace", "", "")
   let env = `"Env": {"url": "u-"}, `
   var failed: List[Str] = []
   for (route of ["run", "placed"]) {
@@ -308,7 +320,7 @@ test "a compensation that would call an extern whose own config is mistyped does
   for (route of ["run", "placed"]) {
     // the call, the extern whose config it reads, what the log says once it ran
     for (c of [["send", "send", " s-T1"], ["wipe", "send", " half-T1 s-T1"], ["drop", "del", " half-T1 d-T1"]]) {
-      let files = chained(route, chain("", `emit tell("sent") compensate ${c[0]}("T1")`), desk())
+      let files = chained(route, chain("", "", `emit tell("sent") compensate ${c[0]}("T1")`), desk())
       let ran = recover(files, both(`{"url": "u-"}`, `}, "${c[1]}": {"url": null}`))
       assert ran[0] == "1"
       assert ran_for(ran[3]) == "Desk Log"
@@ -322,9 +334,55 @@ test "a compensation that would call an extern whose own config is mistyped does
   }
 }
 
+// calls that log `half-T1`, then reach `mark`: passed as a value, through two and
+// three functions that call each other, and from a lambda
+fn reaching() -> List[Str] { return ["passed('T1')", "pong('T1', 0)", "third('T1', 0)", "inner('T1')"] }
+
+fn quoted(call: Str) -> Str { return call.split("'").join("\"") }
+
+test "a function that reaches such an extern by any path does not start" {
+  for (route of ["run", "placed"]) {
+    for (call of reaching()) {
+      let files = chained(route, chain("", "", `emit tell("sent") compensate ${quoted(call)}`), desk())
+      let ran = recover(files, both(`{"url": "u-"}`, `}, "mark": {"url": null}`))
+      assert ran[0] == "1"
+      assert ran_for(ran[3]) == "Desk Log"
+      assert !contains(ran[3], "None") && !contains(ran[3], "half-")
+      assert contains(ran[2], "RESIDUE  " + call)
+      let again = recover(ran.slice(5, ran.length()), right())
+      assert again[0] == "0"
+      assert again[3] == ran[3] + " half-T1 m-1"
+    }
+  }
+}
+
+test "a component that reaches such an extern by any path is not booted" {
+  for (route of ["run", "placed"]) {
+    // the last one has the lambda in the method itself
+    for (call of reaching().concat(["half('T1') let g = (n: Int) => apply(mark, n) let r = g(1)"])) {
+      let files = chained(route, chain("", "emit " + quoted(call), ""), desk())
+      let ran = recover(files, both(`{"url": "u-"}`, `}, "mark": {"url": null}`))
+      assert ran[0] == "1"
+      assert ran[3] == "filed:u-p-T1 noted:N1 struck:N1"
+      assert contains(ran[1], "error: `Desk` cannot boot: config field \"url\" of extern `mark` does not fit its type")
+      let again = recover(ran.slice(5, ran.length()), right())
+      assert again[0] == "0"
+      assert again[3] == ran[3] + " withdrawn:u-p-T1 half-T1 m-1"
+    }
+  }
+}
+
+test "a binding that only shares such an extern's name does not count" {
+  for (route of ["run", "placed"]) {
+    let ran = recover(chained(route, chain("", "let mark = 1", ""), desk()), both(`{"url": "u-"}`, `}, "mark": {"url": null}`))
+    assert ran[0] == "0"
+    assert ran[3] == "filed:u-p-T1 noted:N1 struck:N1 withdrawn:u-p-T1"
+  }
+}
+
 test "a scalar of the wrong type in an extern's own config is a note" {
   for (route of ["run", "placed"]) {
-    let files = chained(route, chain("", `emit tell("sent") compensate send("T1")`), desk())
+    let files = chained(route, chain("", "", `emit tell("sent") compensate send("T1")`), desk())
     let ran = recover(files, both(`{"url": "u-"}`, `}, "send": {"url": 5}`))
     assert ran[0] == "0"
     assert ran_for(ran[3]) == "Desk Log" && contains(ran[3], "5T1")

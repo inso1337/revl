@@ -631,8 +631,8 @@ run`, and `--config` the config it ran with. Recover then:
    component's name. Everything else that does not fit is a `note:` naming the
    component, extern or field. A `null` or a table in an extern's own config,
    where the type takes none, costs what calls that extern, directly or through
-   a function: such a call does not start. When recovery has no component to
-   boot it is only a note. As in a run, a wrong scalar inside a record, a
+   functions that name it, also on a branch not taken: such a call does not
+   start. When recovery has no component to boot it is only a note. As in a run, a wrong scalar inside a record, a
    `Map` or a variant's payload, or in an extern's own config, is not checked.
    Only a file that holds no table of tables is refused whole.
 2. **Loads the composition's emitted module without activating it**, through

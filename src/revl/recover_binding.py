@@ -637,18 +637,33 @@ def _misfits(ir: dict, config: dict, unit: dict) -> dict:
     return found
 
 
+def _reaching(ir: dict, names: set) -> set:
+    """``names``, and every function and component whose body mentions one of
+    them, called or passed as a value, directly or through others that do. A
+    mention on a branch not taken counts too."""
+    from .gate import _ir_referenced_names  # noqa: PLC0415
+
+    bodies: dict = {}
+    for unit in [*(ir.get("functions") or []), *ir["components"]]:
+        _ir_referenced_names(unit.get("body"), bodies.setdefault(unit["name"], set()))
+    reached, size = set(names), 0
+    while size != len(reached):
+        size = len(reached)
+        reached |= {name for name, said in bodies.items() if said & reached}
+    return reached
+
+
 def _unbootable(ir: dict, module: Any, config: dict, wanted: list) -> dict:
     """``{component: [problem]}`` for each of ``wanted`` whose table the
     admission of a run refuses, or that reaches an extern whose table it
     refuses, so that no compensation runs with such a value."""
-    from .boundary import _boundary  # noqa: PLC0415
     from .errors import RevlError  # noqa: PLC0415
     from .mcp.session import Session, SessionError  # noqa: PLC0415
     from .run import _config_externs, _decode_wire_config, component_config  # noqa: PLC0415
     from bridge import _decode_value  # noqa: PLC0415 (on sys.path once emitted)
 
-    externs = {e["name"]: _misfits(ir, config, e) for e in _config_externs(ir)}
-    reach = _boundary(ir) if any(externs.values()) else {}
+    misfits = {e["name"]: _misfits(ir, config, e) for e in _config_externs(ir)}
+    reach = {name: _reaching(ir, {name}) for name in misfits if misfits[name]}
     problems: dict = {}
     for comp in [c for c in ir["components"] if c["name"] in wanted]:
         name, wrong = comp["name"], _misfits(ir, config, comp)
@@ -664,9 +679,8 @@ def _unbootable(ir: dict, module: Any, config: dict, wanted: list) -> dict:
         schema = (getattr(module, name, None) or {}).get("Config")
         issues = schema._resolve(table)[2] if schema else []
         issues += [f'config field "{field}" {said}' for field, said in wrong.items()]
-        issues += [f'config field "{field}" of extern `{e["name"]}` does not fit its type'
-                   for e in (reach.get(name) or {}).get("externs") or []
-                   for field in externs.get(e["name"], ())]
+        issues += [f'config field "{field}" of extern `{extern}` does not fit its type'
+                   for extern in reach if name in reach[extern] for field in misfits[extern]]
         try:
             if not issues and name in config:
                 Session()._admit_host_config(ir, {name: config[name]})
@@ -693,17 +707,12 @@ def _withhold(ir: dict, module: Any, config: dict) -> None:
     """Take out of ``module`` each extern whose own table does not fit and each
     `fn` that reaches one. A compensation that names it is then `unresolved`:
     refused before it starts, never part of the way through."""
-    from .boundary import _boundary  # noqa: PLC0415
     from .run import _config_externs  # noqa: PLC0415
 
     misfit = {e["name"] for e in _config_externs(ir) if _misfits(ir, config, e)}
     if not misfit:
         return
-    fns = ir.get("functions") or []
-    names = list(fns) if isinstance(fns, dict) else [fn["name"] for fn in fns]
-    stubs = [{"name": name, "body": [{"kind": "fn", "name": name}]} for name in names]
-    reach = _boundary({**ir, "components": stubs})
-    misfit |= {n for n in names if misfit & {e["name"] for e in reach[n]["externs"]}}
+    misfit = _reaching(ir, misfit) - {c["name"] for c in ir["components"]}
     for name in misfit & vars(module).keys():
         delattr(module, name)
     print(f"note: recovery does not call {', '.join(f'`{n}`' for n in sorted(misfit))}: "
