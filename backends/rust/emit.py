@@ -5552,6 +5552,16 @@ def _method_body_lines(env: _Env, method: dict, out: list[str], indent: int,
             # `effect` bracket, but BIND the acquire's `bool` result and guard
             # the site-spelled undo on it — a `false` CAS's inverse is the
             # identity, so teardown never removes the winner's entry.
+            wit = _witnessed_extern_for(env, step.get("acquire"))
+            if wit is not None:
+                # a bound witnessed call: the same Ok-only transactional
+                # inverse as the statement form, and the bind names its
+                # Result value.
+                bind = _ident(step["bind"], "binding")
+                _emit_method_witnessed_step(env, method, step, wit, out, indent,
+                                            bind=bind)
+                body_locals.add(step.get("bind"))
+                continue
             if not _is_map_cas(step.get("acquire")):
                 raise EmitError(
                     "let-effect not allowed inside a provide method "
@@ -6301,7 +6311,8 @@ def _emit_witnessed_step(env: "_Env", step: dict, ext: dict, out: list[str],
 
 
 def _emit_method_witnessed_step(env: "_Env", method: dict, step: dict, ext: dict,
-                                out: list[str], indent: int) -> None:
+                                out: list[str], indent: int,
+                                bind: str | None = None) -> None:
     """Emit a witnessed effect inside a PROVIDE-METHOD body — item 324, THE
     per-tool-call H1 gate (docs/design/243-witnessed-externs.md,
     docs/design/teardown-contract.md). Mirrors backends/python/emit.py's
@@ -6356,6 +6367,8 @@ def _emit_method_witnessed_step(env: "_Env", method: dict, step: dict, ext: dict
                    f"{_string(_comp_name(_as_fn_call(undo_node)))}, "
                    f"Box::new(move || {{ let _ = {undo}; }}));")
         out.append(f"{pad}}}")
+        if bind is not None:
+            out.append(f"{pad}let {bind} = {tmp};")
         return
     out.append(f"{pad}    let _revl_state = revl_teardown_of(&self.ctx);")
     out.append(f"{pad}    let _ = self.ctx.effect({label}, move || {{")
@@ -6365,6 +6378,10 @@ def _emit_method_witnessed_step(env: "_Env", method: dict, step: dict, ext: dict
     out.append(f"{pad}        Ok(())")
     out.append(f"{pad}    }});")
     out.append(f"{pad}}}")
+    if bind is not None:
+        # a bound witnessed call names its Result value (the `if let` above
+        # only borrowed it)
+        out.append(f"{pad}let {bind} = {tmp};")
 
 
 def _emit_ui_crossing_step(env: "_Env", method: dict, step: dict, index: int, acquire: str,

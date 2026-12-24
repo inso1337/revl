@@ -3751,6 +3751,24 @@ def test_method_witnessed_does_not_perturb_non_witnessed_methods():
     assert "self.ctx.effect(" in src
 
 
+def test_method_witnessed_bound_result_is_returned():
+    """A witnessed call BOUND in a provide-method body (`let r = effect ...`)
+    keeps the Ok-only transactional registration of the statement form, and
+    the bind names the call's Result so the method can return it."""
+    rvl = _METHOD_WITNESSED_RVL.replace(
+        "service Ops { emission fn touch(p: Str) }",
+        "service Ops { emission fn touch(p: Str) -> Result[Stash, FsError] }",
+    ).replace(
+        "      effect stash_path(p)",
+        "      let r = effect stash_path(p)\n      return r",
+    )
+    assert "let r = effect stash_path(p)" in rvl
+    src = emit.emit(compile_source(rvl, "method_witnessed_bound.rvl"))
+    assert 'let _ = self.ctx.effect("Agent.touch.witnessed", move || {' in src
+    assert "if !_revl_state.committed.load" in src
+    assert "let r = _revl_wit" in src
+
+
 # ---------------------------------------------------------------------------
 # item 130 Slice 3 — `Stream[T]` on the cordis-rs (blocking) tier.
 #

@@ -2555,6 +2555,13 @@ def _emit_method_body(body, env: _Env, out, indent, ret_surface=None):
             # per-activation accumulator as the bare method-body effect
             # (`r.ctx.Effect`), guarded on the result so a `false` CAS's inverse
             # is the identity.
+            wit = _witnessed_extern(step.get("acquire"))
+            if wit is not None:
+                # a bound witnessed call: the same Ok-only parked inverse as
+                # the statement form, and the bind names its Result value.
+                _emit_method_witnessed_step(out, pad, step, wit, env,
+                                            bind=_safe_local(step["bind"]))
+                continue
             if not _is_map_cas(step.get("acquire")):
                 raise EmitError("let-effect not allowed inside a provide method")
             bind = _safe_local(step["bind"])
@@ -4175,7 +4182,7 @@ def _emit_witnessed_step(out, pad, step, ext, env, bind: Optional[str]) -> None:
     _COMP_NEEDS_TEARDOWN = True
 
 
-def _emit_method_witnessed_step(out, pad, step, ext, env) -> None:
+def _emit_method_witnessed_step(out, pad, step, ext, env, bind=None) -> None:
     """Emit a witnessed effect inside a PROVIDE-METHOD body (item 318): the
     per-tool-call H1 seam, the go mirror of backends/python/emit.py's
     `_method_witnessed_step` + `Frame.transactional_method`.
@@ -4255,6 +4262,11 @@ def _emit_method_witnessed_step(out, pad, step, ext, env) -> None:
     out.append("%sreturn nil" % inner2)
     out.append("%s})" % inner)
     out.append("%s}" % pad)
+    if bind is not None:
+        # a bound witnessed call names its Result value; `_ =` keeps a bind
+        # the body never reads from failing Go's unused-variable check.
+        out.append("%s%s := %s" % (pad, bind, result_var))
+        out.append("%s_ = %s" % (pad, bind))
     _COMP_NEEDS_TEARDOWN = True
     _COMP_NEEDS_METHOD_WITNESSED = True
 
