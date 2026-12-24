@@ -115,6 +115,57 @@ shared realm first, otherwise the key's single isolated realm. A probe on a
 key isolated into two or more realms is refused, naming each provider and its
 realm.
 
+## Placement constraints and target capacity
+
+Any process may state what it needs of the target it is placed on, and a
+target may declare the capacity it has. Both are placement-file data, and both
+are checked by `placement_constraint_diagnostic` in `run_placement` before
+anything spawns:
+
+```toml
+[targets.edge]
+memory_mib = 4096                  # the capacity this target DECLARES
+
+[processes.worker]
+components = ["Worker"]
+target = "edge"                    # the declared target it is placed on
+
+[processes.worker.constraints]
+memory_mib = 2048
+outbound_network = "forbidden"
+```
+
+- **`memory_mib`** (checked at plan time) — refused when the process names no
+  `target`, when its target declares no `memory_mib`, or when the demand
+  exceeds the declared figure; the refusal names the process and the target. A
+  constraint the target cannot report is refused, not assumed met. The figure
+  is a declared capacity, as a model host's `[[processes.<p>.devices]]`
+  `memory_mib` is; nothing measures it at run time.
+- **`outbound_network = "forbidden"`** (checked at plan time) — refused on a
+  process this placement gives a network: it offers the `net` capability, a
+  component placed there requires `net` in `[capabilities]`, its sandbox grants
+  `net = "all"`, it serves at an `address`, or it consumes a key from a process
+  served at an `address`. `"allowed"` is the other accepted word. The plan-time
+  check reads the placement; what the process does at run time is bounded only
+  by a sandbox envelope (`net = "none"`, item 411), not by this word.
+- An unknown constraint word, an unknown `[targets.<t>]` key, a `target` no
+  `[targets]` table declares, or a malformed value is refused by name.
+
+Every constraint word a placement file has, and where it is checked:
+
+| Word | Where | Checked |
+| --- | --- | --- |
+| `[processes.<p>.constraints] memory_mib` | any process, against `[targets.<t>] memory_mib` | plan time |
+| `[processes.<p>.constraints] outbound_network` | any process | plan time (run-time egress is the sandbox envelope's) |
+| `capabilities` / `[capabilities]` | any process / component | plan time |
+| `realm` | any process | plan time |
+| `[[processes.<p>.devices]]` | model hosts (docs/model-scheduling.md) | plan time |
+| `[processes.<p>.sandbox]` `fs` / `net` | sandboxed processes | plan time (needs gate, advisory) and run time (the envelope) |
+| `[processes.<p>.attest]` `region` / `regions` / `outbound_network` | attested-TEE demand (docs/attested-tee-placement.md) | plan time: refused in this build; run time: against the peer's evidence |
+
+Not yet a constraint word: `cpu`, `latency_to` and a data-class constraint follow
+once the target-capacity vocabulary grows past `memory_mib`.
+
 ## Example
 
 `examples/placement/caprealm_app.rvl` is a composition with two realms

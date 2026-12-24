@@ -2465,6 +2465,167 @@ def capability_realm_diagnostic(processes: dict, ir: dict,
     return None
 
 
+# ---------------------------------------------------------------------------
+# general placement constraints (first slice: `memory_mib`, `outbound_network`)
+# ---------------------------------------------------------------------------
+#
+# Any process may state what it needs of the target it is placed on, and a
+# target may declare the capacity it has. Both are placement-file data:
+#
+#     [targets.edge]
+#     memory_mib = 4096                  # the capacity this target DECLARES
+#
+#     [processes.worker]
+#     components = ["Worker"]
+#     target = "edge"                    # the declared target it is placed on
+#
+#     [processes.worker.constraints]
+#     memory_mib = 2048                  # checked against the target at plan time
+#     outbound_network = "forbidden"     # checked against the placement at plan time
+#
+# Both are checked before anything spawns, and a constraint the target cannot
+# report is refused rather than assumed met: a `memory_mib` demand on a process
+# that names no target, or whose target declares no `memory_mib`, is refused.
+# The memory figure is a DECLARED capacity, the way `[[processes.<p>.devices]]`
+# `memory_mib` is (docs/model-scheduling.md); nothing measures it at run time.
+# `outbound_network = "forbidden"` is refused on a process the placement itself
+# gives a network: the `net` capability (offered, or required by a component
+# placed there), a sandbox granting `net = "all"`, a network `address` it serves
+# at, or a key it consumes from a process served at an `address`.
+# docs/capability-realm-placement.md lists every placement constraint word.
+
+#: Every key `[processes.<p>.constraints]` knows; an unknown one is refused by
+#: name, so a typo cannot silently drop a constraint.
+CONSTRAINT_KEYS = ("memory_mib", "outbound_network")
+#: Every key `[targets.<t>]` knows: the capacity a target declares.
+TARGET_CAPACITY_KEYS = ("memory_mib",)
+#: The words `outbound_network` accepts.
+OUTBOUND_NETWORK_WORDS = ("forbidden", "allowed")
+#: The capability name that bears the network (`[capabilities]`, item 119).
+NETWORK_CAPABILITY = "net"
+
+
+def _positive_mib(value) -> bool:
+    """A MiB figure is a positive integer; a TOML boolean is not one."""
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _network_bearers(pname: str, pconf: dict, processes: dict, ir: dict,
+                     required_caps: dict[str, set[str]]) -> list[str]:
+    """Why the placement gives process `pname` a network, one reason each;
+    empty when it gives it none."""
+    reasons: list[str] = []
+    if NETWORK_CAPABILITY in _offered_capabilities(pconf):
+        reasons.append(f"it offers the `{NETWORK_CAPABILITY}` capability")
+    placed = list(pconf.get("components") or [])
+    needing = sorted(c for c in placed
+                     if NETWORK_CAPABILITY in (required_caps.get(c) or set()))
+    if needing:
+        reasons.append(f"component(s) {', '.join(needing)} placed there require "
+                       f"the `{NETWORK_CAPABILITY}` capability")
+    sandbox = pconf.get("sandbox")
+    if isinstance(sandbox, dict) and sandbox.get("net") == "all":
+        reasons.append('its [sandbox] grants net = "all"')
+    if pconf.get("address"):
+        reasons.append("it serves a network seam at its `address`")
+    components = {c["name"]: c for c in ir.get("components") or []}
+    needed: set[str] = set()
+    for cname in placed:
+        needed.update((components.get(cname) or {}).get("requires") or {})
+    for other in sorted(processes):
+        oconf = processes[other] or {}
+        if other == pname or not oconf.get("address"):
+            continue
+        served: set[str] = set()
+        for cname in oconf.get("components") or []:
+            served.update((components.get(cname) or {}).get("provides") or {})
+        keys = sorted(needed & served)
+        if keys:
+            reasons.append(f"it consumes {', '.join(keys)} from process "
+                           f"{other!r} over a network seam")
+    return reasons
+
+
+def placement_constraint_diagnostic(placement: dict, ir: dict) -> str | None:
+    """The plan-time verdict on `[targets]` and `[processes.<p>.constraints]`:
+    a diagnostic naming the first unsatisfied constraint, the process and the
+    target, or `None`. A placement that declares neither is a no-op here."""
+    processes = placement.get("processes")
+    if not isinstance(processes, dict):
+        return None
+    targets = placement.get("targets")
+    if targets is None:
+        targets = {}
+    if not isinstance(targets, dict):
+        return "placement `[targets]` must be a table of named targets"
+    for tname in sorted(targets):
+        capacity = targets[tname]
+        if not isinstance(capacity, dict):
+            return f"[targets.{tname}] must be a table, got {capacity!r}"
+        unknown = sorted(set(capacity) - set(TARGET_CAPACITY_KEYS))
+        if unknown:
+            return (f"[targets.{tname}] has unknown key(s) "
+                    f"{', '.join(repr(k) for k in unknown)}; a target declares "
+                    f"{', '.join(TARGET_CAPACITY_KEYS)}")
+        if "memory_mib" in capacity and not _positive_mib(capacity["memory_mib"]):
+            return (f"[targets.{tname}] `memory_mib` must be a positive integer, "
+                    f"got {capacity['memory_mib']!r}")
+    required_caps = _required_capabilities(placement)
+    for pname in sorted(processes):
+        pconf = processes[pname] or {}
+        tname = pconf.get("target")
+        if tname is not None and (not isinstance(tname, str) or tname not in targets):
+            known = ", ".join(sorted(targets)) or "none"
+            return (f"process {pname!r} names target {tname!r}, which no "
+                    f"[targets] table declares (declared: {known})")
+        raw = pconf.get("constraints")
+        if raw is None:
+            continue
+        if not isinstance(raw, dict):
+            return f"process {pname!r} `constraints` must be a table, got {raw!r}"
+        unknown = sorted(set(raw) - set(CONSTRAINT_KEYS))
+        if unknown:
+            return (f"process {pname!r} [constraints]: unknown key(s) "
+                    f"{', '.join(repr(k) for k in unknown)}; this build reads "
+                    f"{', '.join(CONSTRAINT_KEYS)}. A misspelled constraint is "
+                    f"refused rather than ignored")
+        if "memory_mib" in raw:
+            want = raw["memory_mib"]
+            if not _positive_mib(want):
+                return (f"process {pname!r} [constraints]: `memory_mib` must be "
+                        f"a positive integer, got {want!r}")
+            if tname is None:
+                return (f"process {pname!r} constrains memory_mib = {want} but "
+                        f"names no `target`, so no declared capacity can satisfy "
+                        f"it; a constraint no target reports is refused rather "
+                        f"than assumed met")
+            have = targets[tname].get("memory_mib")
+            if have is None:
+                return (f"process {pname!r} constrains memory_mib = {want} but "
+                        f"its target {tname!r} declares no memory_mib; a "
+                        f"constraint the target cannot report is refused rather "
+                        f"than assumed met (add memory_mib to [targets.{tname}])")
+            if want > have:
+                return (f"process {pname!r} constrains memory_mib = {want} but "
+                        f"its target {tname!r} declares memory_mib = {have}; "
+                        f"place it on a target that declares at least {want}")
+        if "outbound_network" in raw:
+            word = raw["outbound_network"]
+            if not isinstance(word, str) or word not in OUTBOUND_NETWORK_WORDS:
+                return (f"process {pname!r} [constraints]: `outbound_network` "
+                        f"must be one of "
+                        f"{', '.join(repr(w) for w in OUTBOUND_NETWORK_WORDS)}, "
+                        f"got {word!r}")
+            if word == "forbidden":
+                reasons = _network_bearers(pname, pconf, processes, ir,
+                                           required_caps)
+                if reasons:
+                    return (f"process {pname!r} constrains outbound_network = "
+                            f"'forbidden' but this placement gives it a "
+                            f"network: {'; '.join(reasons)}")
+    return None
+
+
 def _plan_time_residency(files, processes: dict,
                          providers_path: str | None, ir=None) -> tuple:
     """What each host that wrote `prefer resident` already holds, as
@@ -4585,6 +4746,16 @@ def run_placement(files, placement_path: str, once: bool = False,
     tee_problem = tee_placement_diagnostic(placement)
     if tee_problem:
         return abort(tee_problem)
+
+    # --- general placement constraints (first slice: `memory_mib` against a
+    # target's declared capacity, `outbound_network`): a process may state what
+    # it needs of its target, and an unsatisfied or unreportable constraint is
+    # refused here, before anything spawns, naming the process and the target.
+    # Purely additive: a placement with no `[targets]` and no `constraints`
+    # table is a no-op here.
+    constraint_problem = placement_constraint_diagnostic(placement, ir)
+    if constraint_problem:
+        return abort(constraint_problem)
 
     # --- plan-time residency (item 515, issue #1189 §11.6 item 1): a host
     # whose arm wrote `prefer resident` is scheduled against what its server
