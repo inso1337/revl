@@ -130,10 +130,11 @@ def test_typescript_emits_spread():
 
 
 # ---------------------------------------------------------------- refusals
-# wasm (#3830) and go (#3889) emit a record update now; they left this list.
+# wasm (#3830), go (#3889) and rust emit a record update now; they left this
+# list.
 
 @pytest.mark.parametrize("backend,tier", [
-    ("rust", "rust"), ("java", "java"),
+    ("java", "java"),
 ])
 def test_deferred_tiers_refuse_naming_the_tier(backend, tier):
     sys.path.insert(0, str(ROOT / "backends" / backend))
@@ -149,6 +150,57 @@ def test_deferred_tiers_refuse_naming_the_tier(backend, tier):
     message = str(excinfo.value)
     assert tier in message
     assert "python" in message and "typescript" in message
+
+
+# ---------------------------------------------------------------- rust
+
+RUST_RECORD_UPDATE_SRC = """\
+type Point = { x: Int, y: Int }
+
+fn swapped(p: Point) -> Point { return {p | x = p.y, y = p.x} }
+
+test "an update copies the base and replaces the named fields" {
+  let p = { x: 1, y: 2 }
+  let q = {p | x = p.x + 10}
+  assert q.x == 11
+  assert q.y == 2
+  assert p.x == 1
+  assert p.y == 2
+}
+
+test "several updates read the same base" {
+  let s = swapped({ x: 3, y: 4 })
+  assert s.x == 4
+  assert s.y == 3
+}
+"""
+
+
+def _rust_emit(src: str) -> str:
+    backend = ROOT / "backends" / "rust"
+    sys.path.insert(0, str(backend))
+    try:
+        module = load_by_path("emit_ru_rust_exec", backend / "emit.py")
+        return module.emit(compile_source(src))
+    finally:
+        sys.path.remove(str(backend))
+
+
+def test_rust_emits_struct_update_binding_the_base_first():
+    # the base is bound once before any replacement runs, and both
+    # replacements read that same base (a swap, not a shift)
+    out = _rust_emit(RUST_RECORD_UPDATE_SRC)
+    assert "{ let _r = p.clone(); Point { x: p.y, y: p.x, .._r } }" in out, out
+
+
+def test_rust_record_update_builds_and_runs():
+    from revl.test import RUNNERS  # noqa: PLC0415
+    ir = compile_source(RUST_RECORD_UPDATE_SRC, "record_update.rvl")
+    status, message = RUNNERS["rust"](ir)
+    if status == "skip":
+        pytest.skip(f"rust: {message}")
+    assert status == "pass", f"rust tier did not pass: {message}"
+    assert RUNNERS["py"](ir)[0] == "pass"
 
 
 # ---------------------------------------------- docs/records.md §6 (#4072)

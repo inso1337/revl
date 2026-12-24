@@ -300,14 +300,11 @@ EXPR_DISPATCHERS: dict[str, frozenset[str]] = {
     "renderer": frozenset({
         "adt", "arrow", "bin", "builtin", "call", "config", "field", "fn",
         "format", "host", "if", "index", "instance-get", "interp", "len",
-        "list", "lit", "maplit", "match", "name", "record", "req", "spawn",
-        "un", "var",
+        "list", "lit", "maplit", "match", "name", "record", "record_update",
+        "req", "spawn", "un", "var",
     }),
 }
 EXPR_REFUSED: frozenset[str] = frozenset({
-    # functional record update (docs/records.md §6): refused with a named
-    # error — "lift it into a helper fn instead"
-    "record_update",
     # optional chaining (docs/syntax-2.0.md §3.2): refused with a named
     # error — "unwrap with `match` or `??` for now"
     "optfield", "optcall",
@@ -8152,10 +8149,36 @@ def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
         return f"if {_render_expr(node['cond'], ctx, rename)} {{ {then_v} }} else {{ {else_v} }}"
 
     if kind == "record_update":
-        raise EmitError(
-            "functional record update `{r | f = e}` is not emitted by the rust "
-            "backend yet (implemented tiers: python, typescript) — see "
-            "docs/records.md §6; lift it into a helper fn instead")
+        # functional record update (docs/records.md §2): a fresh copy of the
+        # base with the named fields replaced. The base is bound first, so it is
+        # evaluated once and before any replacement; each replacement then runs
+        # in source order inside Rust's struct update syntax, which fills the
+        # remaining fields from the bound copy. A reused non-Copy base name is
+        # cloned (`_by_value_arg`), so the base itself is never moved or written.
+        base_node = node.get("base")
+        raw_type = _v3_infer_type(base_node, ctx) or expected
+        field_types = (ctx.record_field_types(raw_type)
+                       if isinstance(raw_type, str) else {})
+        if not field_types:
+            raise EmitError(
+                "functional record update needs the base's declared record "
+                "type, which this position does not name - bind the base to "
+                "a typed local first")
+        type_name = _ident(raw_type, "type name")
+        base = _by_value_arg(
+            base_node, _render_expr(base_node, ctx, rename, raw_type), ctx)
+        updates = []
+        for k, v in node.get("updates") or []:
+            rendered = _by_value_arg(
+                v, _render_expr(v, ctx, rename, field_types.get(k)), ctx)
+            declared = field_types.get(k)
+            if declared not in ctx.declaration_params(raw_type):
+                rendered = _coerce_any_arg(v, rendered, declared, ctx)
+            if ctx.field_is_boxed(type_name, _ident(k, "record field")):
+                rendered = f"Box::new({rendered})"
+            updates.append(f"{_ident(k, 'record field')}: {rendered}")
+        return (f"{{ let _r = {base}; "
+                f"{type_name} {{ {', '.join(updates)}, .._r }} }}")
 
     if kind == "record":
         fields = node.get("fields") or []

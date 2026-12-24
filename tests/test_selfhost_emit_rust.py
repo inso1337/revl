@@ -96,9 +96,7 @@ the remaining ``_emit_component_new`` surfaces — timers / routers (``routes``)
 component-dialect expression kinds; the host-object stubs (``Map``/``Pool``/
 ``Job``) and the timer/float/realm/spawn preamble helpers; and the
 non-scalar bridge marshalling (Result/serde/``Vec<Value>``/opaque-``Value``
-params and returns); functional record-update ``{r | f = e}`` (the
-Rust reference itself *raises* on ``record_update`` — a structural exclusion, not
-merely un-ported); the remaining stdlib families beyond the basic Str/List
+params and returns); the remaining stdlib families beyond the basic Str/List
 helpers; the Value/serde erasure surface
 (``_emit_bridge``, ``Pool``/``Map``/``Job`` host stubs); async coloring / spawn /
 instances / realms; in-file ``test``/lifecycle-test emission; the

@@ -1536,6 +1536,26 @@ fn render_record(node: Any, ctx: RsCtx) -> Str {
   return `${tn} { ${body.join(", ")} }`
 }
 
+// `record_update` (`_render_expr`'s branch): `{r | f = e}` as Rust struct update
+// syntax. The base is bound to `_r` first, so it is evaluated once and before any
+// replacement; each replacement then renders in source order, and `.._r` fills
+// the remaining fields from the copy. A reused non-Copy base name is `.clone()`d
+// (`_by_value_arg`), so the base is never moved or written. The struct name is
+// the base binding's declared record type; any other base takes a marker.
+fn render_record_update(node: Any, ctx: RsCtx) -> Str {
+  let bnode = value_field(node, "base")
+  let raw = map_get(ctx.vt, ref_name(bnode))
+  if (raw == "" || map_get(ctx.tn, raw) == "") { return `<<UNSUPPORTED-record_update>>` }
+  let base = by_value_arg(bnode, render_expr(bnode, ctx), ctx)
+  var body = []
+  for (u of value_list(value_field(node, "updates"))) {
+    let k = value_str(value_at(u, 0))
+    let vnode = value_at(u, 1)
+    body = body.push(`${rs_mangle(k)}: ${by_value_arg(vnode, render_expr(vnode, ctx), ctx)}`)
+  }
+  return `{ let _r = ${base}; ${type_ident(raw)} { ${body.join(", ")}, .._r } }`
+}
+
 // `_v3_match_expr`: a `match` as Rust. Arms carry a literal FOUR-space indent
 // (not the surrounding statement's pad — the reference builds the arm lines with
 // a fixed `    ` prefix and the enclosing `_v3_stmt` only pads the first line);
@@ -1650,6 +1670,7 @@ pub fn render_inner(node: Any, ctx: RsCtx) -> Str {
   if (kind == "call") { return render_call(node, ctx) }
   if (kind == "field") { return render_field(node, ctx) }
   if (kind == "record") { return render_record(node, ctx) }
+  if (kind == "record_update") { return render_record_update(node, ctx) }
   if (kind == "match") { return render_match(node, ctx) }
   if (kind == "index") { return render_index(node, ctx) }
   if (kind == "if") {
