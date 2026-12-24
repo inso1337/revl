@@ -358,7 +358,8 @@ def _under_violation(value, prefix: str) -> str | None:
     return "the value resolves outside the prefix"
 
 
-def _env_contract_problem(ir: dict, env: dict, config: dict) -> str | None:
+def _env_contract_problem(ir: dict, env: dict, config: dict,
+                          native=()) -> str | None:
     """The environment-contract violations, as one diagnostic, or ``None``.
 
     Enforces rules 1, 2 and 4 above (rule 3 is the existing
@@ -378,7 +379,15 @@ def _env_contract_problem(ir: dict, env: dict, config: dict) -> str | None:
             )
         return None
     name = boot["name"]
-    problems: list[str] = []
+    # issue #4253: `null` or a table where the declared type takes none, for the
+    # types `_contract_violations` has no check for
+    from .composition import config_misfit  # noqa: PLC0415
+    problems: list[str] = [
+        f'"{f["name"]}" is declared {f.get("type")} and the injected value is not'
+        for f in boot.get("config") or []
+        if f["name"] in env and f.get("type") not in _ENV_TYPE_CHECKS
+        and config_misfit(env[f["name"]], f.get("type"), ir.get("types"),
+                          name not in native)]
     # rule 1 — one door.
     if config.get(name):
         problems.append(
@@ -483,7 +492,10 @@ def _env_seating(env_path: str | None):
             return config, str(exc)
         except OSError as exc:
             return config, f"cannot read config: {exc}"
-        problem = _env_contract_problem(ir, env, config)
+        # issue #4253: which tier hosts the boot component is not known here, so
+        # a variant's tag is left to the conductor's check of the seated table
+        problem = _env_contract_problem(
+            ir, env, config, {c["name"] for c in ir.get("components") or []})
         if problem:
             return config, problem
         return _merge_env(ir, env, config), None
@@ -3109,6 +3121,10 @@ class _Driver:
         try:
             ir = compile_files(files)
             refuse_admission(ir)  # a hole may not reach a live generation
+            from .composition import unfit_config  # noqa: PLC0415
+            unfit = unfit_config(ir, self.config, "<--config>")
+            if unfit is not None:  # issue #4253: an edit can retype a field
+                raise unfit
             problem = _required_config_problem(ir, self.config)
             if problem is not None:
                 # a new/changed requirement the host's config cannot meet is
@@ -3610,7 +3626,10 @@ def run_command(args, hold_once: bool = False) -> int:
     # field, or a value outside its declared bound refuses the boot here, with
     # the diagnostic available on an interpreter that has no cordis at all (the
     # same reason the required-config preflight lives here).
-    problem = _env_contract_problem(ir, env, config)
+    # issue #4253: ts reads a variant in its own form, so its tag is not judged
+    native = {u["name"] for u in (*(ir.get("components") or []),
+                                  *(ir.get("externs") or []))} if backend == "ts" else ()
+    problem = _env_contract_problem(ir, env, config, native)
     if problem is not None:
         return _fail(problem, lifecycle.CONFIG)
     # issue #3596: the host `--config` table is checked and folded the way a
@@ -3622,7 +3641,7 @@ def run_command(args, hold_once: bool = False) -> int:
     from .composition import configure_rows_from_host  # noqa: PLC0415
     try:
         ir = configure_rows_from_host(ir, config, "<--config>",
-                                      required=False)
+                                      required=False, native=native)
     except RevlError as exc:
         return _fail(str(exc), lifecycle.CONFIG)
     config = _merge_env(ir, env, config)
