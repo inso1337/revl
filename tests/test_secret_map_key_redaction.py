@@ -115,7 +115,8 @@ def test_a_declared_map_key_is_scrubbed_from_the_console_trace():
 
 def test_redaction_covers_typed_map_keys():
     # each key's texts, as for a Str key; a number only where it is a map's key
-    confidential.register_secret_tree({4111111112: "v", 1: "v", True: "v"}, None, "Map[Int, Str]")
+    confidential.register_secret_tree({4111111112: "v", 1: "v"}, None, "Map[Int, Str]")
+    confidential.register_secret_tree({True: "v"}, None, "Map[Bool, Str]")
     confidential.register_secret_tree({12.0: "v", 1000.0: "v", 4.5e30: "v"}, None, "Map[Float, Str]")
     assert confidential._secret_values == {
         "4111111112", "12.0", "1000.0", "1000", "4.5e+30", "4.5e30", str(int(4.5e30))}
