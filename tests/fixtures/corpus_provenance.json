@@ -1326,6 +1326,7 @@
    "examples/rejections/gsecret_bound_key_closure_capture_discloses.rvl",
    "examples/rejections/gsecret_closure_capture_discloses.rvl",
    "examples/rejections/t1_generic_variant_match_nonexhaustive.rvl",
+   "examples/wit/render_context.rvl",
    "oracle-accept:a bound name called only as an OPTIONAL method of a receiver",
    "oracle-accept:a callable bound in one test and called in another",
    "oracle-accept:a let binding named like a deferred extern shadows it",
