@@ -82,13 +82,14 @@ export class SeamDeadlineError extends Error {
 }
 
 // One-shot client: connect (UDS or TCP+mTLS), send one request line, print the
-// reply line, exit. Run as `node -e`, fed the target/request/deadline via the
-// environment. A wedged provider trips the in-child deadline timer and the child
-// prints a `{ seamDeadline: true }` reply rather than hanging; a TCP refusal
-// (provider still coming up) is retried, so start order stays irrelevant for an
-// acyclic process graph. A cycle over PROCESSES (each side requiring a key the
-// other provides) would exhaust the retries on both sides instead; what makes
-// that unreachable is a plan-time gate, not this loop —
+// reply line, exit once it is written. Run as `node -e`, fed the target and the
+// deadline via the environment and the request, of any size, on standard input.
+// A wedged provider trips the in-child deadline timer and the child prints a
+// `{ seamDeadline: true }` reply rather than hanging; a TCP refusal (provider
+// still coming up) is retried, so start order stays irrelevant for an acyclic
+// process graph. A cycle over PROCESSES (each side requiring a key the other
+// provides) would exhaust the retries on both sides instead; what makes that
+// unreachable is a plan-time gate, not this loop —
 // `placement.process_cycle_refusal` proves the process graph acyclic before any
 // child is spawned (item 171). Background: design/438-petri-reachability.md §5.2.
 const CLIENT_SRC = `
@@ -100,14 +101,18 @@ const deadlineMs = process.env.BRIDGE_DEADLINE_MS ? Number(process.env.BRIDGE_DE
 let attempts = 0
 let timer = null
 let secured = false
-function done(obj) {
-  if (timer) clearTimeout(timer)
-  process.stdout.write(JSON.stringify(obj))
-  process.exit(0)
+let answered = false
+function reply(line) {
+  if (answered) return
+  answered = true
+  clearTimeout(timer)
+  process.stdout.write(line, () => process.exit(0))
 }
+const done = (obj) => reply(JSON.stringify(obj))
 if (deadlineMs > 0) {
   timer = setTimeout(() => done({ ok: false, seamDeadline: true, error: 'seam call exceeded ' + deadlineMs + 'ms deadline' }), deadlineMs)
 }
+const request = fs.readFileSync(0)
 function dial() {
   let s
   if (mode === 'tcp') {
@@ -119,26 +124,28 @@ function dial() {
       key: fs.readFileSync(process.env.BRIDGE_KEY),
       servername: process.env.BRIDGE_SERVERNAME || process.env.BRIDGE_HOST,
     })
-    s.on('secureConnect', () => { secured = true; s.write(process.env.BRIDGE_REQ + '\\n') })
+    s.on('secureConnect', () => { secured = true; s.write(request) })
   } else {
     s = net.connect(process.env.BRIDGE_SOCK)
-    s.on('connect', () => s.write(process.env.BRIDGE_REQ + '\\n'))
+    s.on('connect', () => s.write(request))
   }
   s.setEncoding('utf8')
   let buf = ''
   s.on('data', (d) => {
-    buf += d
-    const i = buf.indexOf('\\n')
+    const i = d.indexOf('\\n')
+    if (i < 0) { buf += d; return }
     // The reply line is passed through VERBATIM (issue #1566): a parse and
     // re-stringify here rounds an Int past 2^53 before the parent sees it.
-    if (i >= 0) { s.destroy(); if (timer) clearTimeout(timer); process.stdout.write(buf.slice(0, i)); process.exit(0) }
+    s.destroy()
+    reply(buf + d.slice(0, i))
   })
+  s.on('end', () => done({ ok: false, error: 'bridge peer closed the connection' }))
   s.on('error', () => {
     s.destroy()
     // A TLS handshake failure (bad cert / wrong CA) is terminal — never retry it
     // away as if the provider were merely still coming up.
-    if (mode === 'tcp' && secured) { done({ ok: false, error: 'bridge tls stream error' }) }
-    if (++attempts > 100) { done({ ok: false, error: 'bridge connect failed' }) }
+    if (mode === 'tcp' && secured) done({ ok: false, error: 'bridge tls stream error' })
+    else if (++attempts > 100) done({ ok: false, error: 'bridge connect failed' })
     else setTimeout(dial, 50) // provider may still be coming up
   })
 }
@@ -528,8 +535,8 @@ function correlationFor(
 }
 
 /** Environment for the one-shot client, per seam target (UDS or TCP+mTLS). */
-function clientEnv(target: SeamTarget, request: string, deadlineMs: number | null): NodeJS.ProcessEnv {
-  const base: NodeJS.ProcessEnv = { ...process.env, BRIDGE_REQ: request }
+function clientEnv(target: SeamTarget, deadlineMs: number | null): NodeJS.ProcessEnv {
+  const base: NodeJS.ProcessEnv = { ...process.env }
   if (deadlineMs != null) base.BRIDGE_DEADLINE_MS = String(Math.max(1, Math.round(deadlineMs)))
   if (isNetwork(target)) {
     return {
@@ -574,7 +581,8 @@ function seamCall(
   let out: string
   try {
     out = execFileSync(process.execPath, ['-e', CLIENT_SRC], {
-      env: clientEnv(target, request, deadlineMs),
+      env: clientEnv(target, deadlineMs),
+      input: request + '\n',
       encoding: 'utf8',
       // Backstop the in-child deadline timer: if the child itself wedges, kill
       // it a little past the seam deadline and treat that as the same breach.
@@ -582,9 +590,9 @@ function seamCall(
       maxBuffer: 64 * 1024 * 1024,
     })
   } catch (error) {
-    if ((error as { code?: string }).code === 'ETIMEDOUT') {
-      throw new SeamDeadlineError(key, method, deadlineMs ?? 0)
-    }
+    const { code } = error as { code?: string }
+    if (code === 'ETIMEDOUT') throw new SeamDeadlineError(key, method, deadlineMs ?? 0)
+    if (code === 'ENOBUFS') throw new Error(`revl: the reply of ${call} is over 64 MB`)
     throw error
   }
   const reply = parseWire(out)
@@ -901,6 +909,7 @@ export async function serve(
     let buf = ''
     sock.on('data', async (chunk) => {
       buf += chunk
+      if (!chunk.includes('\n')) return // a long line is searched once, not per chunk
       let nl: number
       while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl)

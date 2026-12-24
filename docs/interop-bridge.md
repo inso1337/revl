@@ -222,6 +222,11 @@ and when it is received. Coding errors name the parameter (or the reply), the
 declared names on the way to the value and the expected type, not the data:
 ``argument 0 of store.put (`row`): owner: expected Acc``.
 
+A message is one line of UTF-8, and its size is not limited by the pipes and
+sockets that carry it. A ts consumer reads a reply of up to 64 MB; a longer one
+fails with ``the reply of store.get is over 64 MB``, and one that the provider did
+not finish with `bridge peer closed the connection` (issue #4247).
+
 The shape is self-describing: the case name travels in `$kind`, so a consumer
 rebuilds the native ADT (map `$kind` to the case constructor) without needing
 the method's return type. Each backend's bridge encodes its native ADT to this

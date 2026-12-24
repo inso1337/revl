@@ -101,9 +101,14 @@ net.createServer((conn) => {
     if (nl < 0) return
     const request = JSON.parse(buf.slice(0, nl))
     // a caller that asks for it gets its own text back as the whole reply line,
-    // an @ in it as so many escaped quotes
+    // an @ in it as so many escaped quotes: in two writes that split its first wide
+    // character, if any, and without the end of the line if args[3] is true
     const fill = '\\\\"'.repeat(request.args[2] ?? 0)
-    if (request.args[1]) return conn.write(request.args[1].replace('@', () => fill) + '\\n')
+    const line = Buffer.from((request.args[1] ?? '').replace('@', () => fill) + '\\n')
+    const cut = line.findIndex((b) => b > 127) + 1
+    if (cut) setTimeout(() => conn.write(line.subarray(cut)), 50)
+    if (request.args[3]) return conn.end(line.subarray(0, -1))
+    if (request.args[1]) return conn.write(cut ? line.subarray(0, cut) : line)
     const error = 'Error: no entry for ' + request.args[0] + ' (vault ' + held + ')'
     conn.write(JSON.stringify({ ok: false, error }) + '\\n')
   })
@@ -198,6 +203,13 @@ describe('the consumer side of a seam failure', () => {
     }
     expect(proxy.lookup('x', '{"ok":true,"value":"NaN@"}', 30000)).toBe('NaN' + '"'.repeat(30000))
     expect(performance.now() - start).toBeLessThan(10000)
+  }, 120000)
+
+  it('gives a reply whole or says why not', async () => {
+    const proxy = consumer(await hostileSeam())
+    expect(proxy.lookup('x', '{"ok":true,"value":"a😀b"}')).toBe('a😀b')
+    expect(() => proxy.lookup('x', '{"ok":true,"va', 0, true)).toThrow('bridge peer closed the connection')
+    expect(() => proxy.lookup('x', '"@"', 2 ** 25)).toThrow('the reply of store.lookup is over 64 MB')
   }, 120000)
 
   it('scrubs the keys and values of a Map argument', () => {
