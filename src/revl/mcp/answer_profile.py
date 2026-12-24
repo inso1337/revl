@@ -19,8 +19,9 @@ diagnostic codes, files and lines). It changes only three things:
     (`DROPPED`: a query's `question`, `precisionNote`, `assumptions`,
     `guarantee`, the drift roll-up `existingCallSites`; a check's per-row
     guarantee sentences and its passing rows, summarised by `summary`);
-  * every message, hint and fix is cut to `MESSAGE_LIMIT` characters, the cut
-    marked with a trailing `…`;
+  * every `message` and `plain` is cut to `MESSAGE_LIMIT` characters, the cut
+    marked with a trailing `…` (a `hint`, `fix`, `note` or `repair` is the
+    next step itself and is never cut);
   * the verb's one list-like result (`PAGED`) carries at most `limit` items
     (default `DEFAULT_LIMIT`, at most `MAX_LIMIT`), its full length as `total`
     and, when items remain, `nextCursor`: pass it back as `cursor` with the
