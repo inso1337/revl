@@ -1,0 +1,398 @@
+// The check of a host config table against a component's declared fields, on
+// every route a table takes to a boot (issues #3535, #3595, #3596, #4253): a value of
+// the wrong type, `null` or a table where the type takes none, an undeclared
+// field, and what a well-typed table still starts with.
+//
+// The session tests start components, so run it where the cordis-py runtime is
+// installed. CI runs it in the `backend-python` job:
+//
+//     backends/python/.venv/bin/python -m revl test tests/rvl/host_config_check.rvl
+
+use "../../stdlib/str.rvl" { contains }
+
+// Sends `source` and the table `given` (JSON, written with single quotes)
+// down one route and answers what came of it: "ok ..." or the refusal text.
+//   run, plan, serve, env, placement         the command line
+//   session, swap                            `revl_load`, then `revl_swap` to `next`
+//   reseat                                   a placement's `swap` of `C`, onto the edited file `next`
+//   watch                                    a `--watch` reload onto `source`
+//   row                                      a composition row holding `next`, then the table over it
+// `plan`, `env` and `reseat` take a backend after a space: "plan ts".
+// "placement env" sends the table through `--env` beside the placement `next`.
+extern emission fn boot(route: Str, source: Str, given: Str, next: Str) -> Str = @py {
+  import asyncio, contextlib, io, json, sys, tempfile, types
+  from pathlib import Path
+  from revl import compile_source
+  from revl.__main__ import main
+  from revl.composition import admit_composition, configure_rows_from_host
+  from revl.errors import RevlError
+  from revl.mcp.session import Session
+  from revl.placement import swap_admission
+  from revl.run import _Driver
+  route, _, tier = route.partition(" ")
+  text = given.replace("'", '"')
+  out, err = io.StringIO(), io.StringIO()
+  with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+      module, table = Path(tmp, "m.rvl"), Path(tmp, "host.json")
+      module.write_text(source)
+      table.write_text(text)
+      try:
+          if route == "watch":
+              log = []
+              held = types.SimpleNamespace(config=json.loads(text), _log=lambda *a: log.append(a[-1]))
+              with contextlib.suppress(AttributeError):
+                  asyncio.run(_Driver._reload(held, [str(module)]))
+              return "\n".join(log) or "ok"
+          if route == "row":
+              Path(tmp, "app.rvl").write_text('composition App { row @c from "m.rvl" provides s config { ' + next + " } }")
+              configure_rows_from_host(admit_composition(str(Path(tmp, "app.rvl")), tmp), json.loads(text))
+              return "ok"
+          if route == "reseat":
+              module.write_text(next)
+              return swap_admission([str(module)], compile_source(source), "C", tier or "py", config=json.loads(text))[1] or "ok"
+          if route in ("session", "swap"):
+              session = Session()
+              try:
+                  session.load(compile_source(source), json.loads(text))
+                  said = "ok"
+                  try:
+                      if route == "swap":
+                          session.swap(compile_source(next), agent_authored=False)
+                  except RevlError as refusal:
+                      said = f"{refusal} and still serves"
+                  return f"{said} {session.call('s', 'get', [], raw=True)['result']}"
+              finally:
+                  if session.loaded:
+                      session.unload()
+          if route == "placement":
+              table = Path(tmp, "p.toml")
+              table.write_text(next)
+          flags = {"run": ["run", "--once", "--config"], "plan": ["run", "--plan", "--config"],
+                   "serve": ["serve", "--mcp", "--config"], "env": ["run", "--plan", "--env"],
+                   "placement": ["run", "--once", "--placement"]}[route]
+          sys.stdin = io.TextIOWrapper(io.BytesIO())  # a face that boots by mistake reads EOF
+          code = main([*flags, str(table), *(["--env", str(Path(tmp, "host.json"))] if tier == "env" else ["--backend", tier] if tier else []), str(module)])
+          return "ok " + out.getvalue() if code == 0 else err.getvalue()
+      except RevlError as refusal:
+          return str(refusal)
+      finally:
+          sys.stdin = sys.__stdin__
+}
+
+fn declaring(field: Str) -> Str {
+  return `type Rec = { cap: Int, note: Opt[Str] }
+type Box[T] = { v: T }
+type Colour = Red | Green
+type Shape = Point(Int) | Empty
+service S { fn get() -> Int }
+${field}`
+}
+
+// a module whose component `C` declares the one field list `fields`
+fn holding(fields: Str) -> Str {
+  return declaring(`component C provides s: S { config { ${fields} } provide s { fn get() { return 1 } } }`)
+}
+
+fn table(value: Str) -> Str { return "{'C': {'f': " + value + "}}" }
+
+fn sentence(declared: Str, supplied: Str) -> Str {
+  return "config field `f` of component `C` is declared `" + declared
+    + "` but the host config supplies `" + supplied + "`"
+}
+
+// declared type, value, what the refusal says is supplied
+fn refused_cases() -> List[List[Str]] {
+  return [
+    ["Int", "null", "null"],
+    ["Int", "{'a': 1}", "table"],
+    ["Float", "null", "null"],
+    ["Float", "{'a': 1}", "table"],
+    ["Bool", "null", "null"],
+    ["Bool", "{}", "table"],
+    ["Str", "null", "null"],
+    ["Str", "{'$kind': 'Red'}", "table"],
+    ["Int32", "null", "null"],
+    ["Int32", "{'a': 1}", "table"],
+    ["Bytes", "null", "null"],
+    ["Bytes", "{'a': 1}", "table"],
+    ["Unit", "{'a': 1}", "table"],
+    ["Opt[Int]", "{'a': 1}", "table"],
+    ["Opt[Rec]", "{'cap': null}", "{cap: null}"],
+    ["List[Int]", "null", "null"],
+    ["List[Int]", "{'a': 1}", "table"],
+    ["List[Int]", "[1, null]", "List[null]"],
+    ["List[Int]", "[{'a': 1}]", "List[table]"],
+    ["List[List[Int]]", "[[1], [null]]", "List[List[null]]"],
+    ["List[Rec]", "[{'cap': null}]", "List[{cap: null}]"],
+    ["Map[Str, Int]", "null", "null"],
+    ["Map[Str, Int]", "{'k': null}", "Map[Str, null]"],
+    ["Map[Str, Int]", "{'k': {'a': 1}}", "Map[Str, table]"],
+    ["Map[Str, List[Int]]", "{'k': [null]}", "Map[Str, List[null]]"],
+    ["Rec", "null", "null"],
+    ["Rec", "{'cap': null}", "{cap: null}"],
+    ["Rec", "{'cap': {'a': 1}}", "{cap: table}"],
+    ["Rec", "{'cap': 1, 'note': {}}", "{note: table}"],
+    ["Box[Int]", "{'v': null}", "{v: null}"],
+    ["Colour", "null", "null"],
+    ["Colour", "'Green'", "Str"],
+    ["Colour", "{'tag': 'Green'}", "variant wire tag of no declared case"],
+    ["Opt[Colour]", "{'$kind': 'Blue'}", "variant wire tag of no declared case"],
+    ["List[Colour]", "[null]", "List[null]"],
+    ["Shape", "{'$kind': 'Point', '$value': null}", "Point(null)"],
+    ["Result[Int, Str]", "null", "null"],
+    ["Result[Int, Str]", "{'a': 1}", "variant wire tag of no declared case"],
+    ["Result[Int, Str]", "{'$kind': 'Err', '$value': null}", "Err(null)"]
+  ]
+}
+
+test "null and a table are refused where the declared type takes none" {
+  for (c of refused_cases()) {
+    let said = boot("plan", holding("f: " + c[0]), table(c[1]), "")
+    assert contains(said, sentence(c[0], c[2]))
+  }
+}
+
+test "what the declared type takes is still accepted" {
+  let taken = [
+    ["Int", "7"], ["Float", "7"], ["Float", "7.5"], ["Bool", "true"], ["Str", "'x'"],
+    ["Unit", "null"], ["Opt[Int]", "null"], ["Opt[Int]", "7"], ["Opt[Rec]", "null"],
+    ["Secret[Int]", "7"], ["Secret[Opt[Int]]", "null"], ["Opt[Secret[Int]]", "null"],
+    ["List[Int]", "[]"], ["List[Int]", "[7]"], ["List[Opt[Int]]", "[7, null]"],
+    ["List[List[Float]]", "[[7, 7.5], []]"], ["List[Rec]", "[{'cap': 7}]"],
+    ["Map[Str, Int]", "{}"], ["Map[Str, Int]", "{'k': 7}"], ["Map[Str, Opt[Int]]", "{'k': null}"],
+    ["Rec", "{'cap': 7}"], ["Rec", "{'cap': 7, 'note': null}"], ["Rec", "{'cap': 7, 'note': 'n'}"],
+    ["Box[Int]", "{'v': 7}"], ["Box[Opt[Int]]", "{'v': null}"], ["Box[Rec]", "{'v': {'cap': 7}}"],
+    ["Colour", "{'$kind': 'Green'}"], ["Opt[Colour]", "null"], ["Opt[Colour]", "{'$kind': 'Red'}"],
+    ["List[Colour]", "[{'$kind': 'Red'}]"], ["Shape", "{'$kind': 'Point', '$value': 7}"],
+    ["Shape", "{'$kind': 'Empty'}"], ["Result[Int, Str]", "{'$kind': 'Ok', '$value': 7}"]
+  ]
+  for (c of taken) {
+    assert boot("plan", holding("f: " + c[0]), table(c[1]), "").startsWith("ok")
+  }
+}
+
+test "a default and a missing optional field are left alone" {
+  assert boot("plan", holding("f: Int = 4, g: Str = \"x\""), "{'C': {'g': 'y'}}", "").startsWith("ok")
+  assert boot("plan", holding("f: Int = 4"), "{}", "").startsWith("ok")
+  // an optional field with no default is still a required one, said as before
+  assert contains(boot("run", holding("f: Opt[Int]"), "{'C': {}}", ""), "C is missing required config \"f\" (Opt[Int])")
+  // `null` does not stand for the default
+  assert contains(boot("plan", holding("f: Int = 4"), table("null"), ""), sentence("Int", "null"))
+}
+
+// ------------------------------------------------------------------ the routes
+
+fn placement(tier: Str, value: Str) -> Str {
+  return `[processes.p]
+backend = "${tier}"
+components = ["C"]
+[config.C]
+f = ${value}
+`
+}
+
+test "every route to a boot refuses with one sentence" {
+  let module = holding("f: Int")
+  for (route of ["run", "plan", "serve", "session", "watch"]) {
+    assert contains(boot(route, module, table("null"), ""), sentence("Int", "null"))
+    assert contains(boot(route, module, table("{'a': 1}"), ""), sentence("Int", "table"))
+  }
+  // TOML has no null
+  assert contains(boot("placement", module, "{}", placement("py", "{ a = 1 }")), sentence("Int", "table"))
+  // a swap onto an edit that retypes the field
+  assert contains(boot("swap", holding("f: Opt[Int]"), table("null"), module), sentence("Int", "null"))
+  assert contains(boot("reseat", holding("f: Opt[Int]"), table("null"), module), sentence("Int", "null"))
+  assert boot("reseat", holding("f: Int32"), table("5"), holding("g: Int = 1")) == "ok"
+}
+
+test "a composition row refuses null for a field that is not Opt" {
+  for (declared of ["Int", "List[Int]", "Rec", "Colour"]) {
+    assert contains(boot("row", holding("f: " + declared), "{}", "f: null"), 
+      "config field `f` of row `@c` is declared `" + declared + "` but the composition supplies `null`")
+  }
+  assert contains(boot("row", holding("f: List[Int]"), "{}", "f: [1, null]"), "supplies `List[null]`")
+  for (kept of [["Opt[Int]", "null"], ["Opt[Rec]", "null"], ["List[Opt[Int]]", "[1, null]"], ["Int", "7"]]) {
+    assert boot("row", holding("f: " + kept[0]), "{}", "f: " + kept[1]) == "ok"
+  }
+}
+
+test "the table over a row is held to the same types" {
+  let row = "f: null"
+  let tag = "variant wire tag of no declared case"
+  for (c of [["'Green'", "Str"], ["{'$kind': 'Blue'}", tag], ["{'tag': 'Green'}", tag]]) {
+    assert contains(boot("row", holding("f: Opt[Colour]"), table(c[0]), row),
+      "config field `f` of row `@c` is declared `Opt[Colour]` but the composition supplies `" + c[1] + "`")
+  }
+  assert boot("row", holding("f: Opt[Colour]"), table("null"), row) == "ok"
+  assert boot("row", holding("f: Opt[Colour]"), table("{'$kind': 'Green'}"), row) == "ok"
+}
+
+test "a reload and a swap keep what they took before" {
+  // a value this check has no word on, and an edit that drops a field
+  assert boot("watch", holding("f: Int32"), table("5"), "") == "ok"
+  assert boot("watch", holding("g: Int = 1"), table("5"), "") == "ok"
+  assert boot("watch", holding("f: Opt[Int]"), table("null"), "") == "ok"
+  assert boot("swap", holding("f: Opt[Int]"), table("null"), holding("f: Opt[Int], g: Int = 1")) == "ok 1"
+}
+
+test "a swap is held to the table of the component it moves" {
+  let module = holding("f: Int") + " component D { config { g: Int } }"
+  assert boot("reseat", module, "{'C': {'f': 5}, 'D': {'g': null}}", module) == "ok"
+  assert contains(boot("reseat", module, "{'C': {'f': null}, 'D': {'g': 5}}", module), sentence("Int", "null"))
+}
+
+// ------------------------------------------------------------------- the tiers
+
+// The host config spells a variant `{"$kind": ..}`. ts reads its own
+// `{"kind": ..}` form and only that one, so there a table is let through.
+test "a variant's tag is judged on every tier but ts" {
+  let own = "{'kind': 'Green', 'value': 'v'}"
+  let tag = "variant wire tag of no declared case"
+  let cases = [
+    ["Colour", own, tag], ["Opt[Colour]", own, tag], ["Result[Str, Str]", own, tag],
+    ["Held", "{'c': " + own + "}", "{c: " + tag + "}"]
+  ]
+  for (c of cases) {
+    let module = holding("f: " + c[0]) + " type Held = { c: Colour }"
+    for (tier of ["py", "go", "rust", "java"]) {
+      assert contains(boot("plan " + tier, module, table(c[1]), ""), sentence(c[0], c[2]))
+      assert contains(boot("reseat " + tier, module, table(c[1]), module), sentence(c[0], c[2]))
+    }
+    assert boot("plan ts", module, table(c[1]), "").startsWith("ok")
+    assert boot("reseat ts", module, table(c[1]), module) == "ok"
+  }
+  for (c of [["Int", "null", "null"], ["Int", own, "table"], ["Rec", "{'cap': {}}", "{cap: table}"], ["Colour", "null", "null"]]) {
+    let module = holding("f: " + c[0])
+    assert contains(boot("plan ts", module, table(c[1]), ""), sentence(c[0], c[2]))
+    assert contains(boot("reseat ts", module, table(c[1]), module), sentence(c[0], c[2]))
+  }
+}
+
+test "a placement judges the tag by the tier each process runs on" {
+  let module = holding("f: Colour")
+  let own = "{ kind = \"Green\" }"
+  for (tier of ["py", "go", "rust", "java"]) {
+    assert contains(boot("placement", module, "{}", placement(tier, own)), sentence("Colour", "variant wire tag of no declared case"))
+  }
+  // boots where the cordis-ts runtime is installed, and names it where it is not
+  assert !contains(boot("placement", module, "{}", placement("ts", own)), "is declared")
+  assert contains(boot("placement", holding("f: Int"), "{}", placement("ts", own)), sentence("Int", "table"))
+}
+
+fn bootstrap(fields: Str) -> Str {
+  return declaring(`boot component C provides s: S { config { ${fields} } provide s { fn get() { return 1 } } }`)
+}
+
+test "the environment contract refuses null and a table by its own sentence" {
+  for (c of [["Int", "null"], ["List[Int]", "null"], ["List[Int]", "[{'a': 1}]"], ["Rec", "null"]]) {
+    let said = boot("env", bootstrap("f: " + c[0]), "{'f': " + c[1] + "}", "")
+    assert contains(said, "\"f\" is declared " + c[0] + " and the injected value is not")
+  }
+  assert boot("env", bootstrap("f: Opt[Int]"), "{'f': null}", "").startsWith("ok")
+}
+
+fn on(tier: Str) -> Str {
+  return `[processes.p]
+backend = "${tier}"
+components = ["C"]
+probe = ["s.get()"]
+`
+}
+
+test "a placement's --env is judged by the tier the boot component runs on" {
+  let own = "{'f': [{'kind': 'Green'}]}"
+  let taken = boot("placement env", bootstrap("f: List[Colour]"), own, on("ts"))
+  assert !contains(taken, "is declared")
+  for (tier of ["py", "go"]) {
+    assert contains(boot("placement env", bootstrap("f: List[Colour]"), own, on(tier)), "`List[variant wire tag of no declared case]`")
+  }
+  for (c of [["List[Colour]", "[null]"], ["List[Int]", "[{'kind': 'Green'}]"], ["Int", "null"]]) {
+    let said = boot("placement env", bootstrap("f: " + c[0]), "{'f': " + c[1] + "}", on("ts"))
+    assert contains(said, "\"f\" is declared " + c[0] + " and the injected value is not")
+  }
+}
+
+test "a config extern's table is held to its declared fields" {
+  let module = holding("h: Int = 1")
+    + " extern pure fn probe() -> Str config { f: Int, g: Opt[Int] } = @py { return 'x' }"
+  let said = boot("plan", module, "{'probe': {'f': null, 'g': null}}", "")
+  assert contains(said, "config field `f` of extern `probe` is declared `Int` but the host config supplies `null`")
+  assert boot("plan", module, "{'probe': {'f': 1, 'g': null}}", "").startsWith("ok")
+}
+
+test "a refusal never prints a received value or map key" {
+  let cases = [
+    ["Secret[Int]", "{'hunter2': 'hunter2'}"], ["Secret[Str]", "{'$kind': 'hunter2'}"],
+    ["Secret[Colour]", "{'$kind': 'hunter2'}"], ["Secret[List[Int]]", "[{'hunter2': 1}]"],
+    ["Secret[Map[Str, Int]]", "{'hunter2': null}"], ["Secret[Rec]", "{'cap': {'hunter2': 1}}"],
+    ["Secret[Shape]", "{'$kind': 'Point', '$value': {'hunter2': 1}}"]
+  ]
+  for (c of cases) {
+    for (route of ["run", "plan", "serve", "session", "watch"]) {
+      let said = boot(route, holding("f: " + c[0]), table(c[1]), "")
+      assert contains(said, "config field `f` of component `C` is declared")
+      assert !contains(said, "hunter2")
+    }
+  }
+  let said = boot("env", bootstrap("f: Secret[List[Int]]"), "{'f': [{'hunter2': 1}]}", "")
+  assert contains(said, "the injected value is not")
+  assert !contains(said, "hunter2")
+}
+
+// ------------------------------------- a component no composition row places
+
+fn database(fields: Str, pool: Str) -> Str {
+  return `service S { fn get() -> Int }
+component SqliteDatabase provides s: S { config { ${fields} } provide s { fn get() = ${pool} } }`
+}
+
+fn full() -> Str { return database("url: Str = \"x\", pool: Int = 4", "config.pool") }
+
+test "a wrongly typed field is refused naming the component, the field and the type" {
+  let said = boot("session", full(), "{'SqliteDatabase': {'pool': 'big'}}", "")
+  assert contains(said, "config field `pool` of component `SqliteDatabase` is declared `Int`")
+  assert !contains(said, "AttributeError")
+}
+
+test "an undeclared field is refused naming it" {
+  assert contains(boot("session", full(), "{'SqliteDatabase': {'poool': 4}}", ""), "`poool` is not a config field of `SqliteDatabase`")
+}
+
+test "the command line refuses them too, and plans a correct table" {
+  let module = database("url: Str, pool: Int = 4", "config.pool")
+  assert contains(boot("plan", module, "{'SqliteDatabase': {'url': 'u', 'pool': 'big'}}", ""), "config field `pool` of component `SqliteDatabase` is declared `Int`")
+  assert contains(boot("plan", module, "{'SqliteDatabase': {'url': 'u', 'poool': 4}}", ""), "`poool` is not a config field of `SqliteDatabase`")
+  assert boot("plan", module, "{'SqliteDatabase': {'url': 'u', 'pool': 7}}", "").startsWith("ok")
+}
+
+test "a required field the table leaves out is refused at load" {
+  let module = database("url: Str, pool: Int = 4", "config.pool")
+  let given = "{'SqliteDatabase': {'pool': 5}}"
+  assert contains(boot("run", module, given, ""), "SqliteDatabase is missing required config \"url\" (Str)")
+  let said = boot("session", module, given, "")
+  assert contains(said, "component `SqliteDatabase` is missing required config `url` (`Str`)")
+  assert !contains(said, "AttributeError")
+}
+
+test "a correct table loads and no table keeps the defaults" {
+  assert boot("session", full(), "{'SqliteDatabase': {'pool': 9, 'url': 'sqlite://host'}}", "") == "ok 9"
+  assert boot("session", full(), "null", "") == "ok 4"
+}
+
+test "a swap whose successor drops a host config field is refused" {
+  let said = boot("swap", full(), "{'SqliteDatabase': {'pool': 9}}", database("url: Str = \"x\"", "0"))
+  assert contains(said, "`pool` is not a config field of `SqliteDatabase`")
+  // the previous composition is untouched and still serving
+  assert contains(said, "and still serves 9")
+}
+
+// ---------------------------------------------------- what an accepted value is
+
+test "an accepted null, record and wire tag reach the component" {
+  let optional = "component C provides s: S { config { f: Opt[Int] } provide s { fn get() { return config.f ?? 41 } } }"
+  let recorded = "component C provides s: S { config { f: Rec } provide s { fn get() { return config.f.cap } } }"
+  let tagged = "component C provides s: S { config { f: Shape } provide s { fn get() = match config.f { Point(n) => n, Empty => 0 } } }"
+  assert boot("session", declaring(optional), table("null"), "") == "ok 41"
+  assert boot("session", declaring(recorded), table("{'cap': 42}"), "") == "ok 42"
+  assert boot("session", declaring(tagged), table("{'$kind': 'Point', '$value': 43}"), "") == "ok 43"
+}
