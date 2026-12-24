@@ -646,6 +646,15 @@ def _run_serve(args) -> int:
     if problem is not None:
         print(f"error: {problem}", file=sys.stderr)
         return 1
+    # issue #4049: the host table gets the check `revl run` makes, here rather
+    # than as a traceback out of `Session.load`. The folded document is not
+    # kept: `Session.load` folds the same table into the rows it boots.
+    from ..composition import configure_rows_from_host  # noqa: PLC0415
+    try:
+        configure_rows_from_host(ir, config, "<--config>", required=False)
+    except RevlError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
     config = _merge_env(ir, env, config)
 
     if not (ir.get("components") or []):
