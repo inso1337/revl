@@ -7,16 +7,16 @@ root: r__parse_program_nn NL?
 r__parse_program_nn: s_1_nn r__skip_semis_nn
 s_1_nn: "" | g_29 s_1_nn
 r__skip_semis_nn: s_62_nn
-r_use_decl_nn: g_3796 g_3577
-r__capability_decl_nn: g_3795 g_3570
-r_service_nn: g_3794 g_3672
+r_use_decl_nn: g_3818 g_3595
+r__capability_decl_nn: g_3817 g_3588
+r_service_nn: g_3816 g_3694
 g_2: NL? w_commutative
-r_component_nn: g_3793 g_3561
+r_component_nn: g_3815 g_3579
 g_3: NL? w_boot
-r_type_decl_nn: g_3789 g_3680 | g_3790 g_3688 | g_3791 g_3701 | g_3792 g_3716
-r__endorse_slot_nn: s_3530_nn
-r_fn_decl_nn: g_3787 g_3750 | g_3788 g_3784
-r_extern_decl_nn: g_3786 g_3666
+r_type_decl_nn: g_3811 g_3702 | g_3812 g_3710 | g_3813 g_3723 | g_3814 g_3738
+r__endorse_slot_nn: s_3548_nn
+r_fn_decl_nn: g_3809 g_3772 | g_3810 g_3806
+r_extern_decl_nn: g_3808 g_3688
 g_4: r_fn_decl_nn | r_type_decl_nn | r_service_nn | r_extern_decl_nn
 g_6: r__endorse_slot_nn g_4
 g_7: NL? w_commutative | ""
@@ -28,18 +28,18 @@ g_12: r__endorse_slot_nn r_fn_decl_nn
 g_13: NL? w_verified
 g_14: NL? w_verified | ""
 g_15: g_14 r_fn_decl_nn
-r_test_decl_nn: g_3589 g_3528
-r_fault_test_decl_nn: g_3588 g_3522
-r_event_decl_nn: g_3587 g_3507
-r_secret_decl_nn: g_3586 g_3498
-r_retention_decl_nn: g_3585 g_3493
-r_model_role_decl_nn: g_3584 g_3487
-r_model_council_decl_nn: g_3583 g_3480
-r_prop_test_decl_nn: g_3582 g_3470
-r_composition_decl_nn: g_3581 g_3455
-r_layer_decl_nn: g_3580 g_3449
+r_test_decl_nn: g_3607 g_3546
+r_fault_test_decl_nn: g_3606 g_3540
+r_event_decl_nn: g_3605 g_3525
+r_secret_decl_nn: g_3604 g_3516
+r_retention_decl_nn: g_3603 g_3511
+r_model_role_decl_nn: g_3602 g_3505
+r_model_council_decl_nn: g_3601 g_3498
+r_prop_test_decl_nn: g_3600 g_3488
+r_composition_decl_nn: g_3599 g_3473
+r_layer_decl_nn: g_3598 g_3467
 g_19: NL? w_site
-r_test_decl__lifecycle_on_nn: g_3579 g_3528
+r_test_decl__lifecycle_on_nn: g_3597 g_3546
 g_20: NL? w_lifecycle
 g_21: r_use_decl_nn | r__capability_decl_nn | r_service_nn | g_2 r_service_nn | r_component_nn | g_3 r_component_nn | r_type_decl_nn | g_11 g_10 | g_13 g_12 | r_extern_decl_nn | r__endorse_slot_nn g_15 | r_fn_decl_nn | r_test_decl_nn | r_fault_test_decl_nn | r_event_decl_nn | r_secret_decl_nn | r_retention_decl_nn | r_model_role_decl_nn | r_model_council_decl_nn | r_prop_test_decl_nn | r_composition_decl_nn | r_layer_decl_nn | g_19 r_layer_decl_nn | g_20 r_test_decl__lifecycle_on_nn
 g_29: r__skip_semis_nn g_21
@@ -1423,19 +1423,20 @@ g_2998: g_2997 g_136 | ""
 g_2999: g_2998 g_127
 g_3000: NL? IDENT
 g_3001: g_3000 g_2999
-r__capability_list_nn: g_3216 g_3215
-r__reach_clause_nn: g_3214 g_3141
+r__capability_list_nn: g_3234 g_3233
+r__reach_clause_nn: g_3232 g_3145
 s_3011_nn: "" | g_3015 s_3011_nn
 r__retry_budget_nn: NL? INT
 g_3012: NL? w_retry
-r__idempotency_key_clause_nn: g_3213 g_3212
+r__idempotency_key_clause_nn: g_3231 g_3230
 g_3013: r__idempotency_key_clause_nn | ""
 g_3014: NL? w_idempotent
 g_3015: NL? w_async | NL? w_deferred | NL? w_validated | g_3012 r__retry_budget_nn | g_3014 g_3013
 g_3031: NL? w_async
-r__type_param_list_nn: "" | g_3210 g_3209
-r__derives_clause_nn: g_3208 g_3165
-r__cache_clause_nn: g_3207 g_3204
+r__type_param_list_nn: "" | g_3228 g_3227
+r__derives_clause_nn: g_3226 g_3169
+r__packages_clause_nn: g_3225 g_3182
+r__cache_clause_nn: g_3224 g_3221
 s_3034_nn: "" | g_3035 s_3034_nn
 g_3035: NL? w_idempotent | NL? w_pure
 g_3039: s_3034_nn r_pure_expr_nn
@@ -1454,339 +1455,348 @@ g_3054: NL? "@"
 g_3055: NL? host_body | g_3054 g_3053
 g_3056: NL? "="
 g_3057: g_3056 g_3055
-g_3138: NL? ":"
-g_3139: g_3138 g_1167
-g_3140: NL? w_confined
-g_3141: g_3140 g_3139
-s_3143_nn: "" | g_3148 s_3143_nn
-g_3144: r__capability_params_nn g_127
-g_3146: s_487_nn g_3144
-g_3147: NL? IDENT
-g_3148: g_3147 g_3146
-g_3162: NL? w_of
-g_3163: g_3162 g_136
-g_3164: NL? IDENT
-g_3165: g_3164 g_3163
-s_3167_nn: "" | g_3169 s_3167_nn
-g_3168: NL? ","
-g_3169: g_3168 r__capability_token_nn
-g_3180: r__capability_token_nn s_3167_nn
-g_3194: NL? w_invalidated_by
+g_3142: NL? ":"
+g_3143: g_3142 g_1167
+g_3144: NL? w_confined
+g_3145: g_3144 g_3143
+s_3147_nn: "" | g_3152 s_3147_nn
+g_3148: r__capability_params_nn g_127
+g_3150: s_487_nn g_3148
+g_3151: NL? IDENT
+g_3152: g_3151 g_3150
+g_3166: NL? w_of
+g_3167: g_3166 g_136
+g_3168: NL? IDENT
+g_3169: g_3168 g_3167
+s_3171_nn: "" | g_3173 s_3171_nn
+g_3172: NL? STRING
+g_3173: g_3172 g_127
+g_3180: s_3171_nn g_203
+g_3181: NL? "["
+g_3182: g_3181 g_3180
+s_3184_nn: "" | g_3186 s_3184_nn
+g_3185: NL? ","
+g_3186: g_3185 r__capability_token_nn
+g_3197: r__capability_token_nn s_3184_nn
+g_3211: NL? w_invalidated_by
 r__cache_duration_nn: r__duration_literal_nn
-g_3195: NL? w_ttl
-g_3196: g_3195 r__cache_duration_nn | ""
-g_3197: g_3194 g_3180 | ""
-g_3202: g_3197 g_3196
-g_3203: NL? w_pure | NL? w_capability | NL? w_external
-g_3204: g_3203 g_3202
-g_3207: NL? w_cache
-g_3208: NL? w_derives
-g_3209: s_1362_nn g_203
-g_3210: NL? "["
-g_3211: NL? w_key
-g_3212: g_3211 g_3139
-g_3213: NL? "("
-g_3214: NL? "("
-g_3215: s_3143_nn g_203
-g_3216: NL? "["
-s_3217_nn: "" | g_3270 s_3217_nn
-g_3218: NL? IDENT
-g_3219: g_3218 g_297
-g_3220: NL? w_route
-s_3221_nn: "" | g_3225 s_3221_nn
-g_3222: r__capability_list_nn | ""
-g_3223: NL? w_emission | NL? w_async | NL? w_commutative | NL? w_idempotent | NL? w_endorse | NL? w_validated | NL? w_retry | NL? w_witnessed
-g_3224: NL? w_emission | NL? w_async | NL? w_commutative | NL? w_idempotent | NL? w_endorse | NL? w_validated | NL? w_retry | NL? w_witnessed
-g_3225: g_3223 g_3222 | r__endorse_slot_nn | NL? w_emission | NL? w_async | NL? w_commutative | NL? w_idempotent | NL? w_endorse | NL? w_validated | NL? w_retry | NL? w_witnessed | g_3224 r__retry_budget_nn
-g_3241: NL? "->"
-r__within_clause_nn: g_3323 g_3320
+g_3212: NL? w_ttl
+g_3213: g_3212 r__cache_duration_nn | ""
+g_3214: g_3211 g_3197 | ""
+g_3219: g_3214 g_3213
+g_3220: NL? w_pure | NL? w_capability | NL? w_external
+g_3221: g_3220 g_3219
+g_3224: NL? w_cache
+g_3225: NL? w_packages
+g_3226: NL? w_derives
+g_3227: s_1362_nn g_203
+g_3228: NL? "["
+g_3229: NL? w_key
+g_3230: g_3229 g_3143
+g_3231: NL? "("
+g_3232: NL? "("
+g_3233: s_3147_nn g_203
+g_3234: NL? "["
+s_3235_nn: "" | g_3288 s_3235_nn
+g_3236: NL? IDENT
+g_3237: g_3236 g_297
+g_3238: NL? w_route
+s_3239_nn: "" | g_3243 s_3239_nn
+g_3240: r__capability_list_nn | ""
+g_3241: NL? w_emission | NL? w_async | NL? w_commutative | NL? w_idempotent | NL? w_endorse | NL? w_validated | NL? w_retry | NL? w_witnessed
+g_3242: NL? w_emission | NL? w_async | NL? w_commutative | NL? w_idempotent | NL? w_endorse | NL? w_validated | NL? w_retry | NL? w_witnessed
+g_3243: g_3241 g_3240 | r__endorse_slot_nn | NL? w_emission | NL? w_async | NL? w_commutative | NL? w_idempotent | NL? w_endorse | NL? w_validated | NL? w_retry | NL? w_witnessed | g_3242 r__retry_budget_nn
+g_3259: NL? "->"
+r__within_clause_nn: g_3341 g_3338
 r__doc_above_nn: ""
-g_3242: r__doc_above_nn | ""
-g_3243: r__within_clause_nn | ""
-g_3244: g_3243 g_3242
-g_3245: r__cache_clause_nn | ""
-g_3248: g_3245 g_3244
-g_3249: g_3241 r_type__nn | ""
-g_3254: g_3249 g_3248
-g_3255: NL? ")"
-g_3256: g_3255 g_3254
-g_3259: s_678_nn g_3256
-g_3260: NL? "("
-g_3261: g_3260 g_3259
-g_3262: NL? IDENT
-g_3263: g_3262 g_3261
-g_3264: NL? w_fn
-g_3265: g_3264 g_3263
-g_3268: s_3221_nn g_3265
-g_3269: g_3220 g_3219 | ""
-g_3270: g_3269 g_3268
-r__clause_record__within_fields_nn: g_3319 g_2457
-g_3319: NL? "{"
+g_3260: r__doc_above_nn | ""
+g_3261: r__within_clause_nn | ""
+g_3262: g_3261 g_3260
+g_3263: r__cache_clause_nn | ""
+g_3266: g_3263 g_3262
+g_3267: g_3259 r_type__nn | ""
+g_3272: g_3267 g_3266
+g_3273: NL? ")"
+g_3274: g_3273 g_3272
+g_3277: s_678_nn g_3274
+g_3278: NL? "("
+g_3279: g_3278 g_3277
+g_3280: NL? IDENT
+g_3281: g_3280 g_3279
+g_3282: NL? w_fn
+g_3283: g_3282 g_3281
+g_3286: s_3239_nn g_3283
+g_3287: g_3238 g_3237 | ""
+g_3288: g_3287 g_3286
+r__clause_record__within_fields_nn: g_3337 g_2457
+g_3337: NL? "{"
 r__interpret_within_nn: ""
-g_3320: r__clause_record__within_fields_nn r__interpret_within_nn
-g_3323: NL? w_within
-s_3334_nn: "" | g_3341 s_3334_nn
-g_3335: r_type__nn g_304
-g_3336: NL? "("
-g_3337: NL? "|"
-g_3338: g_3336 g_3335 | ""
-g_3339: g_3338 g_3337
-g_3340: NL? IDENT
-g_3341: g_3340 g_3339
-s_3362_nn: "" | g_3378 s_3362_nn
-g_3363: NL? "="
-g_3364: g_3363 r_pure_expr_nn | ""
-g_3367: g_3364 g_127
-g_3373: r_type__nn g_3367
-g_3374: NL? ":"
-g_3375: g_3374 g_3373
-g_3378: r__name_nn g_3375
-r__ensures_clause_nn: g_3436 r_pure_expr_nn
-g_3436: NL? w_ensures
-g_3441: s_67_nn g_1134
-g_3442: NL? "{"
-g_3443: g_3442 g_3441
-g_3444: NL? IDENT
-g_3445: g_3444 g_3443
-g_3446: NL? w_for
-g_3447: g_3446 g_3445
-g_3448: NL? IDENT
-g_3449: g_3448 g_3447
-g_3451: s_372_nn g_1134
-g_3452: NL? "{"
-g_3453: g_3452 g_3451
-g_3454: NL? IDENT
-g_3455: g_3454 g_3453
-g_3457: s_695_nn g_1134 | s_695_nb g_1135
-g_3458: NL? "{"
-g_3459: g_3458 g_3457
-g_3460: NL? ")"
+g_3338: r__clause_record__within_fields_nn r__interpret_within_nn
+g_3341: NL? w_within
+s_3352_nn: "" | g_3359 s_3352_nn
+g_3353: r_type__nn g_304
+g_3354: NL? "("
+g_3355: NL? "|"
+g_3356: g_3354 g_3353 | ""
+g_3357: g_3356 g_3355
+g_3358: NL? IDENT
+g_3359: g_3358 g_3357
+s_3380_nn: "" | g_3396 s_3380_nn
+g_3381: NL? "="
+g_3382: g_3381 r_pure_expr_nn | ""
+g_3385: g_3382 g_127
+g_3391: r_type__nn g_3385
+g_3392: NL? ":"
+g_3393: g_3392 g_3391
+g_3396: r__name_nn g_3393
+r__ensures_clause_nn: g_3454 r_pure_expr_nn
+g_3454: NL? w_ensures
+g_3459: s_67_nn g_1134
+g_3460: NL? "{"
 g_3461: g_3460 g_3459
-g_3464: s_678_nn g_3461
-g_3465: NL? "("
-g_3466: g_3465 g_3464
-g_3467: NL? STRING
-g_3468: g_3467 g_3466
-g_3469: NL? w_test
-g_3470: g_3469 g_3468
-g_3472: s_1527_nn | s_1527_nn r__skip_semis_nn
-g_3474: g_3472 g_216
-g_3475: NL? "{"
-g_3476: g_3475 g_3474
-g_3477: NL? IDENT
-g_3478: g_3477 g_3476
-g_3479: NL? w_council
-g_3480: g_3479 g_3478
-g_3482: NL? IDENT
-g_3483: g_3482 s_1579_nn
-g_3484: NL? IDENT
-g_3485: g_3484 g_3483
-g_3486: NL? w_role
-g_3487: g_3486 g_3485
-g_3489: s_1657_nn g_216
-g_3490: NL? "{"
-g_3491: g_3490 g_3489
-g_3492: NL? IDENT
-g_3493: g_3492 g_3491
-g_3495: NL? w_for
-g_3496: g_3495 g_537
-g_3497: NL? IDENT
+g_3462: NL? IDENT
+g_3463: g_3462 g_3461
+g_3464: NL? w_for
+g_3465: g_3464 g_3463
+g_3466: NL? IDENT
+g_3467: g_3466 g_3465
+g_3469: s_372_nn g_1134
+g_3470: NL? "{"
+g_3471: g_3470 g_3469
+g_3472: NL? IDENT
+g_3473: g_3472 g_3471
+g_3475: s_695_nn g_1134 | s_695_nb g_1135
+g_3476: NL? "{"
+g_3477: g_3476 g_3475
+g_3478: NL? ")"
+g_3479: g_3478 g_3477
+g_3482: s_678_nn g_3479
+g_3483: NL? "("
+g_3484: g_3483 g_3482
+g_3485: NL? STRING
+g_3486: g_3485 g_3484
+g_3487: NL? w_test
+g_3488: g_3487 g_3486
+g_3490: s_1527_nn | s_1527_nn r__skip_semis_nn
+g_3492: g_3490 g_216
+g_3493: NL? "{"
+g_3494: g_3493 g_3492
+g_3495: NL? IDENT
+g_3496: g_3495 g_3494
+g_3497: NL? w_council
 g_3498: g_3497 g_3496
-g_3500: s_1692_nn g_216
-g_3501: NL? "{"
-g_3502: g_3501 g_3500
-g_3505: r__event_contract_nn g_3502
-g_3506: NL? IDENT
-g_3507: g_3506 g_3505
-g_3509: NL? w_with
-g_3510: s_1735_nn g_1134
-g_3511: NL? "{"
-g_3512: g_3511 g_3510
-g_3513: g_3509 g_1733 | ""
-g_3514: g_3513 g_3512
+g_3500: NL? IDENT
+g_3501: g_3500 s_1579_nn
+g_3502: NL? IDENT
+g_3503: g_3502 g_3501
+g_3504: NL? w_role
+g_3505: g_3504 g_3503
+g_3507: s_1657_nn g_216
+g_3508: NL? "{"
+g_3509: g_3508 g_3507
+g_3510: NL? IDENT
+g_3511: g_3510 g_3509
+g_3513: NL? w_for
+g_3514: g_3513 g_537
 g_3515: NL? IDENT
 g_3516: g_3515 g_3514
-g_3517: NL? w_for
-g_3518: g_3517 g_3516
-g_3519: NL? STRING
+g_3518: s_1692_nn g_216
+g_3519: NL? "{"
 g_3520: g_3519 g_3518
-g_3521: NL? w_test
-g_3522: g_3521 g_3520
-g_3524: s_1767_nn g_1134
-g_3525: NL? "{"
-g_3526: g_3525 g_3524
-g_3527: NL? STRING
-g_3528: g_3527 g_3526
-s_3530_nn: "" | g_3537 s_3530_nn
-g_3531: s_1658_nn g_203
-g_3532: NL? IDENT
-g_3533: g_3532 g_3531
-g_3534: NL? "["
-g_3535: g_3534 g_3533
-g_3536: NL? w_endorse
-g_3537: g_3536 g_3535
-g_3544: NL? w_liveness
-g_3545: s_1834_nn g_1134 | s_1834_nb g_1135
-g_3546: NL? "{"
-g_3547: g_3546 g_3545
-g_3548: g_3544 r__duration_literal_nn | ""
-g_3553: g_3548 g_3547
-g_3559: s_1832_nn g_3553
-g_3560: NL? IDENT
-g_3561: g_3560 g_3559
-g_3563: s_2983_nn g_304
-g_3564: NL? "("
+g_3523: r__event_contract_nn g_3520
+g_3524: NL? IDENT
+g_3525: g_3524 g_3523
+g_3527: NL? w_with
+g_3528: s_1735_nn g_1134
+g_3529: NL? "{"
+g_3530: g_3529 g_3528
+g_3531: g_3527 g_1733 | ""
+g_3532: g_3531 g_3530
+g_3533: NL? IDENT
+g_3534: g_3533 g_3532
+g_3535: NL? w_for
+g_3536: g_3535 g_3534
+g_3537: NL? STRING
+g_3538: g_3537 g_3536
+g_3539: NL? w_test
+g_3540: g_3539 g_3538
+g_3542: s_1767_nn g_1134
+g_3543: NL? "{"
+g_3544: g_3543 g_3542
+g_3545: NL? STRING
+g_3546: g_3545 g_3544
+s_3548_nn: "" | g_3555 s_3548_nn
+g_3549: s_1658_nn g_203
+g_3550: NL? IDENT
+g_3551: g_3550 g_3549
+g_3552: NL? "["
+g_3553: g_3552 g_3551
+g_3554: NL? w_endorse
+g_3555: g_3554 g_3553
+g_3562: NL? w_liveness
+g_3563: s_1834_nn g_1134 | s_1834_nb g_1135
+g_3564: NL? "{"
 g_3565: g_3564 g_3563
-g_3568: s_487_nn g_3565
-g_3569: NL? IDENT
-g_3570: g_3569 g_3568
-g_3572: s_2996_nn g_216
-g_3573: NL? "{"
-g_3574: NL? w_as
-g_3575: g_3573 g_3572 | g_3574 g_136
-g_3576: NL? STRING
-g_3577: g_3576 g_3575
-g_3579: NL? w_test
-g_3580: NL? w_layer
-g_3581: NL? w_composition
-g_3582: NL? w_prop
-g_3583: NL? w_model
-g_3584: NL? w_model
-g_3585: NL? w_retention
-g_3586: NL? w_secret
-g_3587: NL? w_event
-g_3588: NL? w_fault
-g_3589: NL? w_test
-g_3590: NL? "|"
-g_3591: NL? "->"
-g_3592: NL? w_undo
-g_3593: NL? w_compensate
-g_3594: NL? w_requires
-g_3595: r_config_block_nn | ""
-g_3596: g_3595 s_3044_nn
-g_3597: g_3594 g_3042 | ""
-g_3598: g_3597 g_3596
-g_3599: g_3593 r_pure_expr_nn | ""
-g_3608: g_3599 g_3598
-g_3609: g_3592 g_3039 | ""
-g_3617: g_3609 g_3608
-g_3618: r__cache_clause_nn | ""
-g_3624: g_3618 g_3617
-g_3625: r__reaches_clause_nn | ""
-g_3628: g_3625 g_3624
-g_3629: r__derives_clause_nn | ""
-g_3632: g_3629 g_3628
-g_3633: g_3591 r_type__nn | ""
-g_3638: g_3633 g_3632
-g_3639: NL? ")"
-g_3640: g_3639 g_3638
-g_3643: s_678_nn g_3640
-g_3644: NL? "("
-g_3645: g_3644 g_3643
-g_3648: r__type_param_list_nn g_3645
-g_3649: NL? IDENT
-g_3650: g_3649 g_3648
-g_3651: g_3590 g_3031 | ""
-g_3652: g_3651 g_3650
-g_3653: NL? w_fn
-g_3654: g_3653 g_3652
-g_3657: s_3011_nn g_3654
-g_3658: r__reach_clause_nn | ""
-g_3660: g_3658 g_3657
-g_3661: r__capability_list_nn | ""
-g_3664: g_3661 g_3660
-g_3665: NL? w_pure | NL? w_acquire | NL? w_emission | NL? w_witnessed | NL? w_local
-g_3666: g_3665 g_3664
-g_3668: s_3217_nn g_216
-g_3669: NL? "{"
-g_3670: g_3669 g_3668
+g_3566: g_3562 r__duration_literal_nn | ""
+g_3571: g_3566 g_3565
+g_3577: s_1832_nn g_3571
+g_3578: NL? IDENT
+g_3579: g_3578 g_3577
+g_3581: s_2983_nn g_304
+g_3582: NL? "("
+g_3583: g_3582 g_3581
+g_3586: s_487_nn g_3583
+g_3587: NL? IDENT
+g_3588: g_3587 g_3586
+g_3590: s_2996_nn g_216
+g_3591: NL? "{"
+g_3592: NL? w_as
+g_3593: g_3591 g_3590 | g_3592 g_136
+g_3594: NL? STRING
+g_3595: g_3594 g_3593
+g_3597: NL? w_test
+g_3598: NL? w_layer
+g_3599: NL? w_composition
+g_3600: NL? w_prop
+g_3601: NL? w_model
+g_3602: NL? w_model
+g_3603: NL? w_retention
+g_3604: NL? w_secret
+g_3605: NL? w_event
+g_3606: NL? w_fault
+g_3607: NL? w_test
+g_3608: NL? "|"
+g_3609: NL? "->"
+g_3610: NL? w_undo
+g_3611: NL? w_compensate
+g_3612: NL? w_requires
+g_3613: r_config_block_nn | ""
+g_3614: g_3613 s_3044_nn
+g_3615: g_3612 g_3042 | ""
+g_3616: g_3615 g_3614
+g_3617: g_3611 r_pure_expr_nn | ""
+g_3626: g_3617 g_3616
+g_3627: g_3610 g_3039 | ""
+g_3635: g_3627 g_3626
+g_3636: r__cache_clause_nn | ""
+g_3642: g_3636 g_3635
+g_3643: r__packages_clause_nn | ""
+g_3646: g_3643 g_3642
+g_3647: r__reaches_clause_nn | ""
+g_3650: g_3647 g_3646
+g_3651: r__derives_clause_nn | ""
+g_3654: g_3651 g_3650
+g_3655: g_3609 r_type__nn | ""
+g_3660: g_3655 g_3654
+g_3661: NL? ")"
+g_3662: g_3661 g_3660
+g_3665: s_678_nn g_3662
+g_3666: NL? "("
+g_3667: g_3666 g_3665
+g_3670: r__type_param_list_nn g_3667
 g_3671: NL? IDENT
 g_3672: g_3671 g_3670
-g_3674: NL? "["
-g_3675: NL? "="
-g_3676: g_3675 g_3502
-g_3677: g_3674 g_3209 | ""
-g_3678: g_3677 g_3676
-g_3679: NL? IDENT
-g_3680: g_3679 g_3678
-g_3682: NL? "["
-g_3683: NL? "="
-g_3684: g_3683 r_type__nn
-g_3685: g_3682 g_3209 | ""
-g_3686: g_3685 g_3684
-g_3687: NL? IDENT
+g_3673: g_3608 g_3031 | ""
+g_3674: g_3673 g_3672
+g_3675: NL? w_fn
+g_3676: g_3675 g_3674
+g_3679: s_3011_nn g_3676
+g_3680: r__reach_clause_nn | ""
+g_3682: g_3680 g_3679
+g_3683: r__capability_list_nn | ""
+g_3686: g_3683 g_3682
+g_3687: NL? w_pure | NL? w_acquire | NL? w_emission | NL? w_witnessed | NL? w_local
 g_3688: g_3687 g_3686
-g_3690: NL? "["
-g_3691: NL? IDENT
-g_3692: g_3691 r__type_suffix_nn
-g_3695: s_3334_nn g_3692
-g_3696: NL? "="
-g_3697: g_3696 g_3695
-g_3698: g_3690 g_3209 | ""
-g_3699: g_3698 g_3697
-g_3700: NL? IDENT
-g_3701: g_3700 g_3699
-g_3703: NL? "["
-g_3704: NL? "("
-g_3705: g_3704 g_3335 | ""
-g_3706: NL? IDENT
-g_3707: g_3706 g_3705
-g_3710: s_3334_nn g_3707
-g_3711: NL? "="
-g_3712: g_3711 g_3710
-g_3713: g_3703 g_3209 | ""
-g_3714: g_3713 g_3712
-g_3715: NL? IDENT
-g_3716: g_3715 g_3714
-g_3718: NL? "->"
-g_3719: NL? "="
-g_3720: g_3719 g_1962
-g_3721: r__cache_clause_nn | ""
-g_3724: g_3721 g_3720
-g_3725: r__ensures_clause_nn | ""
-g_3728: g_3725 g_3724
-g_3729: r__derives_clause_nn | ""
-g_3732: g_3729 g_3728
-g_3733: g_3718 r_type__nn | ""
-g_3738: g_3733 g_3732
-g_3739: NL? ")"
-g_3740: g_3739 g_3738
-g_3743: s_3362_nn g_3740
-g_3744: NL? "("
-g_3745: g_3744 g_3743
-g_3748: r__type_param_list_nn g_3745
-g_3749: NL? IDENT
-g_3750: g_3749 g_3748
-g_3752: NL? "->"
-g_3753: NL? "{"
-g_3754: g_3753 g_1178
-g_3755: r__cache_clause_nn | ""
-g_3758: g_3755 g_3754
-g_3759: r__ensures_clause_nn | ""
-g_3762: g_3759 g_3758
-g_3763: r__derives_clause_nn | ""
-g_3766: g_3763 g_3762
-g_3767: g_3752 r_type__nn | ""
-g_3772: g_3767 g_3766
-g_3773: NL? ")"
-g_3774: g_3773 g_3772
-g_3777: s_3362_nn g_3774
-g_3778: NL? "("
-g_3779: g_3778 g_3777
-g_3782: r__type_param_list_nn g_3779
-g_3783: NL? IDENT
-g_3784: g_3783 g_3782
-g_3786: NL? w_extern
-g_3787: NL? w_fn
-g_3788: NL? w_fn
-g_3789: NL? w_type
-g_3790: NL? w_type
-g_3791: NL? w_type
-g_3792: NL? w_type
-g_3793: NL? w_component
-g_3794: NL? w_service
-g_3795: NL? w_capability
-g_3796: NL? w_use
+g_3690: s_3235_nn g_216
+g_3691: NL? "{"
+g_3692: g_3691 g_3690
+g_3693: NL? IDENT
+g_3694: g_3693 g_3692
+g_3696: NL? "["
+g_3697: NL? "="
+g_3698: g_3697 g_3520
+g_3699: g_3696 g_3227 | ""
+g_3700: g_3699 g_3698
+g_3701: NL? IDENT
+g_3702: g_3701 g_3700
+g_3704: NL? "["
+g_3705: NL? "="
+g_3706: g_3705 r_type__nn
+g_3707: g_3704 g_3227 | ""
+g_3708: g_3707 g_3706
+g_3709: NL? IDENT
+g_3710: g_3709 g_3708
+g_3712: NL? "["
+g_3713: NL? IDENT
+g_3714: g_3713 r__type_suffix_nn
+g_3717: s_3352_nn g_3714
+g_3718: NL? "="
+g_3719: g_3718 g_3717
+g_3720: g_3712 g_3227 | ""
+g_3721: g_3720 g_3719
+g_3722: NL? IDENT
+g_3723: g_3722 g_3721
+g_3725: NL? "["
+g_3726: NL? "("
+g_3727: g_3726 g_3353 | ""
+g_3728: NL? IDENT
+g_3729: g_3728 g_3727
+g_3732: s_3352_nn g_3729
+g_3733: NL? "="
+g_3734: g_3733 g_3732
+g_3735: g_3725 g_3227 | ""
+g_3736: g_3735 g_3734
+g_3737: NL? IDENT
+g_3738: g_3737 g_3736
+g_3740: NL? "->"
+g_3741: NL? "="
+g_3742: g_3741 g_1962
+g_3743: r__cache_clause_nn | ""
+g_3746: g_3743 g_3742
+g_3747: r__ensures_clause_nn | ""
+g_3750: g_3747 g_3746
+g_3751: r__derives_clause_nn | ""
+g_3754: g_3751 g_3750
+g_3755: g_3740 r_type__nn | ""
+g_3760: g_3755 g_3754
+g_3761: NL? ")"
+g_3762: g_3761 g_3760
+g_3765: s_3380_nn g_3762
+g_3766: NL? "("
+g_3767: g_3766 g_3765
+g_3770: r__type_param_list_nn g_3767
+g_3771: NL? IDENT
+g_3772: g_3771 g_3770
+g_3774: NL? "->"
+g_3775: NL? "{"
+g_3776: g_3775 g_1178
+g_3777: r__cache_clause_nn | ""
+g_3780: g_3777 g_3776
+g_3781: r__ensures_clause_nn | ""
+g_3784: g_3781 g_3780
+g_3785: r__derives_clause_nn | ""
+g_3788: g_3785 g_3784
+g_3789: g_3774 r_type__nn | ""
+g_3794: g_3789 g_3788
+g_3795: NL? ")"
+g_3796: g_3795 g_3794
+g_3799: s_3380_nn g_3796
+g_3800: NL? "("
+g_3801: g_3800 g_3799
+g_3804: r__type_param_list_nn g_3801
+g_3805: NL? IDENT
+g_3806: g_3805 g_3804
+g_3808: NL? w_extern
+g_3809: NL? w_fn
+g_3810: NL? w_fn
+g_3811: NL? w_type
+g_3812: NL? w_type
+g_3813: NL? w_type
+g_3814: NL? w_type
+g_3815: NL? w_component
+g_3816: NL? w_service
+g_3817: NL? w_capability
+g_3818: NL? w_use
 IDENT: /[A-Za-z_][A-Za-z0-9_]*/ & ~/(acquire|after|as|assert|async|await|break|commutative|compensate|component|config|continue|effect|else|emission|emit|every|extern|fail|false|fn|for|handoff|hole|idempotent|if|in|intercept|isolate|let|match|null|of|provide|provides|pub|pure|realm|requires|return|service|spawn|subscribe|test|true|try|type|undo|use|var|verified|while|with)/
 keyword: w_acquire | w_after | w_as | w_assert | w_async | w_await | w_break | w_commutative | w_compensate | w_component | w_config | w_continue | w_effect | w_else | w_emission | w_emit | w_every | w_extern | w_fail | w_false | w_fn | w_for | w_handoff | w_hole | w_idempotent | w_if | w_in | w_intercept | w_isolate | w_let | w_match | w_null | w_of | w_provide | w_provides | w_pub | w_pure | w_realm | w_requires | w_return | w_service | w_spawn | w_subscribe | w_test | w_true | w_try | w_type | w_undo | w_use | w_var | w_verified | w_while | w_with
 // a word literal, or a longer word that ends the parse here
@@ -1900,6 +1910,7 @@ w_on_failure: "on_failure" | WORD NEVER
 w_on_tie: "on_tie" | WORD NEVER
 w_open: "open" | WORD NEVER
 w_over: "over" | WORD NEVER
+w_packages: "packages" | WORD NEVER
 w_pause: "pause" | WORD NEVER
 w_pinned: "pinned" | WORD NEVER
 w_place: "place" | WORD NEVER
