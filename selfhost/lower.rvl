@@ -31862,11 +31862,22 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (!ae.ok) { return cir_fail(ts, i) }
     let safe = safe_name(name, sc, hostSc)
     let sc2 = cir_bind_scope(sc, name, value_ty(acq.e, cenv_ir(cx, sc)), safe)
+    // `replay(<n>)` on a stream source (item 130 §4.5, `_lower_replay_decl`):
+    // the provider's last-n declaration, written on the acquire node and last
+    // on the step. Only `Stream.source` holds a backlog; any other acquisition,
+    // and the durable `replay(from: …)` spelling, keep refusing here.
+    let isRep = ati(ts, acq.i, "replay") && atk(ts, acq.i + 1, "(")
+      && atk(ts, acq.i + 2, "int") && atk(ts, acq.i + 3, ")")
+    if (isRep && !str_has(ae.js, "\"fn\": \"Stream.source\"")) { return cir_fail(ts, i) }
+    let ui = isRep ? acq.i + 4 : acq.i
+    let repN = isRep ? match tkc(ts, acq.i + 2).text.to_int() { Some(v) => v, None => 0 - 1 } : 0 - 1
+    if (isRep && repN < 0) { return cir_fail(ts, i) }
+    let repJs = isRep ? "{\"count\": ".concat(repN.to_str()).concat("}") : ""
     // a bound WITNESSED acquisition (`_lower_effect_step`'s witnessed arm): no
     // site `undo`, so the step is `step, acquire, bind` and the extern's
     // declared inverse is registered by the accumulator, not the site
-    if (!atw(ts, acq.i, "undo")) {
-      if (!is_witnessed_acq(acq.e, cx)) { return cir_fail(ts, i) }
+    if (!atw(ts, ui, "undo")) {
+      if (isRep || !is_witnessed_acq(acq.e, cx)) { return cir_fail(ts, i) }
       let wstep00 = "{\"step\": \"let-effect\", \"acquire\": ".concat(ae.js)
         .concat(", \"bind\": ").concat(jstr(safe)).concat("}")
       // `verified` is written after `bind` and before `async`, as the
@@ -31881,20 +31892,26 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     // later `name.<verb>(…)` is a `call` and not a stdlib builtin.
     let hostSc2 = starts_with(ae.js, "{\"kind\": \"host\"")
       ? hostSc.push(name) : hostSc
-    let und = expr_at(ts, acq.i + 1)
+    let und = expr_at(ts, ui + 1)
     if (is_bad(und.e)) { return cir_fail(ts, i) }
-    let ue = cir_expr(und.e, sc2, hostSc2, cx_at(cx, tkc(ts, acq.i + 1).line))
+    let ue = cir_expr(und.e, sc2, hostSc2, cx_at(cx, tkc(ts, ui + 1).line))
     if (!ue.ok) { return cir_fail(ts, i) }
-    let step0 = "{\"step\": \"let-effect\", \"acquire\": ".concat(ae.js)
+    // the reference writes the replay declaration onto the acquire node as its
+    // last key after the step is built, so it rides in the step's `acquire`
+    let aeR = isRep ? ae.js.slice(0, ae.js.length() - 1).concat(", \"replay\": ").concat(repJs).concat("}") : ae.js
+    let step0 = "{\"step\": \"let-effect\", \"acquire\": ".concat(aeR)
       .concat(", \"undo\": ").concat(ue.js).concat(", \"bind\": ").concat(jstr(safe)).concat("}")
     let inv = site_effect_inverse(acq.e, ae.js, und.e, ue.js,
-      hostSc2, cx_at(cx, tkc(ts, acq.i + 1).line))
+      hostSc2, cx_at(cx, tkc(ts, ui + 1).line))
     // the reference writes `mode` after `async` and before `inverse`; an owned
     // acquisition carries no `mode` and keeps its existing key order
     let stepA = isAsync ? step_async(step0) : step0
     let stepM = stepA.slice(0, stepA.length() - 1).concat(", \"mode\": \"shared\"}")
     let step1 = with_inverse(step0, inv)
-    let step = isShared ? with_inverse(stepM, inv) : (isAsync ? step_async(step1) : step1)
+    let stepI = isShared ? with_inverse(stepM, inv) : (isAsync ? step_async(step1) : step1)
+    // the provider's replay declaration is the step's LAST key (set after
+    // `_site_effect_inverse`), present only when declared
+    let step = isRep ? stepI.slice(0, stepI.length() - 1).concat(", \"replay\": ").concat(repJs).concat("}") : stepI
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, und.i, end, cx, provs, sc2, hostSc2, nacc)
   }

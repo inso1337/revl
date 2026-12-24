@@ -2239,6 +2239,22 @@ def test_native_ir_lowers_an_effect_shared_acquisition(lower_to_ir):
     assert native == reference
 
 
+# A provider-side `replay(n)` on a stream source (item 130 §4.5): the reference
+# writes `{"count": n}` on the acquire node and as the step's last key.
+_SOURCE_REPLAY_SOURCE = """component C {
+  let src = effect Stream.source() replay(4) undo src.close()
+}
+"""
+
+
+def test_native_ir_lowers_a_source_replay_declaration(lower_to_ir):
+    reference = compile_source(_SOURCE_REPLAY_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_SOURCE_REPLAY_SOURCE))["components"][0]
+    assert reference["body"][0].get("replay") == {"count": 4}
+    assert "body" in native, native.get("unlowered")
+    assert native == reference
+
+
 def test_native_ir_lowers_a_bound_witnessed_effect(lower_to_ir):
     reference = compile_source(_BOUND_WITNESSED_SOURCE)["components"][0]
     native = json.loads(lower_to_ir(_BOUND_WITNESSED_SOURCE))["components"][0]
