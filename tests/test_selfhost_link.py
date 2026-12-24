@@ -151,6 +151,8 @@ PRODUCER_GAPS: dict[str, str] = {
     "stdlib/asset.rvl": "/externs[0]",
     "stdlib/channel.rvl": "/",
     "stdlib/socket.rvl": "/services/Wire/methods/take/capabilities",
+    # lower.rvl leaves out every test after an extern (#4317)
+    "tests/rvl/recover_seqless.rvl": "/",
     "tests/fixtures/gate_used_module_service/ok_crossing_used_service_3640.rvl":
         "/services/Beat/methods/beat/capabilities",
 }
