@@ -52,9 +52,12 @@ same three-way input, and you pass exactly one form:
 - `files` - an array of `.rvl` paths, absolute or relative. A relative path
   resolves against the operator's sanctioned root(s), not the server's cwd; an
   absolute one outside every root is refused.
-- `modules` - in-memory sources for `use` imports, keyed by the path the import
-  names, so a multi-module candidate is checked without touching the
-  filesystem.
+- `files` are compiled together in the order given and share one namespace,
+  as `revl compile a.rvl b.rvl` does.
+- `modules` - in-memory sources keyed by path: the text of a `use` import,
+  keyed by the path the import names, or of a `files` entry, keyed by that
+  entry. So a multi-module candidate, or several files compiled together
+  without `use`, is checked without touching the filesystem.
 
 Verbs marked "defaults to the loaded session" may be called with none of these,
 in which case they act on the composition the server already holds.
