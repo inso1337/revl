@@ -1828,6 +1828,22 @@ class CeilingExceeded(RuntimeError):
         self.observed = observed
         self.component = component
         where = f" in component {component!r}" if component else ""
+        # issue #2845: the refusal carries the repair beside the diagnosis.
+        # The minimal edit is the declaration's: raise this one limit to the
+        # observed spend, or spend less per activation (one activation is the
+        # unit a ceiling bounds, docs/design/260 §3).
+        unit = {"calls": "crossings", "size": "payload bytes",
+                "time": "milliseconds"}.get(kind, kind)
+        self.repair = {
+            "target": f"the `{kind}` ceiling of `{capability}`"
+                      + (f" in component `{component}`" if component else ""),
+            "edit": (f"raise the declared `{kind}` ceiling on `{capability}` "
+                     f"from {limit} to at least {observed}, or make one "
+                     f"activation spend at most {limit} {unit} on it"),
+            "reason": (f"a declared {kind} ceiling bounds what one activation "
+                       f"may spend on a capability, and this one would have "
+                       f"spent {observed} against {limit}"),
+        }
         super().__init__(
             f"declared {kind} ceiling {limit} on `{capability}` exceeded: "
             f"observed {observed}{where}")
@@ -1862,6 +1878,18 @@ class CeilingCapsMissing(RuntimeError):
     def __init__(self, capabilities: "tuple") -> None:
         self.capabilities = tuple(capabilities)
         named = ", ".join(f"`{spelling}`" for spelling in self.capabilities)
+        # issue #2845: the refusal carries the repair beside the diagnosis. A
+        # missing spelling is an emitter wiring defect, so the repair is a
+        # re-emit with the current emitter rather than an edit to the source.
+        self.repair = {
+            "target": f"the emitted crossing of a callee declaring {named}",
+            "command": ("re-emit the program with this checkout's emitter "
+                        "(`revl build` or `revl_load` again) so the crossing "
+                        "passes its declared capability spellings"),
+            "reason": ("a callee that declares a ceiling must reach the "
+                       "runtime seam with its capability spellings, or the "
+                       "crossing would run unmetered"),
+        }
         super().__init__(
             f"declared ceiling(s) {named} reached the runtime seam with no "
             f"capability spellings; refusing to fire an unmetered crossing")
