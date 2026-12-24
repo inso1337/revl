@@ -135,13 +135,13 @@ memory_mib = 2048
 outbound_network = "forbidden"
 ```
 
-- **`memory_mib`** (checked at plan time) — refused when the process names no
+- **`memory_mib`** (checked at plan time): refused when the process names no
   `target`, when its target declares no `memory_mib`, or when the demand
   exceeds the declared figure; the refusal names the process and the target. A
   constraint the target cannot report is refused, not assumed met. The figure
   is a declared capacity, as a model host's `[[processes.<p>.devices]]`
   `memory_mib` is; nothing measures it at run time.
-- **`outbound_network = "forbidden"`** (checked at plan time) — refused on a
+- **`outbound_network = "forbidden"`** (checked at plan time): refused on a
   process this placement gives a network: it offers the `net` capability, a
   component placed there requires `net` in `[capabilities]`, its sandbox grants
   `net = "all"`, it serves at an `address`, or it consumes a key from a process

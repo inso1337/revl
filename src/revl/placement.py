@@ -4747,12 +4747,8 @@ def run_placement(files, placement_path: str, once: bool = False,
     if tee_problem:
         return abort(tee_problem)
 
-    # --- general placement constraints (first slice: `memory_mib` against a
-    # target's declared capacity, `outbound_network`): a process may state what
-    # it needs of its target, and an unsatisfied or unreportable constraint is
-    # refused here, before anything spawns, naming the process and the target.
-    # Purely additive: a placement with no `[targets]` and no `constraints`
-    # table is a no-op here.
+    # --- general placement constraints (`memory_mib`, `outbound_network`):
+    # refused before anything spawns; a no-op without them (see the helper).
     constraint_problem = placement_constraint_diagnostic(placement, ir)
     if constraint_problem:
         return abort(constraint_problem)
