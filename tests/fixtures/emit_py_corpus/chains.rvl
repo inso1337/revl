@@ -141,6 +141,16 @@ fn inlined16(x: Float) -> Float {
 fn shown(x: Float) -> Str {
   return `${x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x} and ${x * x / x * x / x * x / x * x / x * x / x * x / x * x / x * x / x * x}`
 }
+// A Bool chain in a template prints `true`, at any length (issue #4266).
+fn told16(p: Bool, q: Bool) -> Str {
+  return `${p && q && p && q && p && q && p && q && p && q && p && q && p && q && p && q} ${p || q || p || q || p || q || p || q || p || q || p || q || p || q || p || q}`
+}
+fn told17(p: Bool, q: Bool) -> Str {
+  return `${p && q && p && q && p && q && p && q && p && q && p && q && p && q && p && q && p} ${p || q || p || q || p || q || p || q || p || q || p || q || p || q || p || q || p}`
+}
+fn told_compared(a: Int, b: Int) -> Str {
+  return `${a + b + a + b + a + b + a + b + a + b + a + b + a + b + a + b + a + b == b}`
+}
 // The Int -> Float marker on the head of a chain, and on a step in its middle,
 // where it ends the spine: too few operators are left above it at 15.
 fn widened_head(a: Int, b: Int, x: Float) -> Bool {
@@ -177,6 +187,7 @@ service Runs {
   fn mix(a: Int, b: Int) -> Int
   fn bits(a: Int32, b: Int32) -> Int32
   fn same(a: Bool, b: Bool) -> Bool
+  fn told(p: Bool, q: Bool) -> Str
   fn near(a: Int, b: Int, x: Float) -> Bool
   fn other(o: Opt[Int], a: Int) -> Int
 }
@@ -188,6 +199,7 @@ component Runner provides runs: Runs {
     fn mix(a, b) = (((((((((((((((a + b) * 3) - b) % 3) + b) * 3) - b) % 3) + b) * 3) - b) % 3) + b) * 3) - b) % 3
     fn bits(a, b) = (((((((((((((((a & b) | b) ^ b) >> b) << b) & b) | b) ^ b) >> b) << b) & b) | b) ^ b) >> b) << b) & b
     fn same(a, b) = a == b != b == b != b == b != b == b != b == b != b == b != b == b != b == b != b == b
+    fn told(p, q) = `${p || q || p || q || p || q || p || q || p || q || p || q || p || q || p || q || p}`
     fn near(a, b, x) = x == a % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b
     fn other(o, a) = (o ?? a) * (o ?? a) % a * (o ?? a) % a * (o ?? a) % a * (o ?? a) % a * (o ?? a) % a * (o ?? a) % a * (o ?? a) % a * (o ?? a) % a
   }

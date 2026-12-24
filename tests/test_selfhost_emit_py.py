@@ -602,20 +602,38 @@ def test_selfhosted_emitter_output_is_executable_python(emitted, reference):
     )
 
 
-@pytest.mark.parametrize("op, params, want", [
-    ("/", "x: Float", 2.0 ** -119),
-    ("%", "x: Float", 0.0),
-    ("==", "x: Bool", True),
-])
-def test_a_120_operator_chain_from_the_port_loads_and_runs(emitted, op, params, want):
-    """issue #4248: the port nested one bracket per operand for these chains,
-    and CPython refused the `/` one with `too many nested parentheses`."""
-    ty = params.split(": ")[1]
-    src = f"fn chain({params}) -> {ty} = " + f" {op} ".join(["x"] * 121) + "\n"
+def _run_chain(emit, source, *args):
     namespace: dict = {}
-    text = emitted["emit_py_src"](compile_source(src, "chain_4248.rvl"))
-    exec(compile(text, "chain_4248.py", "exec"), namespace)
-    assert namespace["chain"](ty == "Bool" or 2.0) == want
+    exec(compile(emit(compile_source(source, "chain.rvl")), "chain.py", "exec"), namespace)
+    return namespace["chain"](*args)
+
+
+@pytest.mark.parametrize("operands, ty, arg, want", [
+    pytest.param("x" + " / x" * 120, "Float", 2.0, 2.0 ** -119, id="div-120"),
+    pytest.param("x" + " % 13 % 11 % 7" * 80, "Int", -1000, -1, id="rem-240"),
+    pytest.param("x" + " == x" * 240, "Bool", True, True, id="eq-240"),
+])
+def test_a_long_chain_from_the_port_loads_and_runs(emitted, operands, ty, arg, want):
+    """issue #4248: nested, CPython refuses each of these with `too many nested
+    parentheses`; `/` at about 100 operators, the other two at 200."""
+    source = f"fn chain(x: {ty}) -> {ty} = {operands}\n"
+    assert _run_chain(emitted["emit_py_src"], source, arg) == want
+
+
+# issue #4266: the `chain` node dropped the `interp_type` of the operator it
+# replaced, so from 17 operands on a template printed python's `True`. The
+# 16-operand cases (no chain node) and the compared one (its head stays a `bin`)
+# never lost it: they pin the shapes beside the one that did.
+@pytest.mark.parametrize("side", ["reference", "port"])
+@pytest.mark.parametrize("shape", [
+    f"{op}-{n}" for op in ("&&", "||") for n in (16, 17, 40)] + ["compared"])
+def test_a_bool_chain_in_a_template_prints_the_revl_spelling(emitted, reference, side, shape):
+    emit = reference.emit if side == "reference" else emitted["emit_py_src"]
+    op, _, n = shape.partition("-")
+    text = f" {op} ".join(["p"] * int(n)) if n else "p" + " == p" * 20
+    source = "fn chain(p: Bool) -> Str { return `${" + text + "}` }\n"
+    assert _run_chain(emit, source, True) == "true"
+    assert _run_chain(emit, source, False) == "false"
 
 
 def test_selfhosted_emitter_optional_chains_run(emitted):

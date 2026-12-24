@@ -949,9 +949,13 @@ pub fn flatten_chains(node: Any) -> Any {
   return fields
 }
 
-// The `chain` node of a spine. The head's `widen` marker moves onto it, and a
-// comparison at the head stays a `bin` over the chain, so `assert <sum> == n`
-// still reads its two operands off that node.
+// Is `key` one a step keeps (`_CHAIN_STEP_KEYS`)? Any other key on a `bin` node
+// says something about the whole value (`widen`, `interp_type`), so it moves
+// to the `chain` node, which stands where the head stood (issue #4266).
+fn is_step_key(key: Str) -> Bool { return key == "kind" || key == "op" || key == "operands" }
+
+// The `chain` node of a spine. A comparison at the head stays a `bin` over the
+// chain, so `assert <sum> == n` still reads its two operands off that node.
 fn chain_node(spine: List[Any]) -> Any {
   let head = spine[spine.length() - 1]
   let compared = is_cmp_op(node_op(head))
@@ -961,17 +965,19 @@ fn chain_node(spine: List[Any]) -> Any {
   while (i < count) {
     var step: Map[Str, Any] = Map.empty()
     for (key of value_keys(spine[i])) {
-      if (key != "left" && key != "widen") { step = step.set(key, flatten_chains(value_field(spine[i], key))) }
+      if (is_step_key(key)) { step = step.set(key, value_field(spine[i], key)) }
     }
+    step = step.set("right", flatten_chains(value_field(spine[i], "right")))
     steps = steps.push(step)
     i += 1
   }
   var chain: Map[Str, Any] = Map.empty()
-  chain = chain.set("kind", "chain").set("leaf", flatten_chains(value_field(spine[0], "left"))).set("steps", steps)
-  if (!compared) {
-    let widen = value_field(head, "widen")
-    return value_is_null(widen) ? chain : chain.set("widen", widen)
+  let top = spine[count - 1]
+  for (key of value_keys(top)) {
+    if (!is_step_key(key) && key != "left" && key != "right") { chain = chain.set(key, value_field(top, key)) }
   }
+  chain = chain.set("kind", "chain").set("leaf", flatten_chains(value_field(spine[0], "left"))).set("steps", steps)
+  if (!compared) { return chain }
   var over: Map[Str, Any] = Map.empty()
   for (key of value_keys(head)) {
     over = over.set(key, key == "left" ? chain : flatten_chains(value_field(head, key)))
