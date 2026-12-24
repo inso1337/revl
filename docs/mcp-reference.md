@@ -115,18 +115,27 @@ A composition loaded from `files` is edited and swapped by name directly, and
 the server holds its text from the load on (issue #1842), so neither needs a
 load remedy.
 
-**The answer envelope (revl_check, revl_apply_repair, revl_test_run).** The
-verbs converted by issue #2858 answer in one envelope, additive to every key
-they returned before:
+**The answer envelope (MCP verbs and CLI `--json`).** The MCP verbs converted
+by issue #2858 and the CLI `--json` answers named below answer in one envelope,
+additive to every key they returned before. This table is generated from
+`revl.answer` by `python3 tools/docgen.py --write`:
 
+<!-- docgen:answer-envelope begin -->
 | field | meaning |
 | ----- | ------- |
 | `ok` | did the call answer at all (this one is on every verb) |
 | `verdict` | `passed`, `failed` or `refused` |
-| `payloadKey` | the key in the same answer that carries the verb's substance: `selfCheck` for `revl_check`, `repaired` for `revl_apply_repair`, `tests` for `revl_test_run` |
-| `refusal` | present when `verdict` is `refused`: `code`, `category`, `message`, `location`, `repair` |
-| `payloadKey` | the key in the same answer that carries the verb's substance: `selfCheck` for `revl_check`, `tests` for `revl_test_run` |
+| `payloadKey` | the key in the same answer that carries the verb's substance (the table below names it per verb) |
 | `refusal` | present when `verdict` is `refused`: `code`, `category`, `message`, `location`, `repair`, and `plain` when the refusing diagnostic has one |
+
+| answer | surface | `payloadKey` |
+| ------ | ------- | ------------ |
+| `revl_apply_repair` | MCP | `repaired` |
+| `revl_check` | MCP | `selfCheck` |
+| `revl_test_run` | MCP | `tests` |
+| `revl explain --json` | CLI | `code` |
+| `revl query --json` | CLI | `query` |
+<!-- docgen:answer-envelope end -->
 
 `failed` is a verdict about what was checked: the call ran, and the composition
 did not compile (so `diagnostics` and `selfCheck` explain it) or the suite had a

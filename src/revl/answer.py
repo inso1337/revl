@@ -212,6 +212,21 @@ def cli_envelope(command: str, payload, refusal_code: str | None = None):
     return answer
 
 
+#: The envelope's own fields, in the order the documentation lists them, and
+#: what each one says. `docs/mcp-reference.md` renders its envelope table from
+#: this tuple and `PAYLOAD_KEYS`/`CLI_PAYLOAD_KEYS` (`tools/docgen.py`), so the
+#: documented schema is byte-checked against the one the answers carry.
+ENVELOPE_FIELDS: tuple[tuple[str, str], ...] = (
+    ("ok", "did the call answer at all (this one is on every verb)"),
+    ("verdict", "`passed`, `failed` or `refused`"),
+    ("payloadKey", "the key in the same answer that carries the verb's "
+                   "substance (the table below names it per verb)"),
+    ("refusal", "present when `verdict` is `refused`: `code`, `category`, "
+                "`message`, `location`, `repair`, and `plain` when the "
+                "refusing diagnostic has one"),
+)
+
+
 class UnknownRefusalCode(KeyError):
     """A refusal code no `REFUSALS` entry defines.
 
