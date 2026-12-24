@@ -377,7 +377,14 @@ def _env_contract_problem(ir: dict, env: dict, config: dict) -> str | None:
             )
         return None
     name = boot["name"]
-    problems: list[str] = []
+    # issue #4253: `null` or a table where the declared type takes none, for the
+    # types `_contract_violations` has no check for
+    from .composition import config_misfit  # noqa: PLC0415
+    problems: list[str] = [
+        f'"{f["name"]}" is declared {f.get("type")} and the injected value is not'
+        for f in boot.get("config") or []
+        if f["name"] in env and f.get("type") not in _ENV_TYPE_CHECKS
+        and config_misfit(env[f["name"]], f.get("type"), ir.get("types"))]
     # rule 1 — one door.
     if config.get(name):
         problems.append(
@@ -3063,6 +3070,10 @@ class _Driver:
         try:
             ir = compile_files(files)
             refuse_admission(ir)  # a hole may not reach a live generation
+            from .composition import unfit_config  # noqa: PLC0415
+            unfit = unfit_config(ir, self.config, "<--config>")
+            if unfit is not None:  # issue #4253: an edit can retype a field
+                raise unfit
             problem = _required_config_problem(ir, self.config)
             if problem is not None:
                 # a new/changed requirement the host's config cannot meet is

@@ -76,6 +76,7 @@ from .deploy import (ADMISSION_PEER_BOUND, ADMISSION_SEALED,
                      REPLAY_WINDOW_PER_PEER, SeamAdmission,
                      render_seam_admissions)
 from .compiler import compile_files
+from .composition import unfit_config
 from .distribute import distributability
 from .errors import RevlError
 from .peer_offer import PlacementSlot, offer_admission, offer_eligible
@@ -2185,7 +2186,7 @@ def seam_readmission(files, running_ir: dict, component: str, backend: str,
 
 
 def swap_admission(files, running_ir: dict, component: str, backend: str,
-                   from_backend: str | None = None):
+                   from_backend: str | None = None, config: dict | None = None):
     """Admit a candidate provider for `component`, re-hosted on `backend`,
     against the *running* manifest. Returns ``(candidate_ir, None)`` when the
     swap is admissible, or ``(None, diagnostic)`` when it is refused — in which
@@ -2225,6 +2226,11 @@ def swap_admission(files, running_ir: dict, component: str, backend: str,
                                   replacing=(component,))
     except RevlError as exc:
         return None, str(exc)
+    # issue #4253: an edit can retype a field, so the placement's `[config]`
+    # is held to the candidate's declarations as it was to the running ones
+    unfit = unfit_config(candidate, config, "<placement>")
+    if unfit is not None:
+        return None, str(unfit)
 
     running_comp = next((c for c in running_ir.get("components") or []
                          if c.get("name") == component), None)
@@ -4365,6 +4371,23 @@ def _estop_halt_report(record: dict, latch: str, roster: dict,
     return "\n".join(lines)
 
 
+def _placed_components(processes: dict, components: dict) -> tuple[dict, str | None]:
+    """`(component -> process, problem)`: every component in exactly one process."""
+    placed: dict[str, str] = {}
+    for pname, pconf in processes.items():
+        for cname in pconf.get("components") or []:
+            if cname not in components:
+                return placed, f"process {pname!r} lists unknown component {cname!r}"
+            if cname in placed:
+                return placed, (f"component {cname!r} is placed in both "
+                                f"{placed[cname]!r} and {pname!r}")
+            placed[cname] = pname
+    unplaced = [c for c in components if c not in placed]
+    if unplaced:
+        return placed, f"components not placed in any process: {', '.join(unplaced)}"
+    return placed, None
+
+
 def run_placement(files, placement_path: str, once: bool = False,
                   estop_latch: str | None = None, wal: str | None = None,
                   providers: str | None = None) -> int:
@@ -4417,20 +4440,12 @@ def run_placement(files, placement_path: str, once: bool = False,
 
     components = {c["name"]: c for c in ir.get("components") or []}
 
-    placed: dict[str, str] = {}
-    for pname, pconf in processes.items():
-        for cname in pconf.get("components") or []:
-            if cname not in components:
-                print(f"error: process {pname!r} lists unknown component {cname!r}", file=sys.stderr)
-                return 1
-            if cname in placed:
-                print(f"error: component {cname!r} is placed in both {placed[cname]!r} and {pname!r}",
-                      file=sys.stderr)
-                return 1
-            placed[cname] = pname
-    unplaced = [c for c in components if c not in placed]
-    if unplaced:
-        print(f"error: components not placed in any process: {', '.join(unplaced)}", file=sys.stderr)
+    # issue #4253: a config value the field cannot take is refused here too,
+    # before any process is spawned
+    placed, problem = _placed_components(processes, components)
+    problem = problem or unfit_config(ir, config, placement_path)
+    if problem:
+        print(f"error: {problem}", file=sys.stderr)
         return 1
 
     # runtimes before processes: an unrunnable backend is a diagnostic here,
@@ -5848,7 +5863,7 @@ def run_placement(files, placement_path: str, once: bool = False,
 
         # --- admission gate: refuse without touching the running composition
         candidate, error = swap_admission(files, ir, component, to_backend,
-                                          from_backend=backends.get(old))
+                                          from_backend=backends.get(old), config=config)
         if error is not None:
             for i, text in enumerate(error.splitlines()):
                 print(f"  {'swap refused:' if i == 0 else '             '} {text}", flush=True)

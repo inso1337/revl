@@ -958,6 +958,9 @@ jobs:
       - run: sh backends/python/setup.sh
       - run: cd backends/python && .venv/bin/pytest -q
       - run: cd backends/python && .venv/bin/python demo.py
+      # Issue #4253: the host config check on every route to a boot. A revl test
+      # file; its session tests start components, so it needs this venv.
+      - run: backends/python/.venv/bin/python -m revl test tests/rvl/host_config_check.rvl --backend py
       # Issue #3959: the demo/ programs must RUN on their target tier, not
       # merely typecheck — the ts acceptance demo sat wrong for months because
       # nothing executed it. Each step below exits non-zero on a failed check,

@@ -106,6 +106,13 @@ declared cases and the runtime rebuilds the case instance, so `config.c ==
 Green` compares like with like. Any other shape for a variant field is refused
 at load, naming the field and the declared type (issue #3595).
 
+`null` fits only an `Opt` (or `Unit`) field, and a table only a `Map`, a record,
+or a variant or `Result` as its wire tag; list elements, map values, record
+fields and payloads are held to their own types. This holds on every route:
+`--config`, `--env`, a placement's `[config]`, a row, a swap and a `--watch`
+reload. The refusal spells what was supplied as a type (`List[null]`, `table`)
+and never prints a value or a map key.
+
 ## Addressing: two spellings, both exact
 
 ```revl sketch
