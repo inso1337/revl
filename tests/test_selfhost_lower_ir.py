@@ -2427,6 +2427,28 @@ def test_native_ir_steps_over_a_route_model_block(lower_to_ir):
     assert native == reference, (json.dumps(native), json.dumps(reference))
 
 
+# `emit <call> with <a>` (item 246): the crossing an approval minted in the
+# activation body gates. The issue could not probe it natively until the
+# approval itself lowered; this pins the `with` edge against the reference.
+_EMIT_WITH_SOURCE = """extern emission[pay] fn charge(n: Int) -> Int requires approval = @py {
+    return 1
+}
+service O { fn ping() -> Int }
+component C provides o: O {
+  let a = await approval[pay] { reason: "p" }
+  emit charge(1) with a
+  provide o { fn ping() = 1 }
+}
+"""
+
+
+def test_native_ir_lowers_an_emit_with_an_approval(lower_to_ir):
+    reference = compile_source(_EMIT_WITH_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_EMIT_WITH_SOURCE))["components"][0]
+    assert "body" in native, (native.get("unlowered"), json.dumps(reference["body"]))
+    assert native == reference, (json.dumps(native["body"]), json.dumps(reference["body"]))
+
+
 def test_native_ir_lowers_a_bound_witnessed_effect(lower_to_ir):
     reference = compile_source(_BOUND_WITNESSED_SOURCE)["components"][0]
     native = json.loads(lower_to_ir(_BOUND_WITNESSED_SOURCE))["components"][0]

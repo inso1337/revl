@@ -30643,6 +30643,21 @@ fn cir_emit_step(ts: List[Token], lo: Int, cx: CCtx, sc: List[Bind], hostSc: Lis
     }
     nx = cmp.i
   }
+  // `emit <call> with <a>` (item 246, `_lower_emit_approval`): the edge names
+  // the capability the approval value's `Approval[C]` type was minted for,
+  // written after `compensate` as the reference sets `step["approval"]`. Only
+  // a plain name bound at an `Approval[C]` type is read; anything else refuses.
+  if (atw(ts, nx, "with") && atk(ts, nx + 1, "ident")) {
+    let an = tkc(ts, nx + 1).text
+    let aty = tenv_get(sc, an)
+    if (!starts_with(aty, "Approval[") || aty.slice(aty.length() - 1, aty.length()) != "]") { return { ok: false, js: "", i: lo } }
+    let ae = cir_expr(Var(an), sc, hostSc, cx_at(cx, tkc(ts, nx + 1).line))
+    if (!ae.ok) { return { ok: false, js: "", i: lo } }
+    let capW = aty.slice(9, aty.length() - 1)
+    step = step.concat(", \"approval\": {\"capability\": ").concat(jstr(capW))
+      .concat(", \"expr\": ").concat(ae.js).concat("}")
+    nx = nx + 2
+  }
   return { ok: true, js: step.concat("}"), i: nx }
 }
 
