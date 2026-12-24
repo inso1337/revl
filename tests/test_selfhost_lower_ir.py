@@ -2296,6 +2296,25 @@ def test_native_ir_lowers_a_witnessed_service_operation(lower_to_ir, shape):
     assert native == reference
 
 
+# `requires feed: Stream[E] replay(4)` (item 130 §6c): the required stream's
+# provider-side declaration, written under the component's `stream_replay` key
+# keyed by the require key; the native header reader skipped the clause.
+_REQUIRED_REPLAY_SOURCE = """event Tick(key: id) { id: Str, at: Int }
+component C requires feed: Stream[Tick] replay(4) {
+  let sub = subscribe feed undo sub.close()
+  await sub.next()
+}
+"""
+
+
+def test_native_ir_carries_a_required_stream_replay(lower_to_ir):
+    reference = compile_source(_REQUIRED_REPLAY_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_REQUIRED_REPLAY_SOURCE))["components"][0]
+    assert reference.get("stream_replay") == {"feed": {"count": 4}}
+    assert "body" in native, native.get("unlowered")
+    assert native == reference
+
+
 def test_native_ir_lowers_a_bound_witnessed_effect(lower_to_ir):
     reference = compile_source(_BOUND_WITNESSED_SOURCE)["components"][0]
     native = json.loads(lower_to_ir(_BOUND_WITNESSED_SOURCE))["components"][0]

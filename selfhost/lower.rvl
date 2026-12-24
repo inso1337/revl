@@ -32414,6 +32414,10 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
   var j = i + 2
   var reqs: List[Bind] = []
   var provs: List[Bind] = []
+  // item 130 §6c: `requires <k>: Stream[T] replay(<n>)`, the provider-side
+  // last-n declaration a required stream states (`_lower_required_replay_decls`),
+  // as key -> count text; the reference writes it under `stream_replay`
+  var reps: List[Bind] = []
   while (atw(ts, j, "requires") || atw(ts, j, "provides")) {
     let isReq = atw(ts, j, "requires")
     var k = j + 1
@@ -32434,6 +32438,12 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
                      ty: rt.ok ? rt.ty : tkc(ts, k + kl + 1).text }
         if (isReq) { reqs = reqs.push(pair) } else { provs = provs.push(pair) }
         k = rt.ok ? rt.i : k + kl + 2
+        if (isReq && ati(ts, k, "replay") && atk(ts, k + 1, "(")
+            && atk(ts, k + 2, "int") && atk(ts, k + 3, ")")) {
+          let rn = match tkc(ts, k + 2).text.to_int() { Some(v) => v, None => 0 - 1 }
+          if (rn > 0) { reps = reps.push({ name: pair.name, ty: rn.to_str() }) }
+          k = k + 4
+        }
       } else { k += 1 }
     }
     j = k
@@ -32480,6 +32490,19 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
     js = js.concat(", \"unlowered\": ").concat(jstr(unlowered_body(bodyRes)))
   } else {
     if (!iceptRes.ok) { js = js.concat(", \"unlowered\": ").concat(jstr("its `intercept` metadata")) }
+  }
+  // item 130 §4.5/§6c: the required streams' replay declarations, after
+  // `body` (and the reference's `carry`) and before the realm prelude, keyed by
+  // the require key as `requires` is; absent unless one is declared
+  if (reps.length() > 0) {
+    var rj = ""
+    var ri = 0
+    while (ri < reps.length()) {
+      let one = jstr(reps[ri].name).concat(": {\"count\": ").concat(reps[ri].ty).concat("}")
+      rj = rj == "" ? one : rj.concat(", ").concat(one)
+      ri += 1
+    }
+    js = js.concat(", \"stream_replay\": {").concat(rj).concat("}")
   }
   // the realm-placement prelude, in the reference's key order (after `body`):
   // `isolate` then `intercept` (`src/revl/lower.py::_lower_component`).
