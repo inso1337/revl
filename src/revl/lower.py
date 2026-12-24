@@ -3398,7 +3398,7 @@ def _lift_block_arm(expr, scope: dict, callables: set, alias_fns: dict,
                 f"a match block arm reads `{cap}`, whose type is not known here",
                 hint="annotate the binding this arm reads so the lifted arm "
                      "helper can type its parameter (docs/records.md §4)")
-        params.append({"name": cap, "type": ctype})
+        params.append({"name": _predeclared_mangle(cap), "type": ctype})
         # a captured `var` enters the helper as an immutable parameter: reading
         # it is fine, assigning to it is refused, which is exactly the purity a
         # value-producing block owes its enclosing scope.
@@ -3452,7 +3452,8 @@ def _lift_block_arm(expr, scope: dict, callables: set, alias_fns: dict,
     })
     return {"kind": "call",
             "callee": {"kind": "var", "name": name},
-            "args": [{"kind": "var", "name": cap} for cap in captures]}
+            "args": [{"kind": "var", "name": _predeclared_mangle(cap)}
+                     for cap in captures]}
 
 
 class _LaxScope(dict):
@@ -8155,6 +8156,24 @@ def _lower_let_pattern_stmt(stmt: LetPatternStmt, scope: dict, callables: set, a
             scope[name] = stmt.mutable
             if spec is not None and struct is None:
                 type_env[name] = fields[name]
+        if any(_predeclared_mangle(name) != name for name in names):
+            # issue #4256: a record pattern spells the field and the binding
+            # with ONE name, so it cannot carry a renamed binding. Read each
+            # field off a temporary instead: the binding takes the name its
+            # reads use, the field keeps its own.
+            tmp = f"__revl_record_{names[0]}"
+            while tmp in scope:
+                tmp += "_"
+            body.append({"step": "let", "name": tmp, "value": value_ir,
+                         "mutable": False})
+            for name in names:
+                read = {"kind": "field", "target": {"kind": "var", "name": tmp},
+                        "name": name}
+                if _field_is_opt(value_type, name, types):
+                    read["opt"] = True
+                body.append({"step": "let", "name": _predeclared_mangle(name),
+                             "value": read, "mutable": stmt.mutable})
+            return
         body.append({
             "step": "let_pattern",
             "pattern": "record",
@@ -8203,8 +8222,9 @@ def _lower_let_pattern_stmt(stmt: LetPatternStmt, scope: dict, callables: set, a
         body.append({
             "step": "let_pattern",
             "pattern": "list",
-            "names": pattern.binds,
-            "rest": pattern.rest,
+            "names": [_predeclared_mangle(name) for name in pattern.binds],
+            "rest": (None if pattern.rest is None
+                     else _predeclared_mangle(pattern.rest)),
             "value": value_ir,
             "mutable": stmt.mutable,
         })

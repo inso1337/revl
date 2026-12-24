@@ -120,6 +120,8 @@ green on both trees so a broken projection cannot pass for the fix.
 
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -1777,6 +1779,37 @@ def test_native_ir_lowers_a_destructuring_let(lower_to_ir):
     assert reference[1]["body"][0]["rest"] == "rest"
     assert reference[0]["body"][1]["expr"]["operands"] == "Int"
     assert native == reference
+
+
+RESERVED_DESTRUCTURE_DOC = (ROOT / "tests" / "noncensus_corpus"
+                            / "destructure_reserved_names.rvl")
+
+
+def test_native_ir_renames_a_destructured_reserved_name(lower_to_ir):
+    """issue #4256: a destructured `len` and every read of it carry one name,
+    and the record field it was read from keeps its own."""
+    source = RESERVED_DESTRUCTURE_DOC.read_text(encoding="utf-8")
+    reference = compile_source(source)["functions"]
+    body = {fn["name"]: fn for fn in reference}["from_call"]["body"]
+    assert [step["name"] for step in body[:-1]] == [
+        "__revl_record_len", "len_", "other"]
+    assert body[1]["value"]["name"] == "len"
+    assert json.loads(lower_to_ir(source))["functions"] == reference
+
+
+@pytest.mark.parametrize("tier", ["py", "ts", "rust", "java"])
+def test_a_destructured_reserved_name_runs_on_every_tier(tier):
+    """issue #4256: the document's own tests, on each tier that destructures."""
+    run = subprocess.run(
+        [sys.executable, "-m", "revl", "test", "--backend", tier,
+         str(RESERVED_DESTRUCTURE_DOC)],
+        capture_output=True, text=True, cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT / "src")})
+    output = run.stdout + run.stderr
+    if f"[{tier}] skip:" in output:
+        pytest.skip(output.split(f"[{tier}] skip:", 1)[1].strip().splitlines()[0])
+    assert run.returncode == 0, output
+    assert "8 test(s) passed" in output, output
 
 
 def test_native_ir_reads_a_block_bodied_if_in_value_position(lower_to_ir):

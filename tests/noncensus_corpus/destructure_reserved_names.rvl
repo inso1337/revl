@@ -1,0 +1,227 @@
+// issue #4256: names an emitter writes verbatim (`len`, `eval`, `Ok`, ...)
+// are renamed by the lowering where a program binds them, and a destructuring
+// `let` stored its names as written. The binding and its reads then disagreed
+// and the emitted code did not run on any tier. The lifted block arm of a
+// `match` had the same gap: its parameters kept the written name.
+//
+// Every name the lowering renames is destructured below, from a record and
+// from a list. The record field keeps its own name throughout: in the type, in
+// the constructor and in `r.len`.
+//
+// It sits in `tests/noncensus_corpus/` because it is an oracle document, not a
+// scoring program. tests/test_selfhost_lower_ir.py compares its IR between the
+// two lowerings and runs its tests on every tier with destructuring.
+
+type Py = { len: Int, str: Int, isinstance: Int, abs: Int, ord: Int, sorted: Int }
+type Js = { Number: Int, String: Int, Object: Int, JSON: Int, Array: Int,
+            TypeError: Int, eval: Int, arguments: Int, expect: Int }
+type Helpers = { revlLen: Int, revlEq: Int, revlStrLen: Int, strconv: Int,
+                 float64: Int, int64: Int }
+type Roots = { Map: Int, Pool: Int, Job: Int, Stream: Int, Some: Int, Ok: Int,
+               Err: Int }
+type Box = { len: Int, other: Int }
+type Tight = { eval: Int, eval_: Int, eval__: Int }
+type Bag = { str: List[Int], sorted: Opt[Int] }
+type Pick = One(Int) | Zero
+
+fn py_names(r: Py) -> Int {
+  let { len, str, isinstance, abs, ord, sorted } = r
+  return len + 2 * str + 3 * isinstance + 4 * abs + 5 * ord + 6 * sorted
+}
+
+fn js_names(r: Js) -> Int {
+  let { Number, String, Object, JSON, Array, TypeError, eval, arguments, expect } = r
+  return Number + 2 * String + 3 * Object + 4 * JSON + 5 * Array + 6 * TypeError
+    + 7 * eval + 8 * arguments + 9 * expect
+}
+
+fn helper_names(r: Helpers) -> Int {
+  let { revlLen, revlEq, revlStrLen, strconv, float64, int64 } = r
+  return revlLen + 2 * revlEq + 3 * revlStrLen + 4 * strconv + 5 * float64 + 6 * int64
+}
+
+fn root_names(r: Roots) -> Int {
+  let { Map, Pool, Job, Stream, Some, Ok, Err } = r
+  return Map + 2 * Pool + 3 * Job + 4 * Stream + 5 * Some + 6 * Ok + 7 * Err
+}
+
+fn list_names(xs: List[Int]) -> Int {
+  let [len, str, isinstance, abs, ord, sorted, Number, String, Object, JSON] = xs
+  return len + 2 * str + 3 * isinstance + 4 * abs + 5 * ord + 6 * sorted
+    + 7 * Number + 8 * String + 9 * Object + 10 * JSON
+}
+
+fn more_list_names(xs: List[Int]) -> Int {
+  let [Array, TypeError, eval, arguments, expect, revlLen, revlEq, revlStrLen, strconv] = xs
+  return Array + 2 * TypeError + 3 * eval + 4 * arguments + 5 * expect + 6 * revlLen
+    + 7 * revlEq + 8 * revlStrLen + 9 * strconv
+}
+
+fn last_list_names(xs: List[Int]) -> Int {
+  let [float64, int64, Map, Pool, Job, Stream, Some, Ok, Err] = xs
+  return float64 + 2 * int64 + 3 * Map + 4 * Pool + 5 * Job + 6 * Stream + 7 * Some
+    + 8 * Ok + 9 * Err
+}
+
+// a reserved name beside an ordinary one, and the length helper still callable
+fn beside(r: Box, xs: List[Int]) -> Int {
+  let { other, len } = r
+  return len * 100 + other * 10 + xs.length() + r.len
+}
+
+fn rest_name(xs: List[Int]) -> Int {
+  let [eval, ...len] = xs
+  return eval * 10 + len.length()
+}
+
+fn writable(r: Box, xs: List[Int]) -> Int {
+  var { len } = r
+  len = len + 1
+  var [str, ...eval] = xs
+  str += 1
+  eval = eval.push(9)
+  return len * 100 + str * 10 + eval.length() + r.len
+}
+
+// the rename of one name never meets the next one up
+fn neighbours(r: Tight) -> Int {
+  let { eval, eval_, eval__ } = r
+  return eval * 100 + eval_ * 10 + eval__
+}
+
+fn outer_spelling(r: Box, len_: Int) -> Int {
+  let { len } = r
+  return len * 10 + len_
+}
+
+fn siblings(r: Box, flag: Bool) -> Int {
+  var out = 0
+  if (flag) {
+    let { len, other } = r
+    out = len * 10 + other
+  } else {
+    let { len } = r
+    out = 0 - len
+  }
+  for (k of [1, 2]) {
+    if (k == 2) {
+      let { len, other } = r
+      out += len * other
+    }
+  }
+  return out
+}
+
+// the second block reads its own `len`, never the one an earlier block left
+fn earlier_block(r: Box) -> Int {
+  var out = 0
+  if (r.other > 0) {
+    let len = 50
+    out = len
+  }
+  if (r.other > 0) {
+    let { len, other } = r
+    out += len * other
+  }
+  return out
+}
+
+fn captured(r: Box, n: Int) -> Int {
+  let { len } = r
+  let add = (x: Int) => x + len
+  let shadow = (eval: Int) => eval * len
+  return add(n) * 10 + shadow(n)
+}
+
+fn make(seed: Int) -> Box {
+  return { len: seed, other: seed + 1 }
+}
+
+fn from_call(seed: Int) -> Int {
+  let { len, other } = make(seed)
+  return len * 10 + other
+}
+
+// the parts keep their field types: a list, and an optional that may be absent
+fn typed_parts(r: Bag) -> Int {
+  let { str, sorted } = r
+  let bonus = match sorted { Some(eval) => eval, None => 5 }
+  return str.length() * 10 + bonus
+}
+
+// a push onto a destructured list never reaches the record it came from
+fn no_alias(r: Bag) -> Int {
+  var { str } = r
+  str = str.push(1)
+  str = str.push(2)
+  return str.length() * 10 + r.str.length()
+}
+
+// a block arm is lifted into a helper, and what it captures becomes parameters
+fn block_arm(p: Pick, r: Box) -> Int {
+  let { other, len } = r
+  return match p {
+    One(eval) => {
+      let [len_] = [eval + len]
+      let twice = len_ * 2
+      twice + other
+    },
+    Zero => len
+  }
+}
+
+test "every reserved record field destructures" {
+  let py: Py = { len: 1, str: 2, isinstance: 3, abs: 4, ord: 5, sorted: 6 }
+  assert py_names(py) == 91
+  let js: Js = { Number: 1, String: 2, Object: 3, JSON: 4, Array: 5, TypeError: 6,
+                 eval: 7, arguments: 8, expect: 9 }
+  assert js_names(js) == 285
+  let hs: Helpers = { revlLen: 1, revlEq: 2, revlStrLen: 3, strconv: 4, float64: 5, int64: 6 }
+  assert helper_names(hs) == 91
+  let rs: Roots = { Map: 1, Pool: 2, Job: 3, Stream: 4, Some: 5, Ok: 6, Err: 7 }
+  assert root_names(rs) == 140
+}
+
+test "every reserved list binding destructures" {
+  assert list_names([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) == 385
+  assert more_list_names([1, 2, 3, 4, 5, 6, 7, 8, 9]) == 285
+  assert last_list_names([1, 2, 3, 4, 5, 6, 7, 8, 9]) == 285
+  assert rest_name([4, 5, 6]) == 42
+}
+
+test "a reserved binding sits beside ordinary ones and stays writable" {
+  let r: Box = { len: 4, other: 2 }
+  assert beside(r, [7, 8, 9]) == 427
+  assert writable(r, [1, 2, 3]) == 527
+  assert from_call(3) == 34
+}
+
+test "a renamed binding never meets another name" {
+  assert neighbours({ eval: 1, eval_: 2, eval__: 3 }) == 123
+  assert outer_spelling({ len: 4, other: 0 }, 7) == 47
+}
+
+test "sibling blocks and arrows read their own binding" {
+  let r: Box = { len: 4, other: 2 }
+  assert siblings(r, true) == 50
+  assert siblings(r, false) == 4
+  assert earlier_block(r) == 58
+  assert captured(r, 3) == 82
+}
+
+test "destructured parts keep their types and their identity" {
+  assert typed_parts({ str: [1, 2], sorted: None }) == 25
+  assert typed_parts({ str: [1, 2], sorted: Some(3) }) == 23
+  assert no_alias({ str: [7], sorted: None }) == 31
+}
+
+test "a lifted block arm captures reserved names" {
+  assert block_arm(One(3), { len: 4, other: 1 }) == 15
+  assert block_arm(Zero, { len: 4, other: 1 }) == 4
+}
+
+test "destructuring in a test body" {
+  let r: Box = { len: 4, other: 2 }
+  let { len, other } = r
+  assert len * other == 8 && r.len == len
+}

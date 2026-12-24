@@ -36583,7 +36583,7 @@ fn lir_one_stmt(ts: Vec<Token>, i: i64, hi: i64, env: Vec<Bind>, muts: Vec<Strin
             let mut pjs = String::from("");
             if (pat.kind == "record") {
                 penv = pat_bind_fields(env.clone(), &pat.names, 0i64, mutable.clone(), pr.ty.clone(), &env);
-                pjs = (((((String::from("{\"step\":\"let_pattern\",\"pattern\":\"record\",\"names\":[").revl_concat(&pat_names_json(&pat.names, 0i64, String::from("")))).revl_concat("],\"value\":")).revl_concat(&pr.js)).revl_concat(",\"mutable\":")).revl_concat(&if mutable { String::from("true") } else { String::from("false") })).revl_concat("}");
+                pjs = if pat_renames(&pat.names, 0i64) { pat_reads(pat.names.clone(), &pr.js, mutable.clone(), pr.ty.clone(), &penv) } else { (((((String::from("{\"step\":\"let_pattern\",\"pattern\":\"record\",\"names\":[").revl_concat(&pat_names_json(&pat.names, 0i64, String::from("")))).revl_concat("],\"value\":")).revl_concat(&pr.js)).revl_concat(",\"mutable\":")).revl_concat(&if mutable { String::from("true") } else { String::from("false") })).revl_concat("}") };
             } else {
                 let el = if (parse_head(pr.ty.clone()) == "List") { type_arg1(&pr.ty) } else { String::from("") };
                 penv = pat_bind_env(env.clone(), &pat.names, 0i64, mutable.clone(), el.clone());
@@ -36835,6 +36835,27 @@ fn pat_names_json(names: &[String], i: i64, acc: String) -> String {
     return pat_names_json(names, (i).checked_add(1i64).expect("revl: Int overflow"), if (acc == "") { seg.clone() } else { (acc.revl_concat(",")).revl_concat(&seg) });
 }
 
+fn pat_renames(names: &[String], i: i64) -> bool {
+    if (i >= names.revl_length()) {
+        return false;
+    }
+    return ((predeclared_mangle((names)[(i) as usize].clone()) != (names)[(i) as usize]) || pat_renames(names, (i).checked_add(1i64).expect("revl: Int overflow")));
+}
+
+fn pat_tmp(env: &[Bind], cand: String) -> String {
+    return if (tenv_get(env, &local_key(&cand)) == "") { cand.clone() } else { pat_tmp(env, cand.revl_concat("_")) };
+}
+
+fn pat_reads(names: Vec<String>, value: &str, mutable: bool, recTy: String, env: &[Bind]) -> String {
+    let tmp = pat_tmp(env, String::from("__revl_record_").revl_concat(&(names)[(0i64) as usize]));
+    let mut js = (((String::from("{\"step\":\"let\",\"name\":").revl_concat(&jstr(&tmp))).revl_concat(",\"value\":")).revl_concat(&value)).revl_concat(",\"mutable\":false}");
+    for name in names {
+        let opt = (parse_head(infer_field(recTy.clone(), &name, env)) == "Opt");
+        js = (((((((((js.revl_concat(",{\"step\":\"let\",\"name\":")).revl_concat(&jstr(&predeclared_mangle(name.clone())))).revl_concat(",\"value\":{\"kind\":\"field\",\"target\":{\"kind\":\"var\",\"name\":")).revl_concat(&jstr(&tmp))).revl_concat("},\"name\":")).revl_concat(&jstr(&name))).revl_concat(&if opt { String::from(",\"opt\":true") } else { String::from("") })).revl_concat("},\"mutable\":")).revl_concat(&if mutable { String::from("true") } else { String::from("false") })).revl_concat("}");
+    }
+    return js;
+}
+
 fn pat_bind_env(env: Vec<Bind>, names: &[String], i: i64, mutable: bool, ty: String) -> Vec<Bind> {
     if (i >= names.revl_length()) {
         return env;
@@ -37063,8 +37084,9 @@ fn lift_arm(ts: Vec<Token>, p: i64, e: i64, m: i64, env: Vec<Bind>, marks: std::
         if (ty == "") {
             return lift_fail();
         }
-        let pj = (((String::from("{\"name\":").revl_concat(&jstr(&(caps)[(i) as usize]))).revl_concat(",\"type\":")).revl_concat(&jstr(&ty))).revl_concat("}");
-        let aj = (String::from("{\"kind\":\"var\",\"name\":").revl_concat(&jstr(&(caps)[(i) as usize]))).revl_concat("}");
+        let cap = jstr(&predeclared_mangle((caps)[(i) as usize].clone()));
+        let pj = (((String::from("{\"name\":").revl_concat(&cap)).revl_concat(",\"type\":")).revl_concat(&jstr(&ty))).revl_concat("}");
+        let aj = (String::from("{\"kind\":\"var\",\"name\":").revl_concat(&cap)).revl_concat("}");
         params = if (i == 0i64) { pj.clone() } else { (params.revl_concat(",")).revl_concat(&pj) };
         args = if (i == 0i64) { aj.clone() } else { (args.revl_concat(",")).revl_concat(&aj) };
         henv = env_mut_put(&henv, &(caps)[(i) as usize], false);
@@ -47927,6 +47949,13 @@ fn lower_to_ir_marks_an_emission_op_and_a_scoped_capability() {
 #[test]
 fn lower_to_ir_marks_sized_length_on_a_field_of_a_required_service_s_returned_record() {
     assert!(str_has(&lower_to_ir(String::from("type Label = { text: Str } service Geo { fn label(s: Str) -> Label } service S { fn m(s: Str) -> Int } component C requires geo: Geo provides p: S { provide p { fn m(s) = geo.label(s).text.length } }")), "\"name\": \"length\", \"sized_length\": true}"));
+}
+
+#[test]
+fn lower_to_ir_renames_a_destructured_predeclared_name__never_its_field__issue__4256_() {
+    let rec = lower_to_ir(String::from("type R = { len: Int, b: Opt[Int] } fn f(r: R) -> Int { var { len, b } = r return len }"));
+    assert!(str_has(&rec, "\"body\":[{\"step\":\"let\",\"name\":\"__revl_record_len\",\"value\":{\"kind\":\"var\",\"name\":\"r\"},\"mutable\":false},{\"step\":\"let\",\"name\":\"len_\",\"value\":{\"kind\":\"field\",\"target\":{\"kind\":\"var\",\"name\":\"__revl_record_len\"},\"name\":\"len\"},\"mutable\":true},{\"step\":\"let\",\"name\":\"b\",\"value\":{\"kind\":\"field\",\"target\":{\"kind\":\"var\",\"name\":\"__revl_record_len\"},\"name\":\"b\",\"opt\":true},\"mutable\":true},{\"step\":\"return\",\"expr\":{\"kind\":\"var\",\"name\":\"len_\"}}]"));
+    assert!(str_has(&lower_to_ir(String::from("fn f(xs: List[Int]) -> Int { let [eval, ...len] = xs return eval }")), "\"names\":[\"eval_\"],\"rest\":\"len_\""));
 }
 
 #[test]
