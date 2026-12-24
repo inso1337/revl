@@ -14,6 +14,7 @@ use "../../stdlib/str.rvl" { contains }
 // down one route and answers what came of it: "ok ..." or the refusal text.
 //   run, plan, serve, env, placement         the command line
 //   session, swap                            `revl_load`, then `revl_swap` to `next`
+//   reseat                                   a placement's `swap`, onto the edited file `next`
 //   watch                                    a `--watch` reload onto `source`
 //   row                                      a composition row holding `next`, then the table over it
 extern emission fn boot(route: Str, source: Str, given: Str, next: Str) -> Str = @py {
@@ -24,6 +25,7 @@ extern emission fn boot(route: Str, source: Str, given: Str, next: Str) -> Str =
   from revl.composition import admit_composition, configure_rows_from_host
   from revl.errors import RevlError
   from revl.mcp.session import Session
+  from revl.placement import swap_admission
   from revl.run import _Driver
   text = given.replace("'", '"')
   out, err = io.StringIO(), io.StringIO()
@@ -42,6 +44,9 @@ extern emission fn boot(route: Str, source: Str, given: Str, next: Str) -> Str =
               Path(tmp, "app.rvl").write_text('composition App { row @c from "m.rvl" provides s config { ' + next + " } }")
               configure_rows_from_host(admit_composition(str(Path(tmp, "app.rvl")), tmp), json.loads(text))
               return "ok"
+          if route == "reseat":
+              module.write_text(next)
+              return swap_admission([str(module)], compile_source(source), "C", "py", config=json.loads(text))[1] or "ok"
           if route in ("session", "swap"):
               session = Session()
               try:
@@ -189,6 +194,8 @@ test "every route to a boot refuses with one sentence" {
   assert contains(boot("placement", module, "{}", placement("{ a = 1 }")), sentence("Int", "table"))
   // a swap onto an edit that retypes the field
   assert contains(boot("swap", holding("f: Opt[Int]"), table("null"), module), sentence("Int", "null"))
+  assert contains(boot("reseat", holding("f: Opt[Int]"), table("null"), module), sentence("Int", "null"))
+  assert boot("reseat", holding("f: Int32"), table("5"), holding("g: Int = 1")) == "ok"
 }
 
 test "a composition row refuses null for a field that is not Opt" {

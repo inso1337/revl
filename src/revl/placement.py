@@ -4269,6 +4269,23 @@ def _halt_all(children: dict, backends: dict, has_inventory,
     return disposition
 
 
+def _placed_components(processes: dict, components: dict) -> tuple[dict, str | None]:
+    """`(component -> process, problem)`: every component in exactly one process."""
+    placed: dict[str, str] = {}
+    for pname, pconf in processes.items():
+        for cname in pconf.get("components") or []:
+            if cname not in components:
+                return placed, f"process {pname!r} lists unknown component {cname!r}"
+            if cname in placed:
+                return placed, (f"component {cname!r} is placed in both "
+                                f"{placed[cname]!r} and {pname!r}")
+            placed[cname] = pname
+    unplaced = [c for c in components if c not in placed]
+    if unplaced:
+        return placed, f"components not placed in any process: {', '.join(unplaced)}"
+    return placed, None
+
+
 def _estop_halt_report(record: dict, latch: str, roster: dict,
                        backends: dict, disposition: dict,
                        inventories: dict) -> str:
@@ -4369,23 +4386,6 @@ def _estop_halt_report(record: dict, latch: str, roster: dict,
         "  Read the durable inventory with: revl estop --report --wal <file>",
     ])
     return "\n".join(lines)
-
-
-def _placed_components(processes: dict, components: dict) -> tuple[dict, str | None]:
-    """`(component -> process, problem)`: every component in exactly one process."""
-    placed: dict[str, str] = {}
-    for pname, pconf in processes.items():
-        for cname in pconf.get("components") or []:
-            if cname not in components:
-                return placed, f"process {pname!r} lists unknown component {cname!r}"
-            if cname in placed:
-                return placed, (f"component {cname!r} is placed in both "
-                                f"{placed[cname]!r} and {pname!r}")
-            placed[cname] = pname
-    unplaced = [c for c in components if c not in placed]
-    if unplaced:
-        return placed, f"components not placed in any process: {', '.join(unplaced)}"
-    return placed, None
 
 
 def run_placement(files, placement_path: str, once: bool = False,

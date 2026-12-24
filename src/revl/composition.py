@@ -476,57 +476,6 @@ def _check_claims(row: RowDecl, header: _Header, doc: str,
     return claims, extra
 
 
-def _variant_wire_type(value: object, declared: str | None,
-                       types: dict | None) -> str | None:
-    """Issue #3595: the host-config encoding of a variant value is the wire
-    tag `{"$kind": "<case>"}` (plus `"$value"` for a payload case). It types as
-    the declared variant when the tag names one of its cases. Any other dict
-    for a variant-declared field types as a mismatch, so the load-time check
-    refuses it naming the field and the declared type. None when the field is
-    not a variant (records and scalars are untouched)."""
-    if not isinstance(declared, str) or not types:
-        return None
-    head, _ = parse_type(declared)
-    entry = types.get(head)
-    if not (isinstance(entry, dict) and entry.get("kind") == "variant"):
-        return None
-    kind = value.get("$kind") if isinstance(value, dict) else None
-    if isinstance(kind, str) and any(case.get("name") == kind
-                                     for case in entry.get("cases") or []):
-        return declared
-    return "null" if value is None else "variant wire tag of no declared case"
-
-
-def _row_value_type(value: object, declared: str | None,
-                    types: dict | None = None) -> str | None:
-    """Surface type of a row config value, for the check against `declared`.
-
-    A scalar is typed as a config default is. A list (issue #3357) is typed
-    `List[T]`: `T` is the declared element type when every element fits it, and
-    otherwise the first element type that does not, so the refusal names it. An
-    empty list takes the declared element type. On a non-list field a list is
-    typed by its first element (`List[?]` when empty), so it never fits a
-    scalar type. A dict against a variant-declared field is the wire tag
-    (issue #3595)."""
-    if not isinstance(value, list):
-        scalar = _config_default_type(value)
-        if scalar is not None:
-            return scalar
-        if isinstance(value, dict):
-            return _variant_wire_type(value, declared, types)
-        return None
-    elem, inner = None, declared or ""
-    if inner.startswith("Opt[") and inner.endswith("]"):
-        inner = inner[len("Opt["):-1]
-    if inner.startswith("List[") and inner.endswith("]"):
-        elem = inner[len("List["):-1]
-    for item in value:
-        got = _config_default_type(item) or _variant_wire_type(item, elem, types)
-        if got is not None and (elem is None or not compatible(elem, got)):
-            return f"List[{got}]"
-    return f"List[{elem or '?'}]"
-
-
 def config_misfit(value: object, declared: str | None,
                   types: dict | None = None) -> str | None:
     """What a config value supplies where `declared` takes no `null` or no
@@ -604,6 +553,57 @@ def unfit_config(document: dict, config: dict | None,
                         hint="a config typo is a refusal here, not a runtime "
                              "surprise (426 §3.2)")
     return None
+
+
+def _variant_wire_type(value: object, declared: str | None,
+                       types: dict | None) -> str | None:
+    """Issue #3595: the host-config encoding of a variant value is the wire
+    tag `{"$kind": "<case>"}` (plus `"$value"` for a payload case). It types as
+    the declared variant when the tag names one of its cases. Any other dict
+    for a variant-declared field types as a mismatch, so the load-time check
+    refuses it naming the field and the declared type. None when the field is
+    not a variant (records and scalars are untouched)."""
+    if not isinstance(declared, str) or not types:
+        return None
+    head, _ = parse_type(declared)
+    entry = types.get(head)
+    if not (isinstance(entry, dict) and entry.get("kind") == "variant"):
+        return None
+    kind = value.get("$kind") if isinstance(value, dict) else None
+    if isinstance(kind, str) and any(case.get("name") == kind
+                                     for case in entry.get("cases") or []):
+        return declared
+    return "null" if value is None else "variant wire tag of no declared case"
+
+
+def _row_value_type(value: object, declared: str | None,
+                    types: dict | None = None) -> str | None:
+    """Surface type of a row config value, for the check against `declared`.
+
+    A scalar is typed as a config default is. A list (issue #3357) is typed
+    `List[T]`: `T` is the declared element type when every element fits it, and
+    otherwise the first element type that does not, so the refusal names it. An
+    empty list takes the declared element type. On a non-list field a list is
+    typed by its first element (`List[?]` when empty), so it never fits a
+    scalar type. A dict against a variant-declared field is the wire tag
+    (issue #3595)."""
+    if not isinstance(value, list):
+        scalar = _config_default_type(value)
+        if scalar is not None:
+            return scalar
+        if isinstance(value, dict):
+            return _variant_wire_type(value, declared, types)
+        return None
+    elem, inner = None, declared or ""
+    if inner.startswith("Opt[") and inner.endswith("]"):
+        inner = inner[len("Opt["):-1]
+    if inner.startswith("List[") and inner.endswith("]"):
+        elem = inner[len("List["):-1]
+    for item in value:
+        got = _config_default_type(item) or _variant_wire_type(item, elem, types)
+        if got is not None and (elem is None or not compatible(elem, got)):
+            return f"List[{got}]"
+    return f"List[{elem or '?'}]"
 
 
 def _check_config(row: RowDecl, header: _Header, doc: str,
