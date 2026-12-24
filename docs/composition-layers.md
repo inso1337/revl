@@ -344,7 +344,10 @@ patched rows, not of the whole composition.
 
 `_link` still spans the union of the ambient manifest and the delta, so the
 verdict and the resulting manifest are the ones a whole-composition compile
-reaches for the same final composition. A cross-row `requires` is satisfied by
+reaches for the same final composition. The incremental compile checks
+component and service names as the full compile does: two files of the resulting
+composition that declare one name are refused as a duplicate. A cross-row
+`requires` is satisfied by
 the ambient base without recompiling the provider. The load order's *sequence* is
 free to differ for independent components — full lists them in declaration order,
 incremental appends the delta after the ambient base — but every dependency edge,
