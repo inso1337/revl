@@ -42,6 +42,10 @@
 
 ["function", "concrete-any-boxing-coercion-coerce-any-arg-a", "_coerce_any_arg", 7, 7]
 
+["reason", "declared-out-of-every-self-host-slice-in", "declared out of every self-host slice: in-file `test` / `fault_test` / `lifecycle test` emission."]
+
+["function", "declared-out-of-every-self-host-slice-in", "_v3_lifecycle_test_name", 11, 11]
+
 ["reason", "demand-selected-formatting-helpers-canonical-float-interpola", "Demand-selected formatting helpers: canonical Float interpolation and record/timer preambles are emitted only when those deferred runtime features are present. The teardown preamble left this group with item 391: emit_rust_corpus/teardown_compensate.rvl selects it. Ordinary string interpolation and checked arithmetic are covered without selecting these helper bodies."]
 
 ["function", "demand-selected-formatting-helpers-canonical-float-interpola", "_format", 20, 20]
@@ -96,7 +100,7 @@
 
 ["reason", "in-file-test-and-lifecycle-harness-generation-is", "In-file test and lifecycle harness generation is outside the self-host module emitter: these branches create runtime load/unload/call/advance/no-residue drivers and fault-test rejection rather than library functions. Since item 391 the pure `test` section is ported: selfhost/emit_rust.rvl emits each block as a `#[test] fn`, held to byte agreement by emit_rust_corpus/in_file_tests.rvl, so `_emit_v3_tests` keeps only its `continue` past a lifecycle test, which `_emit_v3` never hands it (it splits the lifecycle tests off first). Issue #2009 adds six: the generated lifecycle harness arms the provider's `RevlJournal` before each bracketed host-Map write and closes it at the frame's disposer."]
 
-["function", "in-file-test-and-lifecycle-harness-generation-is", "_emit_v3_lifecycle_tests", 87, 87]
+["function", "in-file-test-and-lifecycle-harness-generation-is", "_emit_v3_lifecycle_tests", 78, 78]
 
 ["function", "in-file-test-and-lifecycle-harness-generation-is", "_emit_v3_tests", 1, 1]
 
@@ -242,9 +246,9 @@
 
 ["reason", "record-variant-context-invariants-the-remaining-branches-dia", "Record/variant context invariants: the remaining branches diagnose duplicate or ambiguous record shapes and constructors, malformed pattern arity, and recursive boxing edges. The self-host Rust slice now mirrors the DECLARATION half of recursive boxing (`Box<..>` case payloads and record fields, ported for the remaining slice of issue #2328, whose reference pass is #919); the one residual `_emit_v3_types` statement is the unsupported-kind raise; the generic-variant PhantomData arm (4, issue #2471) is reached below. emit_rust_corpus/bridge_types.rvl (item 391) reaches 2 more of `_V3Ctx._disambiguate_record`'s statements. Issue #2471's four `_emit_v3_types` statements (a type parameter no case payload names gets a hidden `PhantomData` case, since rustc rejects an unused parameter, E0392) are reached by emit_rust_corpus's generic_variant.rvl. What remains is the unsupported type-kind raise."]
 
-["function", "record-variant-context-invariants-the-remaining-branches-dia", "_V3Ctx.__init__", 1, 1]
-
 ["function", "record-variant-context-invariants-the-remaining-branches-dia", "_V3Ctx._disambiguate_record", 5, 5]
+
+["function", "record-variant-context-invariants-the-remaining-branches-dia", "_V3Ctx._index_types", 1, 1]
 
 ["function", "record-variant-context-invariants-the-remaining-branches-dia", "_V3Ctx._same_shape", 2, 2]
 

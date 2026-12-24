@@ -146,7 +146,8 @@ use "./emit_rust_core.rvl" {
   compute_str_param_borrows, config_default_lit, constructor,
   emit_component_auto, fn_params_map, generic_variant_params, host_key,
   in_revl_namespace, is_fn_type, list_element_type, listed_used, mentions_name,
-  mname, ref_name, ref_node_ident, render_expr, render_expr_to,
+  mname, pub_inner_ident, ref_name, ref_node_ident, render_expr,
+  render_expr_to,
   rs_build_type_tables, rs_ind, rs_is_word_char, rs_line, rs_mangle,
   rs_sorted_key, rs_type_words, rust_type, rust_type_t, set_vt, snake,
   split_generic, str_in, string_lit, strip_spaces, svc_ident, type_ident,
@@ -750,21 +751,30 @@ fn emit_v3_functions(functions: List[Any], fr: Map[Str, Str], tables: RsTypeTabl
     var bp: Map[Str, Str] = Map.empty()
     var lp: Map[Str, Str] = Map.empty()
     var ps = []
+    // issue #2907: the owned parameters and the forwarded arguments of the
+    // `pub` wrapper, used only when a slot is lent
+    var owned = []
+    var forwarded = []
     var i = 0
     for (p of params) {
       let pname = value_str(value_field(p, "name"))
       let raw_type = value_str(value_field(p, "type"))
       var ptype = rust_type_pos(value_field(p, "type"), tn)
+      owned = owned.push(`${value_ident(pname)}: ${ptype}`)
+      var lend = ""
       if (borrow_slot(borrow, raw, i)) {
         ptype = "&str"
+        lend = "&"
         bp = bp.set(pname, "1")
       } else {
         if (borrow_slot(list_borrow, raw, i)) {
           ptype = `&[${rust_type_pos(strip_spaces(list_element_type(raw_type)), tn)}]`
+          lend = "&"
           lp = lp.set(pname, "1")
         }
       }
       ps = ps.push(`${value_ident(pname)}: ${ptype}`)
+      forwarded = forwarded.push(lend.concat(value_ident(pname)))
       i = i + 1
     }
     let ctx = { vt: vt, fr: fr, ca: tables.ca, cp: tables.cp, rbf: tables.rbf, tn: tn, rn: Map.empty(), fb: borrow, bp: bp, flb: list_borrow, lp: lp, ft: tables.ft, mu: reused_names(body), mf: movable_for_iterables(body, reused_names(body)), fo: 0, fp: fp, tp: tparams, dz: dead_lets(body), cr: value_str(value_field(fnode, "returns")), rm: Map.empty() }
@@ -775,7 +785,18 @@ fn emit_v3_functions(functions: List[Any], fr: Map[Str, Str], tables: RsTypeTabl
     var vis = ""
     if (value_bool(value_field(fnode, "public"))) { vis = "pub " }
     let generics = fn_generics(body, tparams, ctx)
-    out = out.push(`${vis}fn ${name}${generics}(${ps.join(", ")}) -> ${returns} {`)
+    // issue #2907: a `pub` function with a slot to lend keeps its owned
+    // signature on a wrapper; its body moves to the borrowing internal
+    // function, which every call in the program goes to
+    let inner = pub_inner_ident(raw, ctx)
+    if (inner != "") {
+      out = out.push(`pub fn ${name}${generics}(${owned.join(", ")}) -> ${returns} {`)
+      out = out.push(rs_line(1, `${inner}(${forwarded.join(", ")})`))
+      out = out.push("}")
+      out = out.push("")
+      vis = ""
+    }
+    out = out.push(`${vis}fn ${inner != "" ? inner : name}${generics}(${ps.join(", ")}) -> ${returns} {`)
     if (body.length() == 0) {
       out = out.push(rs_line(1, "todo!()"))
     } else {
@@ -3764,6 +3785,16 @@ fn emit_v3_tests(tests: List[Any], functions: List[Any], externs: List[Any], fr:
   for (e of externs) { used = used.push(fn_ident(value_str(value_field(e, "name")))) }
   let borrow = compute_str_param_borrows(functions)
   let list_borrow = compute_list_param_borrows(functions)
+  // issue #2907: the borrowing function behind a `pub` wrapper is a bare `fn`
+  // in the same namespace, so its name is taken too
+  for (f of functions) {
+    let fname = value_str(value_field(f, "name"))
+    if (value_bool(value_field(f, "public"))
+        && ((borrow.lookup(fname) ?? []).length() > 0
+            || (list_borrow.lookup(fname) ?? []).length() > 0)) {
+      used = used.push(`revl_${fname}_borrowed`)
+    }
+  }
   // a generic call inside a test body binds its type parameters from the same
   // parameter table a function body uses (issue #2495); the test's own type
   // parameter list is empty, as the reference clears it per test

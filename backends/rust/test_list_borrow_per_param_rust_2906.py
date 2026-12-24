@@ -46,11 +46,16 @@ def test_the_read_only_list_param_borrows_beside_an_escaping_one(rust):
 
 def test_the_borrowed_param_threads_through_and_the_caller_lends(rust):
     assert "rest_until_blank(ts, " in _body(rust, "rest_until_blank")
-    assert "rest_until_blank(&ts, 0i64, " in _body(rust, "count_until_blank")
+    # issue #2907: the `pub` caller lends its own read-only `ts` from the
+    # borrowing function behind its owned wrapper
+    assert "revl_count_until_blank_borrowed(&ts, seed)" in _body(rust, "count_until_blank")
+    assert ("rest_until_blank(ts, 0i64, "
+            in _body(rust, "revl_count_until_blank_borrowed"))
 
 
 def test_the_analysis_keeps_only_the_escaping_slot_owned():
     doc = compile_files([str(DOC)])
     borrows = emit._compute_list_param_borrows(doc["functions"])
     assert borrows["rest_until_blank"] == frozenset({0})
-    assert borrows["count_until_blank"] == frozenset()
+    # issue #2907: a `pub` function is analysed too; `seed` escapes, `ts` is lent
+    assert borrows["count_until_blank"] == frozenset({0})

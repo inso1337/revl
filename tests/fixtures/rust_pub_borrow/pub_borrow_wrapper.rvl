@@ -1,0 +1,57 @@
+// issue #2907: a `pub` function whose parameters are only read keeps its
+// owned signature on a wrapper and moves its body to a borrowing internal
+// function. Calls inside the program go to the internal function, so the
+// list is lent all the way down instead of copied at every call.
+fn wrap_item_at(ts: List[Str], i: Int) -> Str {
+  return ts[i]
+}
+
+// read-only: `ts` is indexed, measured and handed to borrowed slots only
+pub fn wrap_count_from(ts: List[Str], i: Int) -> Int {
+  if (i >= ts.length()) { return 0 }
+  if (wrap_item_at(ts, i) == "") { return wrap_count_from(ts, i + 1) }
+  return 1 + wrap_count_from(ts, i + 1)
+}
+
+// a `pub` caller lends its own list to the other `pub` function
+pub fn wrap_count_all(ts: List[Str]) -> Int {
+  return wrap_count_from(ts, 0)
+}
+
+// read-only `Str`: the wrapper lends the owned string
+pub fn wrap_text_len(s: Str) -> Int {
+  return s.length()
+}
+
+// an owned local is lent at the call, with no copy
+pub fn wrap_count_built(n: Int) -> Int {
+  let ts = ["x", "", "y"]
+  return wrap_count_from(ts, n) + wrap_text_len("abc")
+}
+
+// nothing to lend: `acc` is returned, so this stays one owned function
+pub fn wrap_keep(acc: List[Str], n: Int) -> List[Str] {
+  if (n <= 0) { return acc }
+  return wrap_keep(acc, n - 1)
+}
+
+// a generic `pub` function repeats its type parameter on the wrapper
+pub fn wrap_size[T](xs: List[T]) -> Int {
+  return xs.length()
+}
+
+// a `pub` function passed as a value is the owned wrapper, which fits the
+// owned parameter type the callback declares
+fn wrap_apply(f: (List[Str]) -> Int, ts: List[Str]) -> Int {
+  return f(ts)
+}
+
+pub fn wrap_count_via_value(ts: List[Str]) -> Int {
+  return wrap_apply(wrap_count_all, ts)
+}
+
+// a test whose slug is a borrowing function's name is bumped, not a second
+// `fn` of that name
+test "revl wrap text len borrowed" {
+  assert wrap_text_len("ab") == 2
+}

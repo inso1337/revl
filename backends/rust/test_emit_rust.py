@@ -537,7 +537,9 @@ pub fn classify(source: Str, i: Int) -> Tok {
 
 def test_reused_uninferred_string_clones_each_move_but_not_copies():
     src = emit.emit(compile_source(_REUSED_VALUE_RVL))
-    body = src.split("pub fn classify")[1].split("\n}")[0]
+    # issue #2907: `classify` is a `pub` wrapper over its borrowing function,
+    # which holds the body
+    body = src.split("fn revl_classify_borrowed(")[1].split("\n}")[0]
     # every by-value use of the reused `c` is cloned: the two `tag` calls and
     # the `if`-expression else-branch tail. Its last read, the record field in
     # the `return`, moves (issue #2905).
@@ -650,10 +652,12 @@ def test_read_only_string_param_lowers_to_borrow_but_owned_still_clones():
     pair_body = src.split("fn pair_up(")[1].split("\n}")[0]
     assert "x: s.clone()" in pair_body, pair_body
     assert "y: s.clone()" in pair_body, pair_body
-    # the `pub` entry keeps the owned `Str` ABI and lends a borrow at the call.
-    assert "pub fn run(src: String) -> i64" in src, src
-    assert ("thread(&src, 0i64, &src_revl_cs)"
-            in src.split("pub fn run(")[1]), src
+    # the `pub` entry keeps the owned `Str` ABI on a wrapper that lends it to
+    # the borrowing function, which threads the borrow on (issue #2907).
+    assert ("pub fn run(src: String) -> i64 {\n    revl_run_borrowed(&src)\n}"
+            in src), src
+    assert ("thread(src, 0i64, &src_revl_cs)"
+            in src.split("fn revl_run_borrowed(src: &str)")[1]), src
 
 
 @needs_cargo
@@ -728,12 +732,14 @@ def test_positional_index_threads_a_char_view_and_retracts_where_it_cannot():
     # the view threads straight through — no per-call collect anywhere.
     assert "peek(s, j, s_revl_cs)" in src.split("fn scan(")[1], src
     assert "chars().collect::<std::vec::Vec<char>>()" not in src, src
-    # the `pub` entry keeps its owned `Str` ABI, collects once, and lends it.
-    assert "pub fn run(src: String) -> i64" in src, src
-    run_body = src.split("pub fn run(")[1].split("\n}")[0]
+    # the `pub` entry keeps its owned `Str` ABI on a wrapper (issue #2907);
+    # its borrowing function collects once, and lends it.
+    assert ("pub fn run(src: String) -> i64 {\n    revl_run_borrowed(&src)\n}"
+            in src), src
+    run_body = src.split("fn revl_run_borrowed(src: &str)")[1].split("\n}")[0]
     assert ("let src_revl_cs: std::vec::Vec<char> = src.chars().collect();"
             in run_body), run_body
-    assert "scan(&src, 0i64, &src_revl_cs)" in run_body, run_body
+    assert "scan(src, 0i64, &src_revl_cs)" in run_body, run_body
     # item 333: `via_slice` positionally SLICES its `s` param (`s.slice(1, 4)`),
     # which on a `str` is `chars().skip(1)` — an O(offset) front walk — so the
     # slice seeds the same `&[char]` view. `via_slice` grows the companion param
@@ -742,7 +748,7 @@ def test_positional_index_threads_a_char_view_and_retracts_where_it_cannot():
     via_body = src.split("fn via_slice(")[1].split("\n}")[0]
     assert "s_revl_cs.iter().skip" in via_body, via_body
     assert "revl_slice" not in via_body, via_body
-    assert "via_slice(&src, &src_revl_cs)" in run_body, run_body
+    assert "via_slice(src, &src_revl_cs)" in run_body, run_body
     # `head` is still reached with a COMPUTED argument (the materialised slice),
     # which no caller holds a view for, so ITS slot is retracted rather than
     # paying a collect per call: `head`'s signature is unchanged and its own
