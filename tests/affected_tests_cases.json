@@ -1,0 +1,1196 @@
+{
+ "comment": "Cases for tests/test_affected_tests.py. `changed` holds change lists, each checked on its own. Without `tree` a case runs on this repository; with it, on the named tree of `trees` with `files` laid over it.",
+ "trees": {
+  "leaf": {
+   "src/revl/__init__.py": "",
+   "src/revl/leaf.py": "",
+   "src/revl/mid.py": "from .leaf import value\n",
+   "src/revl/front.py": "from .mid import value\n",
+   "src/revl/other.py": "",
+   "tests/test_names_leaf.py": "NAME = 'leaf'\n",
+   "tests/test_unrelated.py": "x = 1\n"
+  },
+  "backend-leaf": {
+   "src/revl/__init__.py": "",
+   "src/revl/leaf.py": "",
+   "src/revl/other.py": "",
+   "src/revl/front.py": "from . import loader\n",
+   "backends/py/emit.py": "from revl.leaf import value\n",
+   "tests/test_a.py": "from revl import front\n",
+   "tests/test_names_leaf.py": "NAME = 'leaf'\n",
+   "tests/test_unrelated.py": "x = 1\n"
+  }
+ },
+ "cases": [
+  {
+   "id": "wasm-emitter",
+   "why": "A backend emitter selects its own tier and the folded goldens.",
+   "changed": [
+    [
+     "backends/wasm/emit.py"
+    ]
+   ],
+   "backends": [
+    "wasm"
+   ],
+   "gates": [
+    "conformance"
+   ],
+   "selected": [
+    "tests/test_goldens.py",
+    "tests/test_wasm_backend.py"
+   ]
+  },
+  {
+   "id": "go-emitter",
+   "why": "The same for go.",
+   "changed": [
+    [
+     "backends/go/emit.py"
+    ]
+   ],
+   "backends": [
+    "go"
+   ],
+   "selected": [
+    "tests/test_goldens.py"
+   ]
+  },
+  {
+   "id": "core-module",
+   "why": "A core frontend file is FULL, whatever is changed beside it.",
+   "changed": [
+    [
+     "src/revl/parser.py"
+    ],
+    [
+     "src/revl/compiler.py"
+    ],
+    [
+     "src/revl/lower.py"
+    ],
+    [
+     "src/revl/typecheck.py"
+    ],
+    [
+     "backends/wasm/emit.py",
+     "src/revl/parser.py"
+    ]
+   ],
+   "full": true,
+   "reason": "core"
+  },
+  {
+   "id": "compile-reachable-nonleaf",
+   "why": "`attest` is not documented core, but the compile path imports it (`retention` -> `attest`), so a change to it is FULL even though its name suggests a leaf.",
+   "changed": [
+    [
+     "src/revl/attest.py"
+    ]
+   ],
+   "full": true,
+   "reason": "compile-reachable"
+  },
+  {
+   "id": "stdlib-module",
+   "why": "A stdlib module selects the tests that touch its public API, and not one that never does.",
+   "changed": [
+    [
+     "stdlib/json.rvl"
+    ]
+   ],
+   "backends": [],
+   "selected": [
+    "tests/test_json_stdlib.py",
+    "tests/test_json_try_parse.py"
+   ],
+   "not_selected": [
+    "tests/test_lexer.py"
+   ]
+  },
+  {
+   "id": "roadmap-claims-gate",
+   "why": "Issue #1233. The covering test is named for the document it reads, so without a rule the script and its two JSON files fall back to FULL.",
+   "changed": [
+    [
+     "tools/check_roadmap_claims.py"
+    ],
+    [
+     "tools/roadmap_claim_allowlist.json"
+    ],
+    [
+     "tools/roadmap_claim_ratchet.json"
+    ]
+   ],
+   "backends": [],
+   "selected": [
+    "tests/test_roadmap_claims_gate.py",
+    "tests/test_check_vision_claims.py"
+   ]
+  },
+  {
+   "id": "roadmap-edit",
+   "why": "The commit that pays off a claim-ratchet entry is a roadmap edit, and the test that says the entry now matches nothing is in that module.",
+   "changed": [
+    [
+     "docs/v2.0-roadmap.md"
+    ]
+   ],
+   "selected": [
+    "tests/test_roadmap_claims_gate.py"
+   ]
+  },
+  {
+   "id": "behaviour-claims",
+   "why": "Issue #2846. The registry and the gate have no `test_check_claims.py` for the generic tools rule to find.",
+   "changed": [
+    [
+     "claims.toml"
+    ],
+    [
+     "tools/check_claims.py"
+    ]
+   ],
+   "backends": [],
+   "selected": [
+    "tests/test_claims.py",
+    "tests/test_claims_gate.py"
+   ]
+  },
+  {
+   "id": "behaviour-claims-parser",
+   "why": "The parser of the claims is selected by the import arm.",
+   "changed": [
+    [
+     "src/revl/claims.py"
+    ]
+   ],
+   "selected": [
+    "tests/test_claims.py"
+   ]
+  },
+  {
+   "id": "unmapped-or-structural",
+   "why": "Fail safe, never fail open: a file no rule maps, a structural file, a self-host file that is not source, and an empty change list are FULL.",
+   "changed": [
+    [
+     "weird/random_thing.xyz"
+    ],
+    [
+     "Makefile"
+    ],
+    [
+     "tools/pre_merge.sh"
+    ],
+    [
+     "tests/conftest.py"
+    ],
+    [
+     ".github/workflows/ci.yml"
+    ],
+    [
+     "examples/user_cache.ir.json"
+    ],
+    [
+     "selfhost/scratch.bin"
+    ],
+    []
+   ],
+   "full": true
+  },
+  {
+   "id": "selector",
+   "why": "The selector, its registry and these cases run the selector's own test.",
+   "changed": [
+    [
+     "tools/affected_tests.py"
+    ],
+    [
+     "tools/selfhost_oracle_tests.json"
+    ],
+    [
+     "tests/affected_tests_cases.json"
+    ]
+   ],
+   "selected": [
+    "tests/test_affected_tests.py"
+   ]
+  },
+  {
+   "id": "pre-pr-merge-ref",
+   "why": "The pre-PR merge-ref check runs its regression test.",
+   "changed": [
+    [
+     "tools/pre_pr.sh"
+    ],
+    [
+     "tools/pre_pr_merge_ref.py"
+    ]
+   ],
+   "selected": [
+    "tests/test_pre_pr_merge_ref_2848.py"
+   ]
+  },
+  {
+   "id": "selfhost-lower",
+   "why": "Issue #431: a lower.rvl edit runs the fast IR oracle and the line-coverage gate, not the FULL suite, and not the >120s descent test that made the FULL fallback time out under the hook's --timeout.",
+   "changed": [
+    [
+     "selfhost/lower.rvl"
+    ]
+   ],
+   "backends": [],
+   "selected": [
+    "tests/test_selfhost_lower_ir.py",
+    "tests/test_selfhost_line_coverage.py"
+   ],
+   "not_selected": [
+    "tests/test_selfhost_lower.py"
+   ]
+  },
+  {
+   "id": "selfhost-emitter",
+   "why": "A self-host emitter selects its own oracle and not a sibling's.",
+   "changed": [
+    [
+     "selfhost/emit_py.rvl"
+    ]
+   ],
+   "selected": [
+    "tests/test_selfhost_emit_py.py",
+    "tests/test_selfhost_line_coverage.py"
+   ],
+   "not_selected": [
+    "tests/test_selfhost_emit_ts.py"
+   ]
+  },
+  {
+   "id": "selfhost-checker",
+   "why": "The oracle and the coverage gate.",
+   "changed": [
+    [
+     "selfhost/checker.rvl"
+    ]
+   ],
+   "selected": [
+    "tests/test_selfhost_checker.py",
+    "tests/test_selfhost_line_coverage.py"
+   ]
+  },
+  {
+   "id": "selfhost-parser",
+   "why": "The oracle and the coverage gate.",
+   "changed": [
+    [
+     "selfhost/parser.rvl"
+    ]
+   ],
+   "selected": [
+    "tests/test_selfhost_parser.py",
+    "tests/test_selfhost_line_coverage.py"
+   ]
+  },
+  {
+   "id": "leaf-cli-command",
+   "why": "`revl leaf` dispatches to `revl.leaf` without the test importing it, so the module's own name stays in the word match.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "subprocess.run([sys.executable, '-m', 'revl', 'leaf', 't.jsonl'])\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ],
+   "not_selected": [
+    "tests/test_unrelated.py"
+   ]
+  },
+  {
+   "id": "leaf-importer-command",
+   "why": "Issue #2962: a test that only runs the command a DIRECT importer serves never spells `leaf`. The importer's last segment is matched; its package segment (`cli`) names a package, not a command.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "src/revl/cli/__init__.py": "",
+    "src/revl/cli/observe.py": "from .. import leaf\n",
+    "tests/test_a.py": "subprocess.run([sys.executable, '-m', 'revl', 'observe', 'x'])\n",
+    "tests/test_cli_package.py": "PACKAGE = 'cli'\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ],
+   "not_selected": [
+    "tests/test_cli_package.py"
+   ]
+  },
+  {
+   "id": "leaf-direct-importer",
+   "why": "A test that executes the changed module through a module that imports it directly.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "from revl.mid import value\n"
+   },
+   "selected": [
+    "tests/test_a.py",
+    "tests/test_names_leaf.py"
+   ],
+   "not_selected": [
+    "tests/test_unrelated.py"
+   ]
+  },
+  {
+   "id": "leaf-deeper-importer",
+   "why": "The fail-open case the review of #3040 caught: `front` imports `mid`, `mid` imports `leaf`. Also run B of issue #4255, by import statement.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "from revl import front\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ],
+   "not_selected": [
+    "tests/test_unrelated.py"
+   ]
+  },
+  {
+   "id": "src-import-module",
+   "why": "Run A of issue #4255, plain: a module that loads by a name it is given can run a backend file.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "backend-leaf",
+   "files": {
+    "src/revl/loader.py": "import importlib\ndef load(p):\n    return importlib.import_module(p)\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "src-import-module-as",
+   "why": "Run A of issue #4255, aliased.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "backend-leaf",
+   "files": {
+    "src/revl/loader.py": "from importlib import import_module as _load\ndef load(p):\n    return _load(p)\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "src-assigned-alias",
+   "why": "The loader under a name of the module's own.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "backend-leaf",
+   "files": {
+    "src/revl/loader.py": "import importlib\n_load = importlib.import_module\ndef load(p):\n    return _load(p)\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "src-path-loader-as",
+   "why": "A path loader under another name.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "backend-leaf",
+   "files": {
+    "src/revl/loader.py": "from importlib.util import spec_from_file_location as _spec\ndef load(p):\n    return _spec('x', p)\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "src-run-path",
+   "why": "runpy runs a file by path.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "backend-leaf",
+   "files": {
+    "src/revl/loader.py": "import runpy\ndef load(p):\n    return runpy.run_path(p)\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "src-deferred-relative-name",
+   "why": "The shape of `revl.__main__`: a wrapper loads the relative name it is given, and the names are in the file.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "backend-leaf",
+   "files": {
+    "src/revl/loader.py": "import importlib\ndef _deferred(module):\n    def handler(*args):\n        return importlib.import_module(module, __package__)\n    return handler\nrun = _deferred('.cli.change')\n",
+    "backends/py/emit.py": "",
+    "src/revl/cli/__init__.py": "",
+    "src/revl/cli/change.py": "from ..leaf import value\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "src-closed-set",
+   "why": "The shape of `revl/__init__.py`: the name is one of a closed set of modules, so no backend file can be loaded and the graph does not grow.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "backend-leaf",
+   "files": {
+    "src/revl/loader.py": "_import = __import__\n_NAMES = frozenset({'other'})\ndef load(name):\n    if name in _NAMES:\n        return _import(f'revl.{name}')\n"
+   },
+   "selected": [
+    "tests/test_names_leaf.py"
+   ],
+   "not_selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "src-prose",
+   "why": "A loader named in a comment or a string is not a call.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "backend-leaf",
+   "files": {
+    "src/revl/loader.py": "# import_module(p), or exec (p)\nX = 'importlib.import_module(p)'\n"
+   },
+   "selected": [
+    "tests/test_names_leaf.py"
+   ],
+   "not_selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "src-unknown-name-is-any-module",
+   "why": "A module on the compile path that loads a name nothing in it spells can load any module, so every module is compile-reachable.",
+   "changed": [
+    [
+     "src/revl/other.py"
+    ]
+   ],
+   "tree": "backend-leaf",
+   "files": {
+    "src/revl/__init__.py": "from . import loader\n",
+    "src/revl/loader.py": "from importlib import import_module as _load\ndef load(p):\n    return _load(p)\n"
+   },
+   "full": true,
+   "reason": "compile-reachable"
+  },
+  {
+   "id": "test-import-module",
+   "why": "Run B of issue #4255: the changed module is two imports below the one the test loads.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib\nm = importlib.import_module('revl.front')\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-import-module-as",
+   "why": "The function under another name.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "from importlib import import_module as load\ndef test_x():\n    load('revl.front')\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-importlib-as",
+   "why": "The module under another name.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib as il\nm = il.import_module(name='revl.front')\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-assigned-alias",
+   "why": "An alias of an alias.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib\na = importlib.import_module\nb = a\nm = b('revl.front')\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-getattr",
+   "why": "The loader looked up by name.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib\nm = getattr(importlib, 'import_module')('revl.front')\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-constant",
+   "why": "The name is a constant of the file.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib\nNAME = 'revl' + '.front'\nm = importlib.import_module(NAME)\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-loop",
+   "why": "The name comes from a literal list.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib\nfor name in ('revl.other', 'revl.front'):\n    importlib.import_module(name)\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-f-string",
+   "why": "A name with a computed part is any module it can spell.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib\ndef test_x(name):\n    importlib.import_module(f'revl.{name}')\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-unknown-name",
+   "why": "A name from outside the file is any module, so the test runs for each of them.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ],
+    [
+     "src/revl/other.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib\nimport os\nm = importlib.import_module(os.environ['MODULE'])\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-loader-as-value",
+   "why": "A loader passed on is called with names this file does not show.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib\nmods = list(map(importlib.import_module, NAMES))\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-dunder-import",
+   "why": "`__import__` with a dotted name.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "m = __import__('revl.front', fromlist=['x'])\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-dunder-import-fromlist",
+   "why": "`fromlist` names submodules.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "m = __import__('revl', fromlist=['front'])\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-run-module",
+   "why": "runpy by name.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import runpy\nrunpy.run_module('revl.front')\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-run-module-main",
+   "why": "runpy runs the `__main__` of a package.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import runpy\nrunpy.run_module('revl.cli')\n",
+    "src/revl/cli/__init__.py": "",
+    "src/revl/cli/__main__.py": "from ..front import value\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-importorskip",
+   "why": "pytest's loader.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import pytest\nm = pytest.importorskip('revl.front')\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-local-helper",
+   "why": "A helper in the same file.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib\ndef _load(name):\n    return importlib.import_module(name)\nm = _load('revl.front')\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-local-helper-other-module",
+   "why": "The same helper given another module.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib\ndef _load(name):\n    return importlib.import_module(name)\nm = _load('revl.other')\n"
+   },
+   "selected": [
+    "tests/test_names_leaf.py"
+   ],
+   "not_selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-parametrized",
+   "why": "The names a test is given are the ones the file spells.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib\nimport pytest\n@pytest.mark.parametrize('name', ['revl.front'])\ndef test_x(name):\n    importlib.import_module(name)\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-parametrized-from-elsewhere",
+   "why": "It spells none, so it can be any module.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib\nimport pytest\nfrom names import NAMES\n@pytest.mark.parametrize('name', NAMES)\ndef test_x(name):\n    importlib.import_module(name)\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-package-walk",
+   "why": "Every module of the package, by a prefix.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib\nimport pkgutil, pytest, revl\n@pytest.mark.parametrize('name', [m.name for m in pkgutil.walk_packages(revl.__path__, 'revl.')])\ndef test_x(name):\n    assert name != 'revl.other'\n    importlib.import_module(name)\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-conftest-helper",
+   "why": "A fixture of conftest.py.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "def test_x(load_module):\n    load_module('revl.front')\n",
+    "tests/conftest.py": "import importlib\nimport pytest\n@pytest.fixture\ndef load_module():\n    def load(name):\n        return importlib.import_module(name)\n    return load\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-conftest-helper-other-module",
+   "why": "The same fixture given another module.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "def test_x(load_module):\n    load_module('revl.other')\n",
+    "tests/conftest.py": "import importlib\nimport pytest\n@pytest.fixture\ndef load_module():\n    def load(name):\n        return importlib.import_module(name)\n    return load\n"
+   },
+   "selected": [
+    "tests/test_names_leaf.py"
+   ],
+   "not_selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-conftest-fixture",
+   "why": "A fixture that loads the module itself, through an alias and a helper of conftest.py.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "def test_x(front):\n    pass\n",
+    "tests/conftest.py": "import pytest\nfrom importlib import import_module as _load\ndef _get(name):\n    return _load(name)\n@pytest.fixture\ndef front():\n    return _get('revl.front')\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-conftest-helper-unused",
+   "why": "A helper this test does not name.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "x = 1\n",
+    "tests/conftest.py": "import importlib\nimport pytest\n@pytest.fixture\ndef load_module():\n    def load(name):\n        return importlib.import_module(name)\n    return load\n"
+   },
+   "selected": [
+    "tests/test_names_leaf.py"
+   ],
+   "not_selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-imported-helper",
+   "why": "A helper module, under another name.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "from _helper import load as get\nm = get('revl.front')\n",
+    "tests/_helper.py": "import importlib\ndef load(name):\n    return importlib.import_module(name)\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-helper-own-import",
+   "why": "A helper module's own imports run too.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "from _helper import load\nload()\n",
+    "tests/_helper.py": "def load():\n    from revl import front\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-emitter-by-path",
+   "why": "A backend emitter by path: its imports run.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib.util\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nspec = importlib.util.spec_from_file_location('e', ROOT / 'backends' / 'python' / 'emit.py')\n",
+    "backends/python/emit.py": "from revl import front\n",
+    "backends/go/emit.py": ""
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-emitter-by-path-helper",
+   "why": "The path goes through a helper.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib.util\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\ndef _load(path):\n    return importlib.util.spec_from_file_location('e', path)\n_load(ROOT / 'backends' / 'python' / 'emit.py')\n",
+    "backends/python/emit.py": "from revl import front\n",
+    "backends/go/emit.py": ""
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-emitter-by-computed-path",
+   "why": "The tier is computed.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib.util\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\ndef _load(tier):\n    return importlib.util.spec_from_file_location('e', ROOT / 'backends' / tier / 'emit.py')\n",
+    "backends/python/emit.py": "from revl import front\n",
+    "backends/go/emit.py": ""
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-other-emitter-by-path",
+   "why": "The other tier's emitter imports nothing that reaches the leaf.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib.util\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nspec = importlib.util.spec_from_file_location('e', ROOT / 'backends' / 'go' / 'emit.py')\n",
+    "backends/python/other.py": "",
+    "backends/go/emit.py": "",
+    "backends/rust/emit.py": "from revl import front\n"
+   },
+   "selected": [
+    "tests/test_names_leaf.py"
+   ],
+   "not_selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-path-helper-module",
+   "why": "The shared by-path loader of tests/.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "from pathlib import Path\nfrom _load_by_path import load_by_path\nm = load_by_path('t', Path(__file__).parents[1] / 'tools' / 't.py')\n",
+    "tests/_load_by_path.py": "import importlib.util\ndef load_by_path(name, path):\n    return importlib.util.spec_from_file_location(name, path)\n",
+    "tools/t.py": "import u\n",
+    "tools/u.py": "from revl import front\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-run-path",
+   "why": "runpy by path, and the file it runs imports a sibling.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import runpy\nrunpy.run_path('tools/t.py')\n",
+    "tools/t.py": "import u\n",
+    "tools/u.py": "from revl import front\n"
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-stem-by-path",
+   "why": "The file name is computed from a word of the test.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib.util\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\ndef _tool(stem):\n    return importlib.util.spec_from_file_location(stem, ROOT / 'tools' / f'{stem}.py')\n_tool('t')\n",
+    "tools/t.py": "from revl import front\n",
+    "tools/v.py": ""
+   },
+   "selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-other-module",
+   "why": "A literal name is an exact edge.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib\nm = importlib.import_module('revl.other')\n"
+   },
+   "selected": [
+    "tests/test_names_leaf.py"
+   ],
+   "not_selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-outside-module",
+   "why": "A module outside the package.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib\nimport pytest\nm = importlib.import_module('json')\npytest.importorskip('cordis')\n"
+   },
+   "selected": [
+    "tests/test_names_leaf.py"
+   ],
+   "not_selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-emitted-file",
+   "why": "A program the test wrote to a temporary directory.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "import importlib.util\ndef test_x(tmp_path):\n    importlib.util.spec_from_file_location('app', tmp_path / 'app.py')\n"
+   },
+   "selected": [
+    "tests/test_names_leaf.py"
+   ],
+   "not_selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "test-prose",
+   "why": "A loader named in a string is not a call.",
+   "changed": [
+    [
+     "src/revl/leaf.py"
+    ]
+   ],
+   "tree": "leaf",
+   "files": {
+    "tests/test_a.py": "TEXT = \"importlib.import_module(name)\"\n"
+   },
+   "selected": [
+    "tests/test_names_leaf.py"
+   ],
+   "not_selected": [
+    "tests/test_a.py"
+   ]
+  },
+  {
+   "id": "real-tree-misses",
+   "why": "Issue #4255 on this repository: running each of these tests loads the changed module, through `importlib.import_module` or a backend emitter loaded by path, and none was selected.",
+   "changed": [
+    [
+     "src/revl/placement.py"
+    ]
+   ],
+   "selected": [
+    "tests/test_default_params.py",
+    "tests/test_if_expression.py",
+    "tests/test_call_position_shadowing.py"
+   ]
+  },
+  {
+   "id": "real-tree-miss-by-name",
+   "why": "`test_458_goal_audit.py` loads `revl.__main__` with `importlib.import_module`.",
+   "changed": [
+    [
+     "src/revl/a2a_task.py"
+    ]
+   ],
+   "selected": [
+    "tests/test_458_goal_audit.py"
+   ]
+  }
+ ]
+}
