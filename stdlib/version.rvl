@@ -150,6 +150,11 @@
 //        and `post_json_streamed`. A vendored copy under the old stamp cannot
 //        read a server-sent-events reply as it arrives, so its author is still
 //        writing the request as a host `@py` body.
+//  19 -> `stdlib/jose.rvl` verifies on the ts tier too: `rs256_verify` and
+//        `es256_verify` gain `@ts` bodies over node:crypto's synchronous
+//        `verify`, so `verify` keeps one sync signature on py and ts. A
+//        vendored copy under the old stamp has py bodies only, so its ts
+//        emit refuses the module by naming the missing signature body.
 pub fn stdlib_version() -> Str {
-  return "18"
+  return "19"
 }

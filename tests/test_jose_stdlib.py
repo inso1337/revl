@@ -378,14 +378,14 @@ def test_module_imports_and_public_names_reach_the_ir(consumer_ir):
             "select_summary"} <= names
 
 
-def test_module_externs_are_two_pure_py_bodies(consumer_ir):
+def test_module_externs_are_two_pure_py_and_ts_bodies(consumer_ir):
     externs = {e["name"]: e for e in consumer_ir["externs"]}
     assert set(externs) == {"rs256_verify", "es256_verify"}
     for name, extern in externs.items():
         assert extern["class"] == "pure", name
         assert extern["returns"] == "Bool", name
-        # the py tier is the executed one; no other tier may pretend
-        assert set(extern["bodies"]) == {"py"}, name
+        # py and ts are the executed tiers; no other tier may pretend
+        assert set(extern["bodies"]) == {"py", "ts"}, name
 
 
 def test_module_file_is_the_documented_surface():
@@ -405,9 +405,11 @@ def test_module_file_is_the_documented_surface():
 
 def test_module_is_pure_revl_except_the_two_verify_bodies():
     text = MODULE.read_text(encoding="utf-8")
-    # exactly the two declared externs carry a host body; the rest is pure revl
+    # exactly the two declared externs carry a host body per executed tier
+    # (py and ts); the rest is pure revl
     assert text.count("= @py {") == 2
-    for marker in ("= @ts", "= @rs", "= @go", "= @java", "= @wasm"):
+    assert text.count("= @ts {") == 2
+    for marker in ("= @rs", "= @go", "= @java", "= @wasm"):
         assert marker not in text, marker
     assert "extern emission" not in text and "extern acquire" not in text
 
@@ -946,3 +948,179 @@ def test_claims_check_leeway_bounds(ns):
 def test_claims_exp_zero_is_expired_not_absent(ns):
     # the `has_exp` flag exists so a numeric zero is a real instant, not "no exp"
     assert ns["claims_check"]('{"exp":0}', "", "", 0, 1) == "token-expired"
+
+
+# ---------------------------------------------------------------- both tiers
+# The same published vectors as `test` blocks, so the tier runners execute
+# them: py in-process, ts under vitest and plain node. A ts runner without its
+# toolchain is a skip with a reason, never a pass.
+
+def _revl_str(text: str) -> str:
+    bs = chr(92)
+    q = chr(34)
+    return q + text.replace(bs, bs + bs).replace(q, bs + q) + q
+
+
+def _tier_consumer() -> str:
+    flipped_a2 = _flip_signature(RFC7515_A2_TOKEN)
+    flipped_a3 = _flip_signature(RFC7515_A3_TOKEN)
+    return f"""\
+use "stdlib/jose.rvl" {{ JoseError, VerifyOptions, Verified, verify }}
+
+fn code_of(r: Result[Verified, JoseError]) -> Str {{
+  return match r {{ Ok(v) => "ok", Err(e) => e.code }}
+}}
+
+fn check(token: Str, jwks: Str, issuer: Str) -> Str {{
+  let options: VerifyOptions = {{ issuer: issuer, audience: "", leeway_seconds: 0, require_exp: true }}
+  return code_of(verify(token, jwks, options, {NOW}))
+}}
+
+test "RFC 7515 A.2 RS256 vector verifies and a tampered one refuses" {{
+  assert check({_revl_str(RFC7515_A2_TOKEN)}, {_revl_str(JWKS_A2)}, "joe") == "ok"
+  assert check({_revl_str(flipped_a2)}, {_revl_str(JWKS_A2)}, "joe") == "signature-invalid"
+  assert check({_revl_str(RFC7515_A2_TOKEN)}, {_revl_str(JWKS_7517)}, "joe") == "signature-invalid"
+  assert check({_revl_str(RFC7515_A2_TOKEN)}, {_revl_str(JWKS_A2)}, "evil") == "wrong-issuer"
+}}
+
+test "RFC 7515 A.3 ES256 vector verifies and a tampered one refuses" {{
+  assert check({_revl_str(RFC7515_A3_TOKEN)}, {_revl_str(JWKS_A3)}, "joe") == "ok"
+  assert check({_revl_str(flipped_a3)}, {_revl_str(JWKS_A3)}, "joe") == "signature-invalid"
+}}
+"""
+
+
+@pytest.fixture(scope="module")
+def tier_ir(tmp_path_factory):
+    d = tmp_path_factory.mktemp("jose_tiers")
+    (d / "stdlib").mkdir()
+    (d / "stdlib" / "jose.rvl").write_text(MODULE.read_text(encoding="utf-8"),
+                                           encoding="utf-8")
+    main = d / "main.rvl"
+    main.write_text(_tier_consumer(), encoding="utf-8")
+    return compile_files([str(main)])
+
+
+def test_py_tier_runs_the_published_vectors(tier_ir):
+    from revl.test import run_py
+    verdict, detail = run_py(tier_ir)
+    assert verdict == "pass", detail
+
+
+def test_ts_tier_runs_the_published_vectors_or_skips(tier_ir):
+    from revl.test import run_ts
+    verdict, detail = run_ts(tier_ir)
+    if verdict == "skip":
+        pytest.skip(str(detail))
+    assert verdict == "pass", detail
+
+
+# ---- the JWKS fetch: one named crossing, through stdlib/net.rvl (R1) --------
+# The verifier takes the JWK Set as text; fetching it is the caller's job and
+# goes through the outbound client. This consumer fetches a JWK Set from a
+# loopback HTTPS stand-in and verifies a token with it, and the IR shows the
+# fetch as the `net(host=host)` crossing while the verification adds none.
+
+def _fetch_consumer(ca: str) -> str:
+    return f'''\
+use "stdlib/http.rvl" {{ Header }}
+use "stdlib/net.rvl" {{ NetOptions, get }}
+use "stdlib/jose.rvl" {{ JoseError, VerifyOptions, Verified, verify }}
+
+fn net_opts() -> NetOptions {{
+  return {{ timeout_ms: 2000, max_bytes: 100000, ca_file: Some({json.dumps(ca)}) }}
+}}
+
+fn jose_opts(issuer: Str) -> VerifyOptions {{
+  return {{ issuer: issuer, audience: "", leeway_seconds: 0, require_exp: true }}
+}}
+
+pub fn fetch_and_verify(host: Str, url: Str, token: Str, issuer: Str, now: Int) -> Str {{
+  return match get(host, url, [], net_opts()) {{
+    Ok(r) => match verify(token, r.body, jose_opts(issuer), now) {{
+      Ok(v) => "ok",
+      Err(e) => e.code,
+    }},
+    Err(e) => "net:".concat(e.code),
+  }}
+}}
+'''
+
+
+@pytest.fixture(scope="module")
+def jwks_server(tmp_path_factory):
+    import http.server
+    import shutil
+    import ssl
+    import threading
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl CLI not available for loopback test certificates")
+    from revl.placement import generate_seam_certs  # openssl CLI, test material
+    certs = generate_seam_certs(tmp_path_factory.mktemp("jose_certs"), ["server"])
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format, *args):  # noqa: A002 - base signature
+            pass
+
+        def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler spelling
+            body = JWKS_A2.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    tls.load_cert_chain(certs["server"]["cert"], certs["server"]["key"])
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_address[1], str(certs["server"]["ca"])
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.fixture(scope="module")
+def fetch_app(jwks_server, tmp_path_factory):
+    sys.path.insert(0, str(ROOT / "backends" / "python"))
+    from _backend_import import backend_emitter
+    port, ca = jwks_server
+    main = tmp_path_factory.mktemp("jose_fetch") / "app.rvl"
+    main.write_text(_fetch_consumer(ca), encoding="utf-8")
+    ir = compile_files([str(main)])
+    namespace: dict = {}
+    exec(compile(backend_emitter("python").emit(ir), "jose_fetch.py", "exec"),
+         namespace)
+    return f"https://127.0.0.1:{port}/jwks.json", ir, namespace
+
+
+def test_fetched_jwks_verifies_a_token(fetch_app):
+    url, _ir, ns = fetch_app
+    run = ns["fetch_and_verify"]
+    assert run("127.0.0.1", url, RFC7515_A2_TOKEN, "joe", NOW) == "ok"
+    assert run("127.0.0.1", url, _flip_signature(RFC7515_A2_TOKEN), "joe", NOW) \
+        == "signature-invalid"
+    assert run("127.0.0.1", url, RFC7515_A2_TOKEN, "evil", NOW) == "wrong-issuer"
+    assert run("127.0.0.1", url, RFC7515_A2_TOKEN, "joe", NOW_EXPIRED) == "token-expired"
+    # the fetch is held to its named host before a socket opens
+    assert run("api.example.com", url, RFC7515_A2_TOKEN, "joe", NOW) == "net:host_mismatch"
+
+
+def test_fetch_is_the_only_crossing_and_verification_adds_none(fetch_app):
+    _url, ir, _ns = fetch_app
+    externs = {e["name"]: e for e in ir["externs"]}
+    crossings = {name for name, e in externs.items() if e["class"] != "pure"}
+    assert crossings == {"host_request", "host_request_streamed"}
+    assert externs["host_request"]["capabilities"] == ["net(host=host)"]
+    for name in ("rs256_verify", "es256_verify"):
+        assert externs[name]["class"] == "pure", name
+        assert not externs[name].get("capabilities"), name
