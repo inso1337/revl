@@ -2866,6 +2866,16 @@ def _uses_parallel(ir: dict, doc_ctx: "_Ctx") -> bool:
     return False
 
 
+def _parallel_imports(ir: dict, doc_ctx: "_Ctx", names: list) -> list:
+    """The runtime names a fanned-out module adds (item 259 slice 3): the
+    fan-out helpers, and `record`, which a fanned-out extern's `@ts` body
+    records through, when the frame import did not already bring it."""
+    if not _uses_parallel(ir, doc_ctx):
+        return []
+    extra = ["revlParallel", "revlFlush", "revlRaiseFirst"]
+    return extra if "record" in names else extra + ["record"]
+
+
 def _ts_emission_is_async(expr: dict, ctx: "_Ctx") -> bool:
     """True if a timer-body emission returns a `Promise` on this tier (item 170).
 
@@ -6834,13 +6844,7 @@ def _runtime_imports(ir: dict, runtime_import: str, doc_ctx: "_Ctx") -> str:
         names.append("spawn")
     # item 259 slice 3: the fan-out helpers, only when some activation body
     # actually fans a group out, so every other module is byte-identical.
-    if _uses_parallel(ir, doc_ctx):
-        names += ["revlParallel", "revlFlush", "revlRaiseFirst"]
-        # a fanned-out extern's `@ts` body records through the same trace
-        # the join replays, so it needs `record` in scope as a frame document
-        # already has it
-        if "record" not in names:
-            names.append("record")
+    names += _parallel_imports(ir, doc_ctx, names)
     # issue #3611: `decode`/`encode` call the runtime codec
     names += _codec_imports(ir)
     if "Task[" in json.dumps(ir):
