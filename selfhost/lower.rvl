@@ -36229,10 +36229,12 @@ fn lir_one_stmt(ts: List[Token], i: Int, hi: Int, env: List[Bind],
       var pjs = ""
       if (pat.kind == "record") {
         penv = pat_bind_fields(env, pat.names, 0, mutable, pr.ty, env)
-        pjs = "{\"step\":\"let_pattern\",\"pattern\":\"record\",\"names\":["
-          .concat(pat_names_json(pat.names, 0, "")).concat("],\"value\":")
-          .concat(pr.js).concat(",\"mutable\":").concat(mutable ? "true" : "false")
-          .concat("}")
+        pjs = pat_renames(pat.names, 0)
+          ? pat_reads(pat.names, pr.js, mutable, pr.ty, penv)
+          : "{\"step\":\"let_pattern\",\"pattern\":\"record\",\"names\":["
+              .concat(pat_names_json(pat.names, 0, "")).concat("],\"value\":")
+              .concat(pr.js).concat(",\"mutable\":").concat(mutable ? "true" : "false")
+              .concat("}")
       } else {
         let el = parse_head(pr.ty) == "List" ? type_arg1(pr.ty) : ""
         penv = pat_bind_env(env, pat.names, 0, mutable, el)
@@ -36493,6 +36495,35 @@ fn pat_names_json(names: List[Str], i: Int, acc: Str) -> Str {
   return pat_names_json(names, i + 1, acc == "" ? seg : acc.concat(",").concat(seg))
 }
 
+// issue #4256: a record pattern spells the field and the binding with ONE name,
+// so it cannot carry a renamed binding. A pattern that needs one lowers to a
+// temporary and one `let` per field read off it, as the reference does: the
+// binding takes the name its reads use, the field keeps its own.
+fn pat_renames(names: List[Str], i: Int) -> Bool {
+  if (i >= names.length()) { return false }
+  return predeclared_mangle(names[i]) != names[i] || pat_renames(names, i + 1)
+}
+
+fn pat_tmp(env: List[Bind], cand: Str) -> Str {
+  return tenv_get(env, local_key(cand)) == "" ? cand : pat_tmp(env, cand.concat("_"))
+}
+
+fn pat_reads(names: List[Str], value: Str, mutable: Bool, recTy: Str,
+             env: List[Bind]) -> Str {
+  let tmp = pat_tmp(env, "__revl_record_".concat(names[0]))
+  var js = "{\"step\":\"let\",\"name\":".concat(jstr(tmp)).concat(",\"value\":")
+    .concat(value).concat(",\"mutable\":false}")
+  for (name of names) {
+    let opt = parse_head(infer_field(recTy, name, env)) == "Opt"
+    js = js.concat(",{\"step\":\"let\",\"name\":").concat(jstr(predeclared_mangle(name)))
+      .concat(",\"value\":{\"kind\":\"field\",\"target\":{\"kind\":\"var\",\"name\":")
+      .concat(jstr(tmp)).concat("},\"name\":").concat(jstr(name))
+      .concat(opt ? ",\"opt\":true" : "").concat("},\"mutable\":")
+      .concat(mutable ? "true" : "false").concat("}")
+  }
+  return js
+}
+
 fn pat_bind_env(env: List[Bind], names: List[Str], i: Int, mutable: Bool,
                 ty: Str) -> List[Bind] {
   if (i >= names.length()) { return env }
@@ -36731,8 +36762,9 @@ fn lift_arm(ts: List[Token], p: Int, e: Int, m: Int, env: List[Bind],
   while (i < caps.length()) {
     let ty = tenv_get(aenv, caps[i])
     if (ty == "") { return lift_fail() }
-    let pj = "{\"name\":".concat(jstr(caps[i])).concat(",\"type\":").concat(jstr(ty)).concat("}")
-    let aj = "{\"kind\":\"var\",\"name\":".concat(jstr(caps[i])).concat("}")
+    let cap = jstr(predeclared_mangle(caps[i]))
+    let pj = "{\"name\":".concat(cap).concat(",\"type\":").concat(jstr(ty)).concat("}")
+    let aj = "{\"kind\":\"var\",\"name\":".concat(cap).concat("}")
     params = i == 0 ? pj : params.concat(",").concat(pj)
     args = i == 0 ? aj : args.concat(",").concat(aj)
     // a captured `var` enters the helper as an immutable parameter
@@ -41888,6 +41920,15 @@ test "lower_to_ir marks an emission op and a scoped capability" {
 test "lower_to_ir marks sized_length on a field of a required service's returned record" {
   assert str_has(lower_to_ir("type Label = { text: Str } service Geo { fn label(s: Str) -> Label } service S { fn m(s: Str) -> Int } component C requires geo: Geo provides p: S { provide p { fn m(s) = geo.label(s).text.length } }"),
     "\"name\": \"length\", \"sized_length\": true}")
+}
+
+test "lower_to_ir renames a destructured predeclared name, never its field (issue #4256)" {
+  // a record pattern has one name for the field and the binding, so a renamed
+  // binding is read off a temporary; a list pattern renames in place
+  let rec = lower_to_ir("type R = { len: Int, b: Opt[Int] } fn f(r: R) -> Int { var { len, b } = r return len }")
+  assert str_has(rec, "\"body\":[{\"step\":\"let\",\"name\":\"__revl_record_len\",\"value\":{\"kind\":\"var\",\"name\":\"r\"},\"mutable\":false},{\"step\":\"let\",\"name\":\"len_\",\"value\":{\"kind\":\"field\",\"target\":{\"kind\":\"var\",\"name\":\"__revl_record_len\"},\"name\":\"len\"},\"mutable\":true},{\"step\":\"let\",\"name\":\"b\",\"value\":{\"kind\":\"field\",\"target\":{\"kind\":\"var\",\"name\":\"__revl_record_len\"},\"name\":\"b\",\"opt\":true},\"mutable\":true},{\"step\":\"return\",\"expr\":{\"kind\":\"var\",\"name\":\"len_\"}}]")
+  assert str_has(lower_to_ir("fn f(xs: List[Int]) -> Int { let [eval, ...len] = xs return eval }"),
+    "\"names\":[\"eval_\"],\"rest\":\"len_\"")
 }
 
 test "lower_to_ir renames a predeclared parameter in the signature (issue #1633)" {
