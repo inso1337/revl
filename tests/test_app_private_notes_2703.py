@@ -123,7 +123,6 @@ def _untrusted_roots(app: Path) -> dict:
     return {str(app): AdmissionProfile.untrusted_author({"Auth"}),
             str(AUTH): None}
 
-
 def test_the_example_is_admitted_under_the_untrusted_author_profile():
     """The owner-scoped reads go through `auth.subject(who)`, so the example
     declares no extern and the untrusted-author profile admits it."""
@@ -134,7 +133,6 @@ def test_the_example_is_admitted_under_the_untrusted_author_profile():
     assert not [e for e in ir.get("externs") or []
                 if e["name"] not in ("host_validate", "host_subject",
                                      "empty_body")]
-
 
 def test_without_the_check_the_untrusted_example_is_still_refused(tmp_path):
     """The accessor opens no door: under the same profile, the handler with
@@ -147,7 +145,6 @@ def test_without_the_check_the_untrusted_example_is_still_refused(tmp_path):
            if isinstance(err, RevlErrors) else str(err))
     assert "Principal" in msg and "Auth.validate" in msg
 
-
 def test_the_accessor_cannot_turn_a_subject_into_a_principal(tmp_path):
     """`Auth.subject` answers a `Str`; passing its result where a `Principal`
     is expected is refused, so it cannot be used to widen or forge one."""
@@ -158,7 +155,6 @@ def test_the_accessor_cannot_turn_a_subject_into_a_principal(tmp_path):
       }""")
     msg = _refusal(app)
     assert "expects `Principal`, got `Str`" in msg and "Auth.validate" in msg
-
 
 def test_the_public_notes_service_is_the_control():
     ir = compile_files([str(PUBLIC)])
