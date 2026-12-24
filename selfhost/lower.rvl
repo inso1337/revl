@@ -31400,7 +31400,7 @@ fn safe_name(n: Str, sc: List[Bind], hostSc: List[Str]) -> Str {
 // --------------------------------------------------------------- subscribe
 
 type SubR = { sub: Str, at: Int, ok: Bool }
-type SubQ = { pol: Str, buf: Str, drn: Str, at: Int, ok: Bool }
+type SubQ = { pol: Str, buf: Str, drn: Str, rep: Str, at: Int, ok: Bool }
 
 // One `subscribe` head source, or one fan-in operand: a bare stream name (a
 // bound stream, or a required `Stream[T]`) or a nested `merge`.
@@ -31472,11 +31472,15 @@ fn cir_sub_stages(ts: List[Token], k: Int, sc: List[Bind], hostSc: List[Str],
 // src/revl/parser.py:7045). `drain` is a duration, normalized to ms.
 fn at_sub_qual(ts: List[Token], i: Int) -> Bool {
   return ati(ts, i, "policy") || ati(ts, i, "buffer") || ati(ts, i, "drain")
+    || (ati(ts, i, "replay") && atk(ts, i + 1, "("))
 }
 
-fn cir_sub_quals(ts: List[Token], k: Int, pol: Str, buf: Str, drn: Str) -> SubQ {
-  if (!at_sub_qual(ts, k)) { return { pol: pol, buf: buf, drn: drn, at: k, ok: true } }
-  let bad = { pol: "", buf: "", drn: "", at: k, ok: false }
+// `rep` is the consumer's last-n `replay(<n>)` request (item 130 §4.5), kept as
+// the count's text; the durable `replay(from: …)` cursor form is not read here
+// and refuses. Whether a provider declared enough backlog is the caller's check.
+fn cir_sub_quals(ts: List[Token], k: Int, pol: Str, buf: Str, drn: Str, rep: Str) -> SubQ {
+  if (!at_sub_qual(ts, k)) { return { pol: pol, buf: buf, drn: drn, rep: rep, at: k, ok: true } }
+  let bad = { pol: "", buf: "", drn: "", rep: "", at: k, ok: false }
   let w = tkc(ts, k).text
   if (w == "policy") {
     if (pol != "" || !atk(ts, k + 1, "ident")) { return bad }
@@ -31484,16 +31488,22 @@ fn cir_sub_quals(ts: List[Token], k: Int, pol: Str, buf: Str, drn: Str) -> SubQ 
     if (!(p == "error" || p == "drop_newest" || p == "drop_oldest" || p == "block")) {
       return bad
     }
-    return cir_sub_quals(ts, k + 2, p, buf, drn)
+    return cir_sub_quals(ts, k + 2, p, buf, drn, rep)
   }
   if (w == "buffer") {
     if (buf != "" || !atk(ts, k + 1, "int")) { return bad }
-    return cir_sub_quals(ts, k + 2, pol, tkc(ts, k + 1).text, drn)
+    return cir_sub_quals(ts, k + 2, pol, tkc(ts, k + 1).text, drn, rep)
+  }
+  if (w == "replay") {
+    if (rep != "" || !atk(ts, k + 2, "int") || !atk(ts, k + 3, ")")) { return bad }
+    let n = match tkc(ts, k + 2).text.to_int() { Some(v) => v, None => 0 - 1 }
+    if (n < 1) { return bad }
+    return cir_sub_quals(ts, k + 4, pol, buf, drn, n.to_str())
   }
   if (drn != "" || !atk(ts, k + 1, "int") || !atk(ts, k + 2, "ident")) { return bad }
   let d = duration_ms_str(tkc(ts, k + 1).text, tkc(ts, k + 2).text)
   if (d == "") { return bad }
-  return cir_sub_quals(ts, k + 3, pol, buf, d)
+  return cir_sub_quals(ts, k + 3, pol, buf, d, rep)
 }
 
 // ------------------------------------------------------------- event contract
@@ -31913,7 +31923,10 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     // `_site_effect_inverse`), present only when declared
     let step = isRep ? stepI.slice(0, stepI.length() - 1).concat(", \"replay\": ").concat(repJs).concat("}") : stepI
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
-    return cir_body(ts, und.i, end, cx, provs, sc2, hostSc2, nacc)
+    // the declared backlog, in scope as `replay <safe>`, is what a later
+    // `subscribe <safe> replay(<n>)` is admitted against (`env.replay_sources`)
+    let sc3 = isRep ? sc2.push({ name: "replay ".concat(safe), ty: repN.to_str() }) : sc2
+    return cir_body(ts, und.i, end, cx, provs, sc3, hostSc2, nacc)
   }
   if (atw(ts, i, "effect")) {
     let isAsync = atw(ts, i + 1, "await")
@@ -32031,8 +32044,20 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (!head.ok) { return cir_fail(ts, i) }
     let stg = cir_sub_stages(ts, head.at, sc, hostSc, cx, "")
     if (!stg.ok) { return cir_fail(ts, i) }
-    let q = cir_sub_quals(ts, stg.at, "", "", "")
+    let q = cir_sub_quals(ts, stg.at, "", "", "", "")
     if (!q.ok) { return cir_fail(ts, i) }
+    // a consumer `replay(<n>)` (`_admit_replay`) is admitted only against the
+    // provider's own last-n declaration on a bound source, recorded in scope as
+    // `replay <safe>` by the source's `let-effect`; a fan-in, a required stream
+    // or a request past the declared backlog keeps refusing (fail-closed)
+    if (q.rep != "") {
+      if (!starts_with(head.sub, "{\"kind\": \"name\", \"id\": ")) { return cir_fail(ts, i) }
+      let srcId = head.sub.slice(24, head.sub.length() - 2)
+      let decl = tenv_get(sc, "replay ".concat(srcId))
+      let dn = match decl.to_int() { Some(v) => v, None => 0 - 1 }
+      let wn = match q.rep.to_int() { Some(v) => v, None => 0 - 1 }
+      if (dn < 1 || wn > dn) { return cir_fail(ts, i) }
+    }
     let pol = q.pol == "" ? "error" : q.pol
     // The `undo` is required by the surface (rule 3.2) and is read
     // STRUCTURALLY: the reference shape-checks the lowered expression against
@@ -32051,6 +32076,9 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (stg.sub != "") { acq = acq.concat(", \"stages\": [").concat(stg.sub).concat("]") }
     if (q.buf != "") { acq = acq.concat(", \"buffer\": ").concat(q.buf) }
     if (q.drn != "") { acq = acq.concat(", \"drain\": ").concat(q.drn) }
+    // the admitted request, after `drain` on the acquire node as the reference
+    // writes `acquire["replay"]`, and repeated as the step's last key
+    if (q.rep != "") { acq = acq.concat(", \"replay\": {\"count\": ").concat(q.rep).concat("}") }
     acq = acq.concat("}")
     var step = "{\"step\": \"let-effect\", \"subscribe\": true, \"policy\": "
       .concat(jstr(pol)).concat(", \"acquire\": ").concat(acq)
@@ -32059,6 +32087,7 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
       .concat(", \"bind\": ").concat(jstr(safe))
     if (q.buf != "") { step = step.concat(", \"buffer\": ").concat(q.buf) }
     if (q.drn != "") { step = step.concat(", \"drain\": ").concat(q.drn) }
+    if (q.rep != "") { step = step.concat(", \"replay\": {\"count\": ").concat(q.rep).concat("}") }
     step = step.concat("}")
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, q.at + 6, end, cx, provs, sc2, hostSc.push(name), nacc)

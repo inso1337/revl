@@ -2255,6 +2255,25 @@ def test_native_ir_lowers_a_source_replay_declaration(lower_to_ir):
     assert native == reference
 
 
+# A consumer `replay(n)` at a `subscribe` (item 130 §4.5): admitted against the
+# source's own last-n declaration, the reference writes `{"count": n}` on the
+# subscribe acquire node and as the step's last key.
+_SUBSCRIBE_REPLAY_SOURCE = """component C {
+  let src = effect Stream.source() replay(4) undo src.close()
+  let sub = subscribe src replay(2) undo sub.close()
+  await sub.next()
+}
+"""
+
+
+def test_native_ir_lowers_a_subscribe_replay_request(lower_to_ir):
+    reference = compile_source(_SUBSCRIBE_REPLAY_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_SUBSCRIBE_REPLAY_SOURCE))["components"][0]
+    assert reference["body"][1].get("replay") == {"count": 2}
+    assert "body" in native, native.get("unlowered")
+    assert native == reference
+
+
 def test_native_ir_lowers_a_bound_witnessed_effect(lower_to_ir):
     reference = compile_source(_BOUND_WITNESSED_SOURCE)["components"][0]
     native = json.loads(lower_to_ir(_BOUND_WITNESSED_SOURCE))["components"][0]
