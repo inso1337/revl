@@ -167,7 +167,8 @@ class _PlacementBinding:
         self.refused = reactivation_refusals(self.ir, wanted)
         self.module, self.runtime = emit_unactivated(self.ir, self.config, self.cleanup)
         self.session, _booted, self.services = boot_providers(
-            self.ir, wanted - set(self.refused), self.config)
+            self.ir, self.module, wanted - set(self.refused), self.config,
+            placed=True)
         return {entry["name"]: self._world(path, plans[entry["name"]],
                                            self.keys[entry["name"]])
                 for entry, path in recorded}
@@ -304,10 +305,9 @@ def recover_index(index_path: str, index: dict, *,
     entries = index["processes"]
     ir = digest = None
     if composition:
-        from .recover_binding import check_config, compile_composition  # noqa: PLC0415
+        from .recover_binding import compile_composition  # noqa: PLC0415
         ir, digest = compile_composition(composition)
         _check_roster(entries, ir, composition)
-        check_config(ir, config)
     order = _consumers_first(entries, ir)
     # every entry is checked before any WAL is stamped (issue #3193)
     paths = [process_wal_path(index_path, entry) for entry in order]

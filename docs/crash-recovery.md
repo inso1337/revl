@@ -618,12 +618,16 @@ run`, and `--config` the config it ran with. Recover then:
    wrong host bodies with the right arguments. Two runs of the same
    composition may both say `generation 1`; the opening number tells them
    apart.
-   **The `--config` table is then checked as `revl run` checks it** (issue
-   #4185), before any provider boots or any call is made: a value of the wrong
-   type, an undeclared field or a required field left out is refused with the
-   same sentence, and so is a table that names no component or config extern of
-   the composition. A table for a component recovery does not boot is checked
-   too; it is not used, and a `note:` on stderr says so.
+   **The `--config` table the crashed run ran with is always accepted**
+   (issue #4185). A table that does not fit is refused only for a provider
+   recovery boots (step 3), and only where the run would have refused it:
+   `revl run` refuses a wrong type, an undeclared field and a missing required
+   field, a component of `revl run --placement` what its own schema does not
+   take. The refusal names the field, no compensation has run, and recover can
+   be run again with a corrected table. Everything else is a `note:` on stderr
+   naming the component, extern or field: a table for a component recovery does
+   not boot or for a name the composition does not have, or a required field
+   missing from such a component or from a config extern.
 2. **Loads the composition's emitted module without activating it**, through
    the driver's own plug seam, so extern config and bound secrets are
    installed and no activation body runs again.

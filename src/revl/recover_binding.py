@@ -579,58 +579,131 @@ def reactivation_refusals(ir: dict, keys: set) -> dict:
     return refused
 
 
-def check_config(ir: dict, config: Optional[dict]) -> None:
-    """Refuse a `--config` table `revl run` refuses, with its sentence, before
-    recovery boots or calls anything (issue #4185), and one that names no
-    component or config extern of the composition. A boot component's required
-    fields arrive through `revl run --env`, so a table is not refused for
-    leaving them out."""
+def config_notes(ir: dict, config: dict, booted: list) -> list:
+    """What `revl run` could object to in a `--config` table and recovery does
+    not refuse, since it boots only ``booted`` (issue #4185). Each note names a
+    component, an extern or a field, never a value."""
     from .composition import configure_rows_from_host  # noqa: PLC0415
     from .errors import RevlError  # noqa: PLC0415
-    from .run import _boot_component, _required_config_problem  # noqa: PLC0415
+    from .run import _boot_component, _config_externs  # noqa: PLC0415
 
-    if not config:
-        return
-    names = [c["name"] for c in ir.get("components") or []]
-    known = names + [e["name"] for e in ir.get("externs") or [] if e.get("config")]
+    def unmet(unit: dict) -> str:
+        return ", ".join(f"`{f['name']}`" for f in unit.get("config") or []
+                         if f.get("default") is None
+                         and f["name"] not in config.get(unit["name"], {}))
+
+    components = {c["name"]: c for c in ir.get("components") or []}
+    externs = {e["name"]: e for e in _config_externs(ir)}
+    notes = []
     for name in config:
-        if name not in known:
-            raise RecoveryError(f"<--config>: `{name}` is not a component or a config "
-                                f"extern of this composition ({', '.join(known)})")
-    try:
-        configure_rows_from_host(ir, config, "<--config>", required=False)
-    except RevlError as error:
-        raise RecoveryError(str(error)) from None
-    boot = (_boot_component(ir) or {}).get("name")
-    problem = _required_config_problem(
-        _sub_composition(ir, [name for name in names if name != boot]), config)
-    if problem is not None:
-        raise RecoveryError(problem)
+        if name in components and name not in booted:
+            notes.append(f"the --config table for `{name}` was not used: "
+                         f"recovery does not boot that component")
+        elif name not in components and name not in externs:
+            notes.append(f"the --config table for `{name}` was not used: this "
+                         f"composition has no component or config extern of that name")
+    # a spawned template takes its config from its spawner, a boot component
+    # from `revl run --env`, and a row was checked when the program compiled
+    elsewhere = {row.get("component") for row in (ir.get("rows") or {}).get("rows") or []}
+    elsewhere |= {*booted, (_boot_component(ir) or {}).get("name")}
+    for name in (ir.get("manifest") or {}).get("loadOrder") or []:
+        if name in components and name not in elsewhere and unmet(components[name]):
+            notes.append(f"`{name}` is missing required config {unmet(components[name])}; "
+                         f"recovery does not boot that component")
+    for name, extern in externs.items():
+        if unmet(extern):
+            notes.append(f"extern `{name}` is missing required config {unmet(extern)}; "
+                         f"a compensation that reads it fails")
+        table = config.get(name, {})
+        declared = {f["name"] for f in extern.get("config") or []}
+        notes.extend(f"`{field}` is not a config field of extern `{name}`"
+                     for field in table if field not in declared)
+        try:
+            configure_rows_from_host(ir, {name: table}, "<--config>", required=False)
+        except RevlError as error:
+            notes.append(_valueless(error))
+    return notes
 
 
-def boot_providers(ir: dict, keys: set, config: dict) -> tuple:
-    """``(session, booted, services)``: the components that provide ``keys``,
-    and what they require, booted as a composition of their own. Booting a
-    provider runs its activation, which is why the verdict names each one."""
+def _valueless(error: Exception) -> str:
+    """The sentence of a config refusal, up to what the table supplies: that
+    part can repeat a variant's tag."""
+    said, cut, _ = getattr(error, "message", str(error)).partition(" but the host config")
+    return said + (", and the --config table supplies something else" if cut else "")
+
+
+def _unbootable(ir: dict, module: Any, config: dict, booted: list) -> list:
+    """What the schemas of ``booted`` answer to their tables. The runtime asks
+    them the same on every route, but a component they refuse only lands
+    FAILED, and the calls through it would be residue."""
+    from .run import _decode_wire_config, component_config  # noqa: PLC0415
+    from bridge import SeamTagError  # noqa: PLC0415 (on sys.path once emitted)
+
+    problems = []
+    for name in booted:
+        schema = (getattr(module, name, None) or {}).get("Config")
+        try:
+            table = _decode_wire_config(component_config(ir, config, name), module)
+            issues = schema._resolve(table)[2] if schema else []
+        except SeamTagError:   # its text holds the tag
+            issues = ["a variant value names no declared case"]
+        problems.extend(f"component `{name}`: {issue}" for issue in issues)
+    return problems
+
+
+def _provider_session(booted: list, placed: bool):
+    """The session that boots ``booted``, holding only their tables to what the
+    run on the same route held them to. `revl run` refuses a table that does
+    not fit; under `--placement` the component's own schema decides, when it
+    boots, and what only `revl run` would refuse is a note."""
+    from .errors import RevlError  # noqa: PLC0415
     from .mcp.session import Session, SessionError  # noqa: PLC0415
 
+    class _ProviderSession(Session):
+        def _admit_host_config(self, ir: dict, config: Optional[dict]) -> dict:
+            tables = {n: t for n, t in (config or {}).items() if n in booted}
+            if not placed:
+                return super()._admit_host_config(ir, tables)
+            for name, table in tables.items():
+                try:
+                    ir = super()._admit_host_config(ir, {name: table})
+                except (RevlError, SessionError) as error:
+                    print(f"note: `{name}` boots with the table it is given, as "
+                          f"under `revl run --placement`: {_valueless(error)}",
+                          file=sys.stderr)
+            return ir
+    return _ProviderSession()
+
+
+def boot_providers(ir: dict, module: Any, keys: set, config: dict, *,
+                   placed: bool = False) -> tuple:
+    """``(session, booted, services)``: the components that provide ``keys``,
+    and what they require, booted as a composition of their own. Booting a
+    provider runs its activation, which is why the verdict names each one.
+    ``placed`` says the run was a placement."""
+    from .errors import RevlError  # noqa: PLC0415
+    from .mcp.session import SessionError  # noqa: PLC0415
+
     booted = _provider_closure(ir, keys)
-    for comp in ir.get("components") or []:
-        if comp["name"] in config and comp["name"] not in booted:
-            print(f"note: the --config table for `{comp['name']}` was not used: "
-                  f"recovery does not boot that component", file=sys.stderr)
+    for note in config_notes(ir, config, booted):
+        print(f"note: {note}", file=sys.stderr)
     if not booted:
         return None, [], {}
-    session = Session()
+    session = _provider_session(booted, placed)
     try:
+        problems = _unbootable(ir, module, config, booted)
+        if problems:
+            raise SessionError("; ".join(problems))
         session.load(_sub_composition(ir, booted), config)
     except Exception as error:
         if session.loaded:
             session.unload()
-        if isinstance(error, SessionError):
+        if isinstance(error, (SessionError, RevlError)):
             raise RecoveryError(
                 f"cannot boot the providers {', '.join(booted)} the WAL's "
-                f"descriptors call through: {error}") from None
+                f"descriptors call through: {_valueless(error)}\nNo compensation "
+                f"ran. If the --config table is at fault, correct it and run "
+                f"recover again.") from None
         raise
     services = {}
     for key in sorted(keys):
@@ -662,7 +735,6 @@ def bind(files: list, wal_path: str, *, config: Optional[dict] = None) -> Compos
     ir, digest = compile_composition(files)
     wal, foreign, grants, foreign_handles = plan_wal(wal_path, digest, files)
     config = dict(config or {})
-    check_config(ir, config)
     cleanup: list = []
     module, runtime = emit_unactivated(ir, config, cleanup)
     declared, deferred = declared_inverses(ir), declared_deferred(ir)
@@ -671,7 +743,7 @@ def bind(files: list, wal_path: str, *, config: Optional[dict] = None) -> Compos
     refused = reactivation_refusals(ir, keys)
     try:
         session, booted, services = boot_providers(
-            ir, keys - set(refused), config)
+            ir, module, keys - set(refused), config)
     except Exception:
         while cleanup:
             cleanup.pop()()
