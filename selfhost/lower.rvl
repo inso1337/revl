@@ -31800,23 +31800,28 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, und.i, end, cx, provs, sc2, hostSc, nacc)
   }
-  if (atw(ts, i, "let") && atk(ts, i + 2, "=") && atw(ts, i + 3, "effect")) {
+  if (atw(ts, i, "let") && atk(ts, i + 2, "=")
+      && (atw(ts, i + 3, "effect") || (atw(ts, i + 3, "verified") && atw(ts, i + 4, "effect")))) {
     let name = tkc(ts, i + 1).text
+    // `let x = verified effect …`: the reference's `verified` flag, written
+    // after `bind` and `setup`; the marker shifts the statement by one token
+    let isVer = atw(ts, i + 3, "verified")
+    let e0 = isVer ? i + 4 : i + 3
     // `let x = effect await <acq> undo <undo>`: the `await` marker sits between
     // `effect` and the acquisition and colours the STEP, not the expression.
     // The effect BLOCK form below is never spelled with one (`effect await {`
     // is not a surface), so the marker only shifts the plain acquisition.
-    let isAsync = atw(ts, i + 4, "await")
-    let aq0 = isAsync ? i + 5 : i + 4
+    let isAsync = atw(ts, e0 + 1, "await")
+    let aq0 = isAsync ? e0 + 2 : e0 + 1
     // `effect await spawn …` is not a surface, and the plain spelling was
     // handled above, so any `spawn` still reaching here keeps refusing.
     if (atw(ts, aq0, "spawn")) { return cir_fail(ts, i) }
     // the effect BLOCK form: pure setup runs before the acquisition, and the
     // acquisition is the block's tail expression
-    if (!isAsync && atk(ts, i + 4, "{")) {
-      let bend = close_brace(ts, i + 4)
+    if (!isAsync && atk(ts, e0 + 1, "{")) {
+      let bend = close_brace(ts, e0 + 1)
       if (bend == 0 - 1) { return cir_fail(ts, i) }
-      let blk = cir_effect_block(ts, i + 5, bend - 1, cx, sc, hostSc)
+      let blk = cir_effect_block(ts, e0 + 2, bend - 1, cx, sc, hostSc)
       if (!blk.ok) { return cir_fail(ts, i) }
       // typed by the tail acquisition over the OUTER scope: the reference
       // infers it after dropping the block's setup-let types (issue #2198)
@@ -31858,8 +31863,11 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     // declared inverse is registered by the accumulator, not the site
     if (!atw(ts, acq.i, "undo")) {
       if (!is_witnessed_acq(acq.e, cx)) { return cir_fail(ts, i) }
-      let wstep0 = "{\"step\": \"let-effect\", \"acquire\": ".concat(ae.js)
+      let wstep00 = "{\"step\": \"let-effect\", \"acquire\": ".concat(ae.js)
         .concat(", \"bind\": ").concat(jstr(safe)).concat("}")
+      // `verified` is written after `bind` and before `async`, as the
+      // reference sets it after the step is built and before `_admit_effect_async`
+      let wstep0 = isVer ? wstep00.slice(0, wstep00.length() - 1).concat(", \"verified\": true}") : wstep00
       let wstep = isAsync ? step_async(wstep0) : wstep0
       let wacc = acc == "" ? wstep : acc.concat(", ").concat(wstep)
       return cir_body(ts, acq.i, end, cx, provs, sc2, hostSc, wacc)

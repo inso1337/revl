@@ -2209,6 +2209,18 @@ component C {
 """
 
 
+def test_native_ir_lowers_a_bound_verified_witnessed_effect(lower_to_ir):
+    """The `verified` spelling of the same bound witnessed acquisition: the
+    reference writes `verified: true` after `bind`."""
+    source = _BOUND_WITNESSED_SOURCE.replace(
+        "let r = effect put_w", "let r = verified effect put_w")
+    reference = compile_source(source)["components"][0]
+    native = json.loads(lower_to_ir(source))["components"][0]
+    assert reference["body"][0].get("verified") is True
+    assert "body" in native, native.get("unlowered")
+    assert native == reference
+
+
 def test_native_ir_lowers_a_bound_witnessed_effect(lower_to_ir):
     reference = compile_source(_BOUND_WITNESSED_SOURCE)["components"][0]
     native = json.loads(lower_to_ir(_BOUND_WITNESSED_SOURCE))["components"][0]
