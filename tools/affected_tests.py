@@ -155,7 +155,25 @@ OPEN_ENCODING_GUARD = "tests/test_open_encoding_guard.py"
 
 # One file whose covering tests no naming rule finds: a rule that names them, and
 # says why, in the registry.
-FILE_RULES = {f: rule for rule in _REGISTRY["file_rules"] for f in rule["files"]}
+_FILE_RULE_KEYS = {"files", "tests", "test_prefixes", "gates", "reason", "why"}
+
+
+def _file_rules(rows: list[dict]) -> dict[str, dict]:
+    """`{file: its rule}`. A rule with a key this tool does not read, or without
+    files or tests, is refused: it would select nothing and say nothing."""
+    for number, row in enumerate(rows, 1):
+        wrong = [f"unknown key `{key}`" for key in sorted(row.keys() - _FILE_RULE_KEYS)]
+        if not row.get("files"):
+            wrong.append("missing key `files`")
+        if not (row.get("tests") or row.get("test_prefixes")):
+            wrong.append("missing key `tests` (or `test_prefixes`)")
+        if wrong:
+            raise ValueError(f"tools/selfhost_oracle_tests.json: file_rules row {number} "
+                             f"({', '.join(row.get('files', ())) or 'no files'}): {', '.join(wrong)}")
+    return {f: row for row in rows for f in row["files"]}
+
+
+FILE_RULES = _file_rules(_REGISTRY["file_rules"])
 
 # Which self-host emitter port mirrors a backend tier's REFERENCE emitter:
 # `backends/<package>/emit.py` is what `selfhost/emit_<stem>.rvl` is held

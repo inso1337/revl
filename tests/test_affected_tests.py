@@ -45,6 +45,20 @@ def test_a_change_selects_what_its_case_says(case, tmp_path):
         assert not set(case.get("not_selected", ())) & set(r["pytest"]), told
 
 
+@pytest.mark.parametrize("case", CASES["bad_rules"], ids=lambda case: case["id"])
+def test_a_file_rule_with_a_wrong_key_is_refused(case, tmp_path):
+    """The refusal names the row and the key, on a copy of the tool and its registry."""
+    registry = json.loads((ROOT / "tools/selfhost_oracle_tests.json").read_text(encoding="utf-8"))
+    row = {**registry["file_rules"][case["row"] - 1], **case["set"]}
+    registry["file_rules"][case["row"] - 1] = {k: v for k, v in row.items() if v is not None}
+    (tmp_path / "selfhost_oracle_tests.json").write_text(json.dumps(registry), encoding="utf-8")
+    copy = tmp_path / "affected_tests.py"
+    copy.write_text((ROOT / "tools/affected_tests.py").read_text(encoding="utf-8"), encoding="utf-8")
+    with pytest.raises(ValueError) as refused:
+        load_by_path("at_bad_rules", copy)
+    assert not [said for said in case["says"] if said not in str(refused.value)], refused.value
+
+
 # --- added / deleted test files (issue #162) -------------------------------- #
 def _override(changed, added=(), deleted=()):
     return at._test_add_delete_override(

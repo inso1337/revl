@@ -1,5 +1,5 @@
 {
- "comment": "Cases for tests/test_affected_tests.py. `changed` holds change lists, each checked on its own. Without `tree` a case runs on this repository; with it, on the named tree of `trees` with `files` laid over it.",
+ "comment": "Cases for tests/test_affected_tests.py. `changed` holds change lists, each checked on its own. Without `tree` a case runs on this repository; with it, on the named tree of `trees` with `files` laid over it. `bad_rules` holds changes to one row of `file_rules` in tools/selfhost_oracle_tests.json (null removes a key) and what the refusal must say.",
  "trees": {
   "leaf": {
    "src/revl/__init__.py": "",
@@ -1190,6 +1190,59 @@
    ],
    "selected": [
     "tests/test_458_goal_audit.py"
+   ]
+  }
+ ],
+ "bad_rules": [
+  {
+   "id": "misspelled-tests",
+   "why": "`test` for `tests` selected nothing and said nothing.",
+   "row": 1,
+   "set": {
+    "test": [
+     "tests/test_claims.py"
+    ],
+    "tests": null
+   },
+   "says": [
+    "row 1 (claims.toml, ",
+    "unknown key `test`",
+    "missing key `tests`"
+   ]
+  },
+  {
+   "id": "unknown-key",
+   "row": 2,
+   "set": {
+    "gate": [
+     "docs"
+    ]
+   },
+   "says": [
+    "row 2 (tools/affected_tests.py, ",
+    "unknown key `gate`"
+   ]
+  },
+  {
+   "id": "missing-files",
+   "row": 3,
+   "set": {
+    "files": null
+   },
+   "says": [
+    "row 3 (no files)",
+    "missing key `files`"
+   ]
+  },
+  {
+   "id": "missing-tests",
+   "row": 4,
+   "set": {
+    "test_prefixes": null
+   },
+   "says": [
+    "row 4 (tools/conformance.py, ",
+    "missing key `tests` (or `test_prefixes`)"
    ]
   }
  ]
