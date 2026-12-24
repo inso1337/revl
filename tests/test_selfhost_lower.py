@@ -1637,6 +1637,84 @@ fn f(k: Str) -> Str {
 fn helper(xs: List[Int]) -> Int { return xs.length() }
 fn f() -> Int { return helper([1, 2, 3]) }
 """),
+    ("a bound name called only as an OPTIONAL method of a receiver", """
+fn length(s: Str) -> Int { return 1 }
+fn f(m: Opt[Str]) -> Int {
+  let length = 2
+  let n = m?.length()
+  return length
+}
+"""),
+    # the component and `test` halves of the same scan, same precision.
+    ("a method local sharing a callable's name that nothing calls", """
+service Labeler { fn label() -> Str }
+fn pick(fallback: Str) -> Str { return fallback }
+component Picker provides labeler: Labeler {
+  provide labeler {
+    fn label() -> Str {
+      let pick = "a"
+      return pick
+    }
+  }
+}
+"""),
+    ("a provide method named like a module fn beside a local of that name", """
+service Labeler {
+  fn pick() -> Str
+  fn other() -> Str
+}
+fn pick(fallback: Str) -> Str { return fallback }
+component Picker provides labeler: Labeler {
+  provide labeler {
+    fn pick() -> Str { return "a" }
+    fn other() -> Str {
+      let pick = "a"
+      return pick
+    }
+  }
+}
+"""),
+    ("a method parameter sharing a callable's name another method calls", """
+service Labeler {
+  fn label(pick: Str) -> Str
+  fn other() -> Str
+}
+fn pick(fallback: Str) -> Str { return fallback }
+component Picker provides labeler: Labeler {
+  provide labeler {
+    fn label(pick: Str) -> Str {
+      let first = pick
+      return first
+    }
+    fn other() -> Str { return pick("a") }
+  }
+}
+"""),
+    ("a test local sharing a callable's name that the test never calls", """
+fn pick(fallback: Str) -> Str { return fallback }
+test "pick" {
+  let pick = "b"
+  assert pick == "b"
+}
+"""),
+    ("a callable bound in one test and called in another", """
+extern pure fn parse_port(raw: Str) -> Int = @py { return int(raw) }
+test "port" {
+  let parse_port = 1
+  assert parse_port == 1
+}
+test "port call" {
+  assert parse_port("1") == 1
+}
+"""),
+    ("a record field named like a callable the test calls", """
+type Row = { pick: Str }
+fn pick(fallback: Str) -> Str { return fallback }
+test "pick" {
+  let r = { pick: pick("b") }
+  assert r.pick == "b"
+}
+"""),
     # the `=>` fence: a match ARM head is an identifier followed by `(` and must
     # not read as a call, or a bound name colliding with a constructor-shaped
     # module fn would be refused here and admitted by the reference.
@@ -3391,6 +3469,103 @@ fn helper(n: Int) -> Int { return n }
 fn f(c: Bool, g: (Int) -> Int) -> Int {
   if (c) { let helper = g }
   return helper(1)
+}
+""", "G6"),
+    # the same scan over a COMPONENT, which the reference walks whole: a
+    # provide-method local that the method also calls (the shape of
+    # tests/fixtures/lsp/navigation.rvl).
+    ("a provide-method local that shadows a module fn the method calls", """
+service Labeler { fn label() -> Str }
+fn pick(fallback: Str) -> Str { return fallback }
+component Picker provides labeler: Labeler {
+  provide labeler {
+    fn label() -> Str {
+      let first = pick("b")
+      let pick = first
+      return pick
+    }
+  }
+}
+""", "G6"),
+    # whole-component granularity: the call in one method, the bind in another.
+    ("a method local that shadows a module fn another method calls", """
+service Labeler {
+  fn label() -> Str
+  fn other() -> Str
+}
+fn pick(fallback: Str) -> Str { return fallback }
+component Picker provides labeler: Labeler {
+  provide labeler {
+    fn label() -> Str { return pick("b") }
+    fn other() -> Str {
+      let pick = "a"
+      return pick
+    }
+  }
+}
+""", "G6"),
+    # a `for` element is a binder of the method body too.
+    ("a method for element that shadows a module fn another method calls", """
+service Labeler {
+  fn label(xs: List[Str]) -> Str
+  fn other() -> Str
+}
+fn pick(fallback: Str) -> Str { return fallback }
+component Picker provides labeler: Labeler {
+  provide labeler {
+    fn label(xs: List[Str]) -> Str {
+      var out = "a"
+      for (pick of xs) { out = pick }
+      return out
+    }
+    fn other() -> Str { return pick("b") }
+  }
+}
+""", "G6"),
+    # the same scan over a `test` body, the extern half first: a test written
+    # right after the extern it shadows.
+    ("a test local that shadows a module extern the test calls", """
+extern pure fn parse_port(raw: Str) -> Int = @py { return int(raw) }
+test "port" {
+  let n = parse_port("1")
+  let parse_port = n
+  assert parse_port == 1
+}
+""", "G6"),
+    ("a test local that shadows a module fn the test calls", """
+fn pick(fallback: Str) -> Str { return fallback }
+test "pick" {
+  let first = pick("b")
+  let pick = first
+  assert pick == "b"
+}
+""", "G6"),
+    # a prop test's generated parameter is a binder, reported on its own line.
+    ("a prop-test parameter that shadows a module fn the body calls", """
+fn pick(n: Int) -> Int { return n }
+prop test "p" (a: Int,
+               pick: Int) {
+  assert pick(a) == a
+}
+""", "G6"),
+    # a component is checked before a test, whichever is written first.
+    ("a shadowing component written after a shadowing test", """
+service Labeler { fn label() -> Str }
+fn pick(fallback: Str) -> Str { return fallback }
+fn other(fallback: Str) -> Str { return fallback }
+test "first in source" {
+  let a = other("b")
+  let other = a
+  assert other == "b"
+}
+component Picker provides labeler: Labeler {
+  provide labeler {
+    fn label() -> Str {
+      let first = pick("b")
+      let pick = first
+      return pick
+    }
+  }
 }
 """, "G6"),
     # ---- item 391 / issue #106: the provide-method rebind (G6) -------------
@@ -8709,8 +8884,9 @@ _2544_ADMITTED_PROGRAMS = [
 
 # The strata where item 445's G6 sentence is the reference's answer, so the
 # #2544 guard must not spell its T1 sentence there. The reference's scan is
-# complete; this gate's token scan bails on the `=>` and does not walk
-# component-method or test scopes, so its no-objection is the allowed direction.
+# complete; this gate's token scan bails on the `=>` and leaves a component
+# undecided when a candidate name occurs outside its brace-bodied provide
+# methods, so its no-objection is the allowed direction.
 _2544_G6_OWNED_PROGRAMS = [
     # a module `fn` body with an arrow: the `=>` fence stands the G6 scan down
     ("fn_arrow_fence", "fn tag(s: Str) -> Str { return s }\n"
@@ -8718,18 +8894,6 @@ _2544_G6_OWNED_PROGRAMS = [
                        "  let g: (Int) -> Int = (n: Int) => n\n"
                        '  return tag("x")\n'
                        "}\n"),
-    # a provide-method LOCAL: item 445 sees a method `let`, this gate's
-    # component scan does not reach one
-    ("method_let", "fn tag(s: Str) -> Str { return s }\n"
-                   "service Cache { fn f(key: Str) -> Str }\n"
-                   "component C provides cache: Cache {\n"
-                   "  provide cache {\n"
-                   "    fn f(key) {\n"
-                   '      let tag = "x"\n'
-                   "      return tag(key)\n"
-                   "    }\n"
-                   "  }\n"
-                   "}\n"),
     # a method PARAMETER whose name is also bound by a sibling method's `let`:
     # the reference's component-wide scan answers G6 at the `let`, so the guard
     # must stand down even though the parameter is the missed binder
@@ -8745,12 +8909,6 @@ _2544_G6_OWNED_PROGRAMS = [
      "    }\n"
      "  }\n"
      "}\n"),
-    # a test block's local
-    ("test_local", "fn tag(s: Str) -> Str { return s }\n"
-                   'test "t" {\n'
-                   '  let tag = "x"\n'
-                   '  assert tag("y") == "y"\n'
-                   "}\n"),
 ]
 
 # The G6-first strata this gate's token scan DOES cover: the guard must leave
@@ -8767,6 +8925,24 @@ _2544_G6_AGREED_PROGRAMS = [
                      '  let tag = "z"\n'
                      '  return tag("x")\n'
                      "}\n"),
+    # a provide-method LOCAL: every occurrence of the name is inside a
+    # brace-bodied provide method, so the component walk decides it
+    ("method_let", "fn tag(s: Str) -> Str { return s }\n"
+                   "service Cache { fn f(key: Str) -> Str }\n"
+                   "component C provides cache: Cache {\n"
+                   "  provide cache {\n"
+                   "    fn f(key) {\n"
+                   '      let tag = "x"\n'
+                   "      return tag(key)\n"
+                   "    }\n"
+                   "  }\n"
+                   "}\n"),
+    # a test block's local, read the way a module `fn` body is
+    ("test_local", "fn tag(s: Str) -> Str { return s }\n"
+                   'test "t" {\n'
+                   '  let tag = "x"\n'
+                   '  assert tag("y") == "y"\n'
+                   "}\n"),
 ]
 
 
@@ -8798,6 +8974,36 @@ def test_the_non_function_call_guard_stays_admitted_where_the_reference_does(
     _, src = case
     assert _ref(src) == ("", ""), src
     _agree(admit, src)
+
+
+# Known gap, G6: a call inside a template interpolation is one template token
+# to the gate's scan, so it is not seen. The reference names the first test's
+# `other` (line 5); the gate reads that test as clean and names the second
+# test's `pick` (line 10). Both refuse with G6; only the reported declaration
+# differs. The row pins the refusal on both sides and records the difference,
+# so a fix that closes the gap, or one that turns it into an admit, shows here.
+_G6_INTERPOLATED_CALL = """
+fn pick(fallback: Str) -> Str { return fallback }
+fn other(fallback: Str) -> Str { return fallback }
+test "first in source" {
+  let a = "b"
+  let other = a
+  assert `${other("b")}` == "b"
+}
+test "second in source" {
+  let first = pick("b")
+  let pick = first
+  assert pick == "b"
+}
+"""
+
+
+def test_a_call_inside_an_interpolation_is_a_known_g6_line_gap(admit):
+    tag, msg = _ref(_G6_INTERPOLATED_CALL)
+    assert tag == "G6" and msg.startswith("`other` is bound here"), (tag, msg)
+    got = admit(_G6_INTERPOLATED_CALL)
+    assert got.startswith("G6|`pick` is bound here"), (
+        f"gate {got!r}: the known gap names `pick`; both sides must refuse G6")
 
 
 @pytest.mark.parametrize("case", _2544_G6_OWNED_PROGRAMS,

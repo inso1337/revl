@@ -65,6 +65,18 @@ here and found nothing". `I` rows are emitted per component statement and an
 `EffectStmt`/`LetEffect` always yields one, so the reach is the exporter's, not
 this module's; nothing here proves it.
 
+**Where the exporter's walk goes (issue #3339).** A bracket under an `if` or
+`else` arm of a provide method registers where it executes, and the checker
+judges it there as at the method's top level. The exporter therefore gives each
+such bracket an `I` row of its own, at any depth of nested `if`, after the row
+of the `if` statement that holds it, and the `SW` row follows from it. Before
+that the arm's bracket was only heads on the `if` statement's `raw` row, no
+`SW` row existed for it, and the checker's refusal of
+`g4_witnessed_site_undo_in_arm.rvl` was the fatal `missed-G4`. The walk stops
+where the checker's does: a `while`/`for` body and a `verified` bracket under an
+arm are refused before the site is reached, by a refusal that carries no
+guarantee code, and a component activation's `if` admits only `fail`.
+
 **Why the row is still not vacuous.** An absent row is a FAILURE, not a pass.
 `clsOfString` is `none` for a classification this module does not name, the
 oracle's `swRowB` prints `fail` — never a vacuous `ok` — for such a row, and
@@ -201,6 +213,12 @@ Its `EX` and `I` rows are identical to the activation file's, so the rule must
 decide both alike. -/
 def refusedMethod : Site := ⟨"put_w", .witnessed, ["unput"]⟩
 
+/-- `g4_witnessed_site_undo_in_arm.rvl` (issue #3339): the same site under an
+`if` arm of a provide method. The arm's bracket has an `I` row of its own
+(`I … C 1 effect put_w unput`, after the `if` statement's `raw` row), so its
+`SW` row is the top-level site's and the rule must decide it alike. -/
+def refusedInArm : Site := ⟨"put_w", .witnessed, ["unput"]⟩
+
 /-- `ok_witnessed_effect_in_method.rvl`: the ADMITTED twin. The same extern,
 called with NO site `undo` — the `I` row's inverse column is empty, which is
 what the teardown accumulator needs. -/
@@ -212,8 +230,10 @@ def admittedWriteBatch : Site := ⟨"write_batch", .witnessed, []⟩
 
 theorem corpus_sites_decided :
     swB [refusedActivation] = false ∧ swB [refusedMethod] = false
-      ∧ swB [admittedTwin] = true ∧ swB [admittedWriteBatch] = true :=
-  ⟨rfl, rfl, rfl, rfl⟩
+      ∧ swB [admittedTwin] = true ∧ swB [admittedWriteBatch] = true
+      ∧ swB [refusedInArm] = false
+      ∧ swB [admittedTwin, refusedInArm] = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- **The corpus flip is one column.** The refused and admitted shapes have the
 same head and the same classification; they differ only in the site `undo`. So
