@@ -3137,6 +3137,11 @@ def build_parser() -> argparse.ArgumentParser:
                                "to --backend. `temporal` renders the typescript "
                                "emitter for the Temporal TS SDK (item 253); omit "
                                "for the backend's native runtime")
+    emit_cmd.add_argument("--experimental", action="store_true",
+                          help="required by experimental targets: `--target ax` "
+                               "prints an AX task manifest for the alpha google/ax "
+                               "schema examples/ax pins "
+                               "(docs/design/ax-task-manifest.md)")
     emit_cmd.add_argument("-o", "--output", default=None, metavar="PATH",
                           help="output path (default: stdout)")
     emit_cmd.add_argument("--runtime-import", default=None, metavar="PATH",
