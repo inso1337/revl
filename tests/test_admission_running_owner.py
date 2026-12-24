@@ -266,6 +266,35 @@ def test_edit_that_only_moves_the_host_provider_down_is_admitted(tmp_path):
     assert {c["name"] for c in document["components"]} == {"FsProvider", "Plain"}
 
 
+# Names the lowering gives a parameter (`str` lowers to `str_`), and scopes a
+# parameter can sit in. The rule compares every name a lowered declaration
+# holds, a parameter's included. These hold it: they pass before this change too.
+_READ = "component FsProvider provides fs: Fs {\n  provide fs { fn read(p) = %s }\n}\n"
+_WORKER = ("fn g(str: Str) -> Str = str_(str)\n"
+           "component Worker provides raw: Fs {\n  provide raw { fn read(p) = g(p) }\n}\n"
+           "component FsProvider provides fs: Fs {\n"
+           "  let w = effect spawn Worker with { } undo w.dispose()\n"
+           "  provide fs { fn read(p) = w.raw.read(p) }\n}\n")
+
+
+@pytest.mark.parametrize("callee, rest", [
+    ("str_", "fn g(str: Str) -> Str = str_(str)\n" + _READ % "g(p)"),
+    ("len_", "fn g(len: Str) -> Str = len_(len)\n" + _READ % "g(p)"),
+    ("str_", "fn ap(f: (Str) -> Str, s: Str) -> Str = f(s)\n"
+             + "fn g(s: Str) -> Str = ap((str) => str_(str), s)\n" + _READ % "g(p)"),
+    ("str_", "fn g(str: Str) -> Str {\n  let t = str_(str)\n  return t\n}\n" + _READ % "g(p)"),
+    ("str_", _WORKER),
+    ("helper", "fn g(helper: Str) -> Str = helper\n" + _READ % "g(helper(p))"),
+], ids=["str", "len", "arrow", "block", "template", "parameter-elsewhere"])
+def test_rewritten_callee_is_compared_whatever_the_parameters(tmp_path, callee, rest):
+    own = f"fn {callee}(p: Str) -> Str = host_read(p)\n"
+    operator = _FS + _HOST_EXTERN + own + rest
+    with pytest.raises(RevlError) as caught:
+        _edit_file(tmp_path, operator, operator.replace(own, own.replace("host_read(p)", "p")),
+                   _UNTRUSTED_NO_ALLOWLIST)
+    assert "FsProvider" in str(caught.value) and caught.value.code == "G2"
+
+
 def test_unchanged_operator_text_is_admitted_under_a_granted_set(tmp_path):
     document = _edit_file(tmp_path, _THROUGH_HELPER, _THROUGH_HELPER, _UNTRUSTED)
     assert {c["name"] for c in document["components"]} == {"FsProvider", "Plain"}
