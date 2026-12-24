@@ -30564,11 +30564,40 @@ fn cir_guard_stmts(ts: List[Token], lo: Int, hi: Int, cx: CCtx, sc: List[Bind], 
 // absent from the covered timer corpus.
 fn cir_emit_steps(ts: List[Token], lo: Int, hi: Int, cx: CCtx, sc: List[Bind], hostSc: List[Str], acc: Str) -> IrRes {
   if (lo >= hi || atk(ts, lo, "}")) { return mk_irres(true, acc) }
-  if (!atw(ts, lo, "emit")) { return mk_irres(false, "") }
-  let em = cir_emit_step(ts, lo, cx, sc, hostSc)
+  // a timer body's `await emit` lowers through `_lower_emit_step` alone: the
+  // reference stamps no `async` on the inner step, only on the timer itself
+  // (`_timer_body_reaches_async`, read by `timer_reaches_async` at the caller)
+  let ei = atw(ts, lo, "await") && atw(ts, lo + 1, "emit") ? lo + 1 : lo
+  if (!atw(ts, ei, "emit")) { return mk_irres(false, "") }
+  let em = cir_emit_step(ts, ei, cx, sc, hostSc)
   if (!em.ok) { return mk_irres(false, "") }
   let nacc = acc == "" ? em.js : acc.concat(", ").concat(em.js)
   return cir_emit_steps(ts, em.i, hi, cx, sc, hostSc, nacc)
+}
+
+// The body of an `every <x> in <sub>` / `on <Event> as <x>` handler
+// (`_lower_stream_iter_step`): a `fail` lowers in the pure stratum, and an
+// `emit` step spelled `await emit` carries `"async": true`, the key
+// `_admit_emit_async` stamps on each inner step of an iteration.
+fn cir_iter_steps(ts: List[Token], lo: Int, hi: Int, cx: CCtx, sc: List[Bind], hostSc: List[Str], acc: Str) -> IrRes {
+  if (lo >= hi || atk(ts, lo, "}")) { return mk_irres(true, acc) }
+  if (atw(ts, lo, "fail")) {
+    let r = expr_at(ts, lo + 1)
+    if (is_bad(r.e)) { return mk_irres(false, "") }
+    let m = cir_expr(r.e, sc, hostSc, cx_at(cx, tkc(ts, lo + 1).line))
+    if (!m.ok) { return mk_irres(false, "") }
+    let step = "{\"step\": \"fail\", \"message\": ".concat(m.js).concat("}")
+    let nacc = acc == "" ? step : acc.concat(", ").concat(step)
+    return cir_iter_steps(ts, r.i, hi, cx, sc, hostSc, nacc)
+  }
+  let isAsync = atw(ts, lo, "await") && atw(ts, lo + 1, "emit")
+  let ei = isAsync ? lo + 1 : lo
+  if (!atw(ts, ei, "emit")) { return mk_irres(false, "") }
+  let em = cir_emit_step(ts, ei, cx, sc, hostSc)
+  if (!em.ok) { return mk_irres(false, "") }
+  let js = isAsync ? step_async(em.js) : em.js
+  let nacc = acc == "" ? js : acc.concat(", ").concat(js)
+  return cir_iter_steps(ts, em.i, hi, cx, sc, hostSc, nacc)
 }
 
 // One `emit <expr> [compensate <expr>]` step.
@@ -30899,6 +30928,23 @@ fn cir_method_stmts(ts: List[Token], lo: Int, hi: Int, cx: CCtx, sc: List[Bind],
     let r = expr_at(ts, lo + 2)
     if (is_bad(r.e) || r.i <= lo + 2) { return cir_fail_why(ts, lo, "an assignment value") }
     let ve = cir_expr(r.e, sc, hostSc, cx_at(cx, tkc(ts, lo + 2).line))
+    if (!ve.ok) { return cir_fail_why(ts, lo, "an assignment value outside the producer's expression surface") }
+    let step = "{\"step\": \"assign\", \"name\": ".concat(jstr(cir_safe_of(sc, name)))
+      .concat(", \"value\": ").concat(ve.js).concat("}")
+    let nacc = acc == "" ? step : acc.concat(", ").concat(step)
+    return cir_method_stmts(ts, r.i, hi, cx, sc, hostSc, nacc, top)
+  }
+  // `<name> op= <expr>` (issue #721): the reference's `_do_assign` desugars the
+  // compound spelling to `<name> = <name> op <expr>` before lowering, so the IR
+  // is the one `assign` step either way and the value is the composed `bin`.
+  if (atk(ts, lo, "ident") && is_compound_op(ts, tkc(ts, lo + 1).kind)
+      && atk(ts, lo + 2, "=")) {
+    let name = tkc(ts, lo).text
+    if (!scope_has(sc, name)) { return cir_fail_why(ts, lo, "a reassignment of a name the method did not declare") }
+    let r = expr_at(ts, lo + 3)
+    if (is_bad(r.e) || r.i <= lo + 3) { return cir_fail_why(ts, lo, "an assignment value") }
+    let binE = Bin({ op: tkc(ts, lo + 1).text, l: Var(name), r: r.e, paren: false })
+    let ve = cir_expr(binE, sc, hostSc, cx_at(cx, tkc(ts, lo + 3).line))
     if (!ve.ok) { return cir_fail_why(ts, lo, "an assignment value outside the producer's expression surface") }
     let step = "{\"step\": \"assign\", \"name\": ".concat(jstr(cir_safe_of(sc, name)))
       .concat(", \"value\": ").concat(ve.js).concat("}")
@@ -31542,8 +31588,11 @@ fn timer_reaches_async(ts: List[Token], lo: Int, hi: Int, cx: CCtx) -> Bool {
 // into, so an async op reached only from a compensation still colours.
 fn timer_scan_req(ts: List[Token], lo: Int, hi: Int, cx: CCtx) -> Bool {
   if (lo >= hi || atk(ts, lo, "}")) { return false }
-  if (!atw(ts, lo, "emit")) { return false }
-  let r = expr_at(ts, lo + 1)
+  // `await emit` is the same emit step: the marker colours nothing here, the
+  // reached operation does
+  let ei = atw(ts, lo, "await") && atw(ts, lo + 1, "emit") ? lo + 1 : lo
+  if (!atw(ts, ei, "emit")) { return false }
+  let r = expr_at(ts, ei + 1)
   if (is_bad(r.e)) { return false }
   if (timer_expr_req(r.e, cx)) { return true }
   var nx = r.i
@@ -31635,8 +31684,9 @@ fn timer_expr_req(e: Expr, cx: CCtx) -> Bool {
 fn timer_scan_calls(ts: List[Token], lo: Int, hi: Int,
                     sl: Map[Str, List[Int]], acc: List[Str]) -> List[Str] {
   if (lo >= hi || atk(ts, lo, "}")) { return acc }
-  if (!atw(ts, lo, "emit")) { return acc }
-  let r = expr_at(ts, lo + 1)
+  let ei = atw(ts, lo, "await") && atw(ts, lo + 1, "emit") ? lo + 1 : lo
+  if (!atw(ts, ei, "emit")) { return acc }
+  let r = expr_at(ts, ei + 1)
   if (is_bad(r.e)) { return acc }
   var acc2 = acalls_in(r.e, sl, acc)
   var nx = r.i
@@ -31981,7 +32031,7 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     let safe = safe_name(item, sc, hostSc)
     let isc = sc.push({ name: item, ty: "" })
       .push({ name: "rename ".concat(item), ty: safe })
-    let bodyR = cir_emit_steps(ts, subj.at + 1, bend - 1, cx, isc, hostSc, "")
+    let bodyR = cir_iter_steps(ts, subj.at + 1, bend - 1, cx, isc, hostSc, "")
     if (!bodyR.ok) { return cir_fail(ts, i) }
     let step = "{\"step\": \"stream-iter\", \"bind\": ".concat(jstr(safe))
       .concat(", \"subject\": ").concat(subj.sub)
@@ -32045,7 +32095,7 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     // there and here (issue #2198)
     let isc = sc2.push({ name: item, ty: evn })
       .push({ name: "rename ".concat(item), ty: isafe })
-    let bodyR = cir_emit_steps(ts, j + 1, bend - 1, cx, isc, hostSc2, "")
+    let bodyR = cir_iter_steps(ts, j + 1, bend - 1, cx, isc, hostSc2, "")
     if (!bodyR.ok) { return cir_fail(ts, i) }
     let step = pre.concat("{\"step\": \"stream-iter\", \"bind\": ").concat(jstr(isafe))
       .concat(", \"subject\": ").concat(subjJs)

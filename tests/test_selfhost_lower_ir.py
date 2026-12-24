@@ -2107,6 +2107,90 @@ def test_native_ir_lowers_a_capability_bound_secret(lower_to_ir):
     assert native["externs"] == reference["externs"]
 
 
+# Issue: `b += 2` in a provide method. The reference's `_do_assign` desugars the
+# compound spelling to `b = b + 2` (issue #721), so the IR is one `assign` step
+# whose value is the composed `bin`; the native producer matched `=` only and
+# refused the statement, dropping the component body with it.
+_COMPOUND_SOURCE = """service Acc { fn add(a: Int) -> Int }
+component Counter provides acc: Acc {
+  provide acc {
+    fn add(a) {
+      var b = a
+      b += 2
+      return b
+    }
+  }
+}
+"""
+
+
+def test_native_ir_desugars_a_compound_assignment_in_a_provide_method(lower_to_ir):
+    reference = compile_source(_COMPOUND_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_COMPOUND_SOURCE))["components"][0]
+    step = reference["body"][0]["methods"][0]["body"][1]
+    assert step["step"] == "assign"
+    assert step["value"]["kind"] == "bin" and step["value"]["op"] == "+"
+    assert "body" in native, native.get("unlowered")
+    assert native == reference
+
+
+# `fail` in an `every <x> in <sub>` handler: `_lower_stream_iter_step` lowers it
+# in the pure stratum next to the body's `emit` steps; the native handler body
+# read `emit` only and refused the whole component body.
+_ITER_FAIL_SOURCE = """service Sink { emission fn write(v: Str) }
+component Drain requires sink: Sink {
+  let src = effect Stream.source() undo src.close()
+  let sub = subscribe src undo sub.close()
+  every o in sub {
+    emit sink.write(o)
+    fail "stop"
+  }
+}
+"""
+
+
+def test_native_ir_lowers_a_fail_in_a_stream_handler(lower_to_ir):
+    reference = compile_source(_ITER_FAIL_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_ITER_FAIL_SOURCE))["components"][0]
+    body = reference["body"][2]["body"]
+    assert [s["step"] for s in body] == ["emit", "fail"]
+    assert "body" in native, native.get("unlowered")
+    assert native == reference
+
+
+# `await emit` in a timer or an `every <x> in <sub>` body. A timer body lowers its
+# emits through `_lower_emit_step` alone and colours the TIMER async; an
+# iteration runs `_admit_emit_async` per inner step, so the inner `emit` carries
+# `async: true`. The native handler and timer readers matched a bare `emit` only.
+_AWAIT_EMIT_SOURCES = {
+    "timer": """service Sink { emission async fn write(v: Str) }
+component Ticker requires sink: Sink {
+  every 1s {
+    await emit sink.write("tick")
+  }
+}
+""",
+    "iter": """service Sink { emission async fn write(v: Str) }
+component Drain requires sink: Sink {
+  let src = effect Stream.source() undo src.close()
+  let sub = subscribe src undo sub.close()
+  every o in sub {
+    await emit sink.write(o)
+  }
+}
+""",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_AWAIT_EMIT_SOURCES))
+def test_native_ir_lowers_an_await_emit_in_a_handler_body(lower_to_ir, shape):
+    source = _AWAIT_EMIT_SOURCES[shape]
+    reference = compile_source(source)["components"][0]
+    native = json.loads(lower_to_ir(source))["components"][0]
+    assert "body" in native, native.get("unlowered")
+    assert native == reference
+
+
 # The four shapes `_lower_secrets` refuses, each on the smallest program that
 # reaches it, and the line the reference stamps the refusal with. `admit_src` is
 # the gate's wire (`<TAG>|<msg>`) and `secret_scan` the sink row; the reference
