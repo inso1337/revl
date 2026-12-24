@@ -850,79 +850,40 @@ layer AddReader for Demo {
     assert _resulting_manifest(incr) == _resulting_manifest(full)
 
 
-def test_full_flag_forces_whole_composition_admission(tmp_path):
-    """`--full` (I1's escape hatch, §5.1) compiles every row, base included, and
-    reaches the verdict the incremental default reaches."""
-    (tmp_path / "reader.rvl").write_text(READER)
-    doc = _project(tmp_path, "mix", mix=INCR_STACK)
-
-    full = admit_composition(str(doc), str(tmp_path), full=True)
-    assert sorted(c["name"] for c in full["components"]) == [
-        "MemCache", "PgDatabase", "Reader"]
+def _agreement_cases():
+    table = (ROOT / "tests/fixtures/composition_agreement.txt").read_text()
+    for case in table.split("\n=== ")[1:]:
+        head, *files = case.rstrip("\n").split("\n--- ")
+        name, verdict = head.split(": ", 1)
+        yield pytest.param(verdict, [f.split("\n", 1) for f in files], id=name)
 
 
-def test_a_layer_free_composition_admits_identically_either_way(tmp_path):
-    """No layers means no delta: the base IS the whole composition, so the
-    incremental default and `--full` are the same compile."""
-    doc = _project(tmp_path)  # base Demo, no stack, no site
-
-    incr = admit_composition(str(doc), str(tmp_path), full=False)
-    full = admit_composition(str(doc), str(tmp_path), full=True)
-    assert incr["manifest"] == full["manifest"]
-    assert incr["rows"] == full["rows"]
-
-
-def test_configure_only_delta_carries_config_without_recompiling_it(tmp_path):
-    """A `configure`-only patch changes no wiring and no component, so it enters
-    neither the compile set nor `replacing` — config never reaches the gate
-    (§5.3). The base manifest already IS the resulting one, and the folded
-    config still reaches the rows IR."""
-    doc = _project(tmp_path, "tune", tune="""
-layer Tune for Demo {
-  configure @db with { pool: 32 }
-}
-""")
-    incr = admit_composition(str(doc), str(tmp_path), full=False)
-    full = admit_composition(str(doc), str(tmp_path), full=True)
-
-    assert _resulting_manifest(incr) == _resulting_manifest(full)
-    rows = {r["label"]: r for r in incr["rows"]["rows"]}
-    assert rows["db"]["config"]["pool"] == 32
-
-
-def test_confined_replace_of_a_base_row_agrees_with_full(tmp_path):
-    """A stack layer's `replace` of a base row is the composition document's
-    own decision. Confined, the delta path admits the replacement row under
-    its trust profile into the base manifest and reaches the verdict and the
-    manifest of the full compile."""
-    doc = _project(tmp_path, "pg", pg=PG_SWAP)
-
-    full = admit_composition(str(doc), str(tmp_path), confine=True, full=True)
-    incr = admit_composition(str(doc), str(tmp_path), confine=True)
-
-    assert [c["name"] for c in incr["components"]] == ["PgDatabase"]
-    providers = lambda document: sorted(  # noqa: E731
-        (entry["name"], tuple(entry["provides"]))
-        for entry in document["manifest"]["components"])
-    assert providers(incr) == providers(full)
-    assert ("PgDatabase", ("db",)) in providers(incr)
-
-
-def test_incremental_admission_refuses_what_full_refuses(tmp_path):
-    """A delta that does not admit is refused on the SAME ground either way: the
-    incremental path is a better message over the same gate, never a weaker one
-    (§3.3 soundness). Here an added row claims a key the base already claims."""
-    doc = _project(tmp_path, "clash", clash="""
-layer Clash for Demo {
-  add row @db2 from "../postgres.rvl" provides db
-    config { url: "postgres://x:5432/y" }
-}
-""")
-    with pytest.raises(RevlError) as full_err:
-        admit_composition(str(doc), str(tmp_path), full=True)
-    with pytest.raises(RevlError) as incr_err:
-        admit_composition(str(doc), str(tmp_path), full=False)
-    assert str(full_err.value) == str(incr_err.value)
+@pytest.mark.parametrize("confine", [False, True], ids=["open", "confined"])
+@pytest.mark.parametrize("verdict, files", list(_agreement_cases()))
+def test_incremental_and_full_admission_agree(tmp_path, verdict, files, confine):
+    """Each change in the table gets one verdict from both paths: the same
+    refusal, word for word, or the same resulting composition (§5.1)."""
+    site = files[0][0] == "layers/site.rvl"
+    doc = _project(tmp_path, *([] if site else ["change"]),
+                   site="site" if site else None)
+    for path, text in files:
+        (tmp_path / path).write_text(text + "\n")
+    answers = []
+    for full in (True, False):
+        try:
+            document = admit_composition(str(doc), str(tmp_path), full=full,
+                                         confine=confine)
+        except RevlError as error:
+            answers.append(f"refuses {error} {error.code}")
+        else:
+            answers.append("admits " + " ".join(sorted(
+                f"{entry['name']}/{','.join(entry['provides'])}"
+                for entry in document["manifest"]["components"])) + json.dumps(
+                    [_resulting_manifest(document)[1:], document["rows"]],
+                    sort_keys=True))
+    assert answers[0] == answers[1]
+    kind, sentence = verdict.split(" ", 1)
+    assert answers[0].startswith(kind) and sentence in answers[0]
 
 
 def test_cli_full_flag_admits_the_whole_composition(tmp_path, capsys):

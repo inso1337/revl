@@ -3019,7 +3019,7 @@ def admit_composition(path: str, root: str | None = None,
     composition, so both modes are the full compile and this returns that
     document.
     """
-    from .compiler import compile_files  # noqa: PLC0415 (cycle: compiler -> parser -> here)
+    from .compiler import compile_files, merge_roots  # noqa: PLC0415 (cycle: compiler -> parser -> here)
 
     root = os.path.abspath(root or os.getcwd())
     decl = sole_composition(parse_file(path), path)
@@ -3053,6 +3053,11 @@ def admit_composition(path: str, root: str | None = None,
     profiles = kwargs.pop("profiles", None)
     if profiles is None and confine:
         profiles = _row_profiles(final, root, trust_host_code)
+    # The incremental compile checks component and service names as the full
+    # compile does: one check, over every file of the resulting composition.
+    whole = {**extra, **{_at(root, p): t for p, t in final.sources.items()}}
+    merge_roots([_at(root, p) for p in final.paths()], whole or None,
+                profiles=profiles, **{**kwargs, "report": None})
     document = compile_files(
         [_at(root, p) for p in paths],
         manifest=base_doc, replacing=replacing,
