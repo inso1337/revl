@@ -179,7 +179,7 @@ Every bridge marshals values to the same JSON so any pair of backends interop:
   number there, so a whole `Float` is written `3`;
 - a `Float` that is not finite is one of the bare words `NaN`, `Infinity` and
   `-Infinity`, and negative zero is `-0.0`. py and ts write and read these
-  words. They are not JSON, and a tier with a strict JSON reader refuses them;
+  words. They are not JSON, and a tier with a strict JSON reader (java) refuses them;
 - `Bytes` has no wire form yet. ts refuses a `Bytes` value in either direction
   by an error that names the parameter (issue #4207);
 - `List[T]` to array; records and `Map[K, V]` to a JSON object `{field/key: value}`.

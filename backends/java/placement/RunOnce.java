@@ -9,7 +9,7 @@
 // (backends/rust/placement_runner/src/main.rs) and the py driver's
 // registry.size==0 / reflect.store=={} teardown check (src/revl/run.py).
 //
-// It shares PlacementRunner's JSON parser (PlacementRunner.Json) — compile the
+// It shares the runners' JSON parser (Estop.Json) — compile the
 // two together — and carries no composition-specific knowledge: the emitted
 // revl.Components (backends/java/emit.py) supplies the Plugin classes and the
 // service interfaces, looked up reflectively from the spec.
@@ -126,7 +126,7 @@ public final class RunOnce {
 
     @SuppressWarnings("unchecked")
     public static void main(String[] argv) throws Exception {
-        Map<String, Object> spec = (Map<String, Object>) PlacementRunner.Json.parse(Files.readString(Path.of(argv[0])));
+        Map<String, Object> spec = (Map<String, Object>) Estop.Json.parse(Files.readString(Path.of(argv[0])));
         name = (String) spec.getOrDefault("name", "run");
         // issue #1621: the `--once` runner hands this process a per-run token as
         // the first line of stdin, and the four proof lines (UP, NO-RESIDUE,
