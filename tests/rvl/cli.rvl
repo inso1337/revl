@@ -2,7 +2,8 @@
 
 // Runs `revl ARGS` in this process, in an empty directory holding `files` (a
 // name, its text, the next name, ..), and answers [exit code, stderr, stdout,
-// the lines the program wrote to `log` on one line, what the boot was handed or left open].
+// the lines the program wrote to `log` on one line, what the boot was handed or left open,
+// then the files it leaves, in the form it took them].
 // An exception that reaches the user is a "Traceback" exit code.
 //   TAKEN in an argument   a loopback port that is already in use
 //   latch                  the E-Stop latch, when `files` has one
@@ -44,7 +45,8 @@ pub extern emission fn revl(args: List[Str], files: List[Str], boot: Str) -> Lis
       if any(now > then for now, then in zip(held(), before)):
           last.append(f"left open: {before} then {held()}")
       log = " ".join(Path("log").read_text().split("\n")[:-1]) if Path("log").exists() else ""
-      return [code, err.getvalue().replace(taken, "TAKEN"), out.getvalue(), log, " ".join(last)]
+      left = [t for p in sorted(Path().iterdir()) if p.is_file() for t in (p.name, p.read_text(errors="replace"))]
+      return [code, err.getvalue().replace(taken, "TAKEN"), out.getvalue(), log, " ".join(last), *left]
 }
 
 // Runs `revl ARGS` in a process of its own that kills itself, in a directory

@@ -618,16 +618,18 @@ run`, and `--config` the config it ran with. Recover then:
    wrong host bodies with the right arguments. Two runs of the same
    composition may both say `generation 1`; the opening number tells them
    apart.
-   **The `--config` table the crashed run ran with is always accepted**
-   (issue #4185). A table that does not fit is refused only for a provider
-   recovery boots (step 3), and only where the run would have refused it:
-   `revl run` refuses a wrong type, an undeclared field and a missing required
-   field, a component of `revl run --placement` what its own schema does not
-   take. The refusal names the field, no compensation has run, and recover can
-   be run again with a corrected table. Everything else is a `note:` on stderr
-   naming the component, extern or field: a table for a component recovery does
-   not boot or for a name the composition does not have, or a required field
-   missing from such a component or from a config extern.
+   **A `--config` table that does not fit costs only the compensations that
+   need it** (issue #4185). When it is wrong for a component recovery boots
+   (step 3) and the run on the same route would have refused it (`revl run` for
+   a wrong type or shape, an undeclared field or a missing required field,
+   `revl run --placement` for less), that component is not booted, nor what
+   requires it. The calls through them stay residue and the exit status is 1;
+   every other compensation runs. An `error:` on stderr names the component and
+   the field and says what stays undone: correct the table and run recover
+   again, which makes only the calls still owed. Values the run took with
+   `--env` go in this table under the boot component's name. Everything else
+   that does not fit is a `note:` naming the component, extern or field. Only a
+   file that holds no table of tables is refused whole.
 2. **Loads the composition's emitted module without activating it**, through
    the driver's own plug seam, so extern config and bound secrets are
    installed and no activation body runs again.

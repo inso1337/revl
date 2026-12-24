@@ -1,6 +1,5 @@
-// `revl recover --composition --config` with the table the crashed run ran with
-// always runs the compensations. It refuses a table only for a provider it boots
-// and where that run would have refused it, and before it calls anything (issue #4185).
+// `revl recover --composition --config`: a table that does not fit costs the
+// compensations that need the component it is wrong for, and no other (issue #4185).
 //
 // The WALs are written by live components, so run it where the cordis-py
 // runtime is installed. CI runs it in the `backend-python` job:
@@ -121,33 +120,128 @@ test "a table that is right for every provider recovery boots says nothing" {
   assert ran[3] == "filed:p-T1 withdrawn:p-T1"
 }
 
-// a table for the provider recovery boots, which no run could have run with
-fn wrong() -> List[List[Str]] {
+// Agent goes through Desk, which reads its url from the boot component, and
+// through Log, which needs neither.
+fn chain() -> Str {
+  return hosts() + `
+service Where { fn url() -> Str }
+service Tickets { emission fn file(t: Str)  emission fn withdraw(t: Str) }
+service Notes { emission fn note(t: Str)  emission fn strike(t: Str) }
+boot component Env provides place: Where { config { url: Str }  provide place { fn url() = config.url } }
+component Desk requires place: Where provides tickets: Tickets {
+  config { prefix: Str, limit: Int = 4, tags: List[Int] }
+  provide tickets {
+    fn file(t) { emit tell("filed:" + place.url() + config.prefix + t) }
+    fn withdraw(t) { emit tell("withdrawn:" + place.url() + config.prefix + t) }
+  }
+}
+component Log provides notes: Notes {
+  config { n: Int = 1 }
+  provide notes {
+    fn note(t) { emit tell("noted:" + t) }
+    fn strike(t) { emit tell("struck:" + t) }
+  }
+}
+component Agent requires tickets: Tickets, notes: Notes {
+  emit tickets.file("T1") compensate tickets.withdraw("T1")
+  emit notes.note("N1") compensate notes.strike("N1")
+  effect die()
+}`
+}
+
+// what the run given `desk()` and `--env` leaves, on either route
+fn chained(route: Str) -> List[Str] {
+  let files = ["m.rvl", chain(), "env.json", `{"url": "u-"}`]
+  let run = ["run", "m.rvl", "--wal", "run.wal", "--env", "env.json"]
+  if (route == "run") { return crashed(run.concat(["--config", "host.json"]), files.concat(["host.json", desk()])) }
+  return crashed(run.concat(["--placement", "p.json"]), files.concat(["p.json", `{"processes": {
+    "desk": {"components": ["Env", "Desk"]}, "log": {"components": ["Log"]}, "agent": {"components": ["Agent"]}},
+    "config": ${desk()}}`]))
+}
+
+fn both(env: Str, more: Str) -> Str { return `{"Env": ${env}, "Desk": {"prefix": "p-", "tags": [1]${more}}` }
+
+fn right() -> Str { return both(`{"url": "u-"}`, "}") }
+
+// recover's table; whose compensations ran before issue #4185, the least that
+// may run; whose run now under `revl run`, and under `--placement`; what stderr says
+fn tables() -> List[List[Str]] {
+  let u = `{"url": "u-"}`
+  let door = "`Env` is the boot component: the values the run was given with --env go in the --config table, under `Env`."
   return [
-    [`{"Desk": {"prefix": "p-", "tags": [1], "limit": "hunter2"}}`, "component `Desk`: config field \"limit\" expects Int"],
-    [`{"Desk": {"tags": [1]}}`, "component `Desk`: missing required config field \"prefix\""],
-    [`{"Agent": {"n": 2}}`, "component `Desk`: missing required config field \"prefix\""],
-    ["{}", "component `Desk`: missing required config field \"prefix\""]
+    [right(), "Desk Log", "Desk Log", "Desk Log", ""],
+    // the run's own `--config`: the run took Env's url from `--env`
+    [desk(), "Log", "Log", "Log", "error: `Env` cannot boot: missing required config field \"url\""],
+    [desk(), "Log", "Log", "Log", door],
+    ["{}", "Log", "Log", "Log", door],
+    [both("{\"url\": 5}", "}"), "", "Log", "Log", "error: `Env` cannot boot: config field \"url\" expects Str"],
+    [both("{\"url\": \"u-\", \"uri\": \"hunter2\"}", "}"), "", "Log", "Desk Log", "the environment contract does not declare \"uri\""],
+    [`{"Env": {"url": "u-"}}`, "Log", "Log", "Log", "error: `Desk` cannot boot: missing required config field \"prefix\""],
+    [`{"Env": {"url": "u-"}, "Desk": {"limit": 2}}`, "", "Log", "Log", "error: `Desk` cannot boot: missing required config field \"prefix\""],
+    [both(u, `, "limit": "hunter2"}`), "", "Log", "Log", "error: `Desk` cannot boot: config field \"limit\" expects Int"],
+    [both(u, `, "limit": null}`), "", "Log", "Log", "error: `Desk` cannot boot: config field \"limit\" expects Int"],
+    [both(u, `, "tags": {"hunter2": 1}}`), "", "Log", "Log", "error: `Desk` cannot boot: config field `tags` of component `Desk` is declared `List[Int]`"],
+    [both(u, `, "tags": ["hunter2"]}`), "", "Log", "Desk Log", "config field `tags` of component `Desk` is declared `List[Int]`"],
+    [both(u, `, "tag": "hunter2"}`), "", "Log", "Desk Log", "`tag` is not a config field of `Desk`"],
+    [both(u, `}, "Log": {"n": "hunter2"}`), "", "Desk", "Desk", "error: `Log` cannot boot: config field \"n\" expects Int"],
+    [both(u, `}, "Log": {"n": "hunter2"}, "Agent": {"n": 1}, "Nope": {"n": "hunter2"}`), "", "Desk", "Desk", "What recovery owes through `notes` stays undone. Correct the --config table and run recover again."],
+    [`{"Env": {"url": 5}, "Log": {"n": "hunter2"}}`, "", "", "", "What recovery owes through `notes`, `tickets` stays undone."]
   ]
 }
 
-fn refused(files: List[Str], table: Str, why: Str) -> Bool {
-  let ran = recover(files, table)
-  return ran[0] == "1" && contains(ran[1], "error: cannot boot the providers Desk") && contains(ran[1], why)
-    && contains(ran[1], "No compensation ran. If the --config table is at fault, correct it and run recover again.")
-    && !contains(ran[1], "hunter2") && ran[2] == "" && ran[3] == "filed:p-T1"
+// whose compensations ran, from the program's log
+fn ran_for(log: Str) -> Str {
+  let desk = contains(log, "withdrawn:u-p-T1")
+  let notes = contains(log, "struck:N1")
+  if (desk && notes) { return "Desk Log" }
+  if (desk) { return "Desk" }
+  if (notes) { return "Log" }
+  return ""
 }
 
-test "a wrong table for a provider recovery boots is refused before anything is compensated" {
-  for (route of ["run", "placed"]) {
-    let files = left(route, desk())
-    for (c of wrong()) { assert refused(files, c[0], c[1]) }
-    let torn = recover(files, "{nope")
-    assert torn[0] == "1"
-    assert torn[1].startsWith("error: cannot read config host.json: ")
+// recovers with a table of `tables()`, then again with the right one: "" or what went wrong
+fn odds(files: List[Str], c: List[Str], now: Str) -> Str {
+  let ran = recover(files, c[0])
+  let who = ran_for(ran[3])
+  let owes = contains(ran[2], "RESIDUE  tickets.withdraw('T1')") == !contains(who, "Desk")
+    && contains(ran[2], "RESIDUE  notes.strike('N1')") == !contains(who, "Log")
+  let exit = if (who == "Desk Log") { "0" } else { "1" }
+  if (who != now || !owes || ran[0] != exit || !contains(ran[1], c[4]) || contains(ran[1], "hunter2")) {
+    return c[0] + " ran [" + who + "]: " + ran[0] + " " + ran[1]
   }
-  // what only `revl run` refuses
-  let files = left("run", desk())
-  assert refused(files, `{"Desk": {"prefix": "p-", "tags": ["hunter2"]}}`, "config field `tags` of component `Desk` is declared `List[Int]`")
-  assert refused(files, `{"Desk": {"prefix": "p-", "tags": [1], "tag": "hunter2"}}`, "`tag` is not a config field of `Desk`")
+  let again = recover(ran.slice(5, ran.length()), right())
+  let once = "filed:u-p-T1 noted:N1 "
+  if (again[0] != "0" || again[3] != once + "struck:N1 withdrawn:u-p-T1" && again[3] != once + "withdrawn:u-p-T1 struck:N1") { return c[0] + " again: " + again[3] + " " + again[1] }
+  return ""
+}
+
+test "recovery runs every compensation it ran before the table was checked" {
+  for (route of ["run", "placed"]) {
+    let files = chained(route)
+    for (c of tables()) {
+      let who = ran_for(recover(files, c[0])[3])
+      assert c[1] == "" || contains(who, c[1])
+    }
+  }
+}
+
+test "a table that does not fit leaves the calls that need its component, for another recover" {
+  var failed: List[Str] = []
+  for (route of ["run", "placed"]) {
+    let files = chained(route)
+    for (c of tables()) {
+      let odd = odds(files, c, if (route == "run") { c[2] } else { c[3] })
+      if (odd != "") { failed = failed.concat([route + " " + odd]) }
+    }
+  }
+  assert failed == []
+}
+
+test "a file that holds no table is refused, and nothing runs" {
+  for (table of ["{nope", "[]", "3"]) {
+    let ran = recover(left("run", desk()), table)
+    assert ran[0] == "1"
+    assert ran[1].startsWith("error: cannot read config host.json: ")
+    assert ran[3] == "filed:p-T1"
+  }
 }

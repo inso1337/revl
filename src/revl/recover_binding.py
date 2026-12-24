@@ -582,6 +582,7 @@ def reactivation_refusals(ir: dict, keys: set) -> dict:
 def _valueless(error: Exception) -> str:
     """A config refusal up to what the table supplies, which can repeat a value."""
     said, cut, _ = getattr(error, "message", str(error)).partition(" but the host config")
+    said = said.removeprefix("cannot load: ")
     return said + (", and the --config table supplies something else" if cut else "")
 
 
@@ -619,72 +620,86 @@ def config_notes(ir: dict, config: dict, booted: list) -> list:
     return notes
 
 
-def _unbootable(ir: dict, module: Any, config: dict, booted: list) -> list:
-    """What the schemas of ``booted`` refuse in their tables, on every route. The
-    runtime asks them too, but only leaves the component FAILED."""
+def _unbootable(ir: dict, module: Any, config: dict, wanted: list, placed: bool) -> dict:
+    """``{component: [problem]}`` for each of ``wanted`` whose table the run on
+    the same route refuses: what its schema answers, and the check of `revl run`
+    or, when ``placed``, of `revl run --placement`. What only `revl run` refuses
+    is then a note."""
+    from .composition import unfit_config  # noqa: PLC0415
+    from .errors import RevlError  # noqa: PLC0415
+    from .mcp.session import Session, SessionError  # noqa: PLC0415
     from .run import _decode_wire_config, component_config  # noqa: PLC0415
     from bridge import SeamTagError  # noqa: PLC0415 (on sys.path once emitted)
 
-    problems = []
-    for name in booted:
+    problems: dict = {}
+    for name in wanted:
         schema = (getattr(module, name, None) or {}).get("Config")
         try:
             table = _decode_wire_config(component_config(ir, config, name), module)
             issues = schema._resolve(table)[2] if schema else []
         except SeamTagError:   # its text holds the tag
             issues = ["a variant value names no declared case"]
-        problems += [f"component `{name}`: {issue}" for issue in issues]
+        except RevlError as error:
+            issues = [_valueless(error)]
+        own = {name: config[name]} if name in config else {}
+        try:
+            Session()._admit_host_config(ir, own)
+        except (RevlError, SessionError) as error:
+            if not placed or unfit_config(ir, own, "<--config>"):
+                issues = issues or [_valueless(error)]
+            elif not issues:
+                print(f"note: `{name}` boots as under `revl run --placement`, "
+                      f"though {_valueless(error)}", file=sys.stderr)
+        if issues:
+            problems[name] = issues
     return problems
 
 
-def _provider_session(booted: list, placed: bool):
-    """The session that boots ``booted``. `revl run` refuses a table that does
-    not fit; `--placement` asks only the schemas, so there it is a note."""
-    from .errors import RevlError  # noqa: PLC0415
-    from .mcp.session import Session, SessionError  # noqa: PLC0415
-
-    class _ProviderSession(Session):
-        def _admit_host_config(self, ir: dict, config: Optional[dict]) -> dict:
-            for name in [name for name in booted if name in config]:
-                try:
-                    ir = super()._admit_host_config(ir, {name: config[name]})
-                except (RevlError, SessionError) as error:
-                    if not placed:
-                        raise
-                    print(f"note: `{name}` boots as under `revl run --placement`, "
-                          f"though {_valueless(error)}", file=sys.stderr)
-            return ir
-    return _ProviderSession()
+def _report_unbootable(ir: dict, problems: dict, lost: list) -> None:
+    from .run import _boot_component  # noqa: PLC0415
+    for name, issues in problems.items():
+        print(f"error: `{name}` cannot boot: {'; '.join(issues)}", file=sys.stderr)
+    print(f"What recovery owes through {', '.join(f'`{key}`' for key in lost)} stays "
+          f"undone. Correct the --config table and run recover again.", file=sys.stderr)
+    boot = (_boot_component(ir) or {}).get("name")
+    if boot in problems:
+        print(f"`{boot}` is the boot component: the values the run was given with "
+              f"--env go in the --config table, under `{boot}`.", file=sys.stderr)
 
 
 def boot_providers(ir: dict, module: Any, keys: set, config: dict, *,
                    placed: bool = False) -> tuple:
     """``(session, booted, services)``: the components that provide ``keys``,
     and what they require, booted as a composition of their own. Booting a
-    provider runs its activation, which is why the verdict names each one.
-    ``placed`` says the run was a placement."""
-    from .errors import RevlError  # noqa: PLC0415
-    from .mcp.session import SessionError  # noqa: PLC0415
+    provider runs its activation, which is why the verdict names each one. A key
+    that needs a component whose config does not fit has no service: its calls
+    are residue, and the others run. ``placed`` says the run was a placement."""
+    from .mcp.session import Session, SessionError  # noqa: PLC0415
 
-    booted = _provider_closure(ir, keys)
-    for note in config_notes(ir, config, booted):
+    wanted = _provider_closure(ir, keys)
+    for note in config_notes(ir, config, wanted):
         print(f"note: {note}", file=sys.stderr)
+    problems = _unbootable(ir, module, config, wanted, placed)
+    lost = [key for key in sorted(keys) if problems.keys() & _provider_closure(ir, {key})]
+    if lost:
+        _report_unbootable(ir, problems, lost)
+    booted = _provider_closure(ir, keys - set(lost))
     if not booted:
         return None, [], {}
-    session = _provider_session(booted, placed)
+
+    class _Checked(Session):
+        def _admit_host_config(self, ir: dict, config: Optional[dict]) -> dict:
+            return ir   # `_unbootable` has asked
+    session = _Checked()
     try:
-        problems = _unbootable(ir, module, config, booted)
-        if problems:
-            raise SessionError("; ".join(problems))
         session.load(_sub_composition(ir, booted), config)
     except Exception as error:
         if session.loaded:
             session.unload()
-        if isinstance(error, (SessionError, RevlError)):
+        if isinstance(error, SessionError):
             raise RecoveryError(
-                f"cannot boot the providers {', '.join(booted)} the WAL's descriptors "
-                f"call through: {_valueless(error)}\nNo compensation ran. If the --config "
-                f"table is at fault, correct it and run recover again.") from None
+                f"cannot boot the providers {', '.join(booted)} the WAL's "
+                f"descriptors call through: {error}") from None
         raise
     services = {}
     for key in sorted(keys):
