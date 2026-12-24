@@ -76,36 +76,10 @@ extern emission[store.mint] fn mint(u: Str) -> Secret[Str]
 service Store { emission fn mint(u: Str) -> Secret[Str] }
 '''
 
-# The same declared `Secret[Map[Str, Str]]` origin with a body for every tier, so
-# each emitter that reads the document can be handed one it accepts. The walk is
-# a per-tier artifact gated on the document declaring a secret, so it takes a
-# real secret-bearing document to reach it -- and on the go tier the funnel is
-# emitted with a PLACEMENT, which `_GO_SECRET_DOC` below supplies.
-_CROSS_TIER_DOC = f'''
-extern emission[store.mint] fn mint(u: Str) -> Secret[Map[Str, Str]]
-  = @py {{ return {{"{MAP_KEY}": "{MAP_VALUE}"}} }}
-  = @ts {{ return new Map([["{MAP_KEY}", "{MAP_VALUE}"]]) }}
-  = @go {{ return map[string]string{{"{MAP_KEY}": "{MAP_VALUE}"}} }}
-  = @java {{ return java.util.Map.of("{MAP_KEY}", "{MAP_VALUE}"); }}
-
-service Store {{ emission fn mint(u: Str) -> Secret[Map[Str, Str]] }}
-
-component Impl {{ }}
-'''
-
-# A placement that declares a `Secret[T]`, the shape the go tier emits its
-# confidentiality funnel for.
-_GO_SECRET_DOC = f'''
-service Vault {{ fn show(user: Str) -> Str }}
-
-component Impl provides vault: Vault {{
-  config {{ token: Secret[Str] = "{MAP_KEY}" }}
-
-  provide vault {{
-    fn show(user) {{ return "shown " + user }}
-  }}
-}}
-'''
+# The same origin with a body for every tier, and one that a placement declares.
+_CROSS_TIER_DOC, _GO_SECRET_DOC = (
+    (ROOT / f"tests/noncensus_corpus/secret_{name}.rvl").read_text(encoding="utf-8")
+    for name in ("every_tier", "placed"))
 
 
 @pytest.fixture(autouse=True)
@@ -137,6 +111,26 @@ def test_a_declared_map_key_is_scrubbed_from_the_console_trace():
     assert MAP_KEY not in rendered
     assert MAP_VALUE not in rendered
     assert rendered.count(REDACTED) == 2
+
+
+def test_redaction_covers_typed_map_keys():
+    # each key's texts, as for a Str key; a number only where it is a map's key
+    confidential.register_secret_tree({4111111112: "v", 1: "v", True: "v"}, None, "Map[Int, Str]")
+    confidential.register_secret_tree({12.0: "v", 1000.0: "v", 4.5e30: "v"}, None, "Map[Float, Str]")
+    assert confidential._secret_values == {
+        "4111111112", "12.0", "1000.0", "1000", "4.5e+30", "4.5e30", str(int(4.5e30))}
+    kept = [1000, 12, 4111111112, 12.0, 4.5e30, True, "1001", {"n": 12.0}]
+    assert confidential.redact_value([*kept, "1000", {12.0: 12.0, 1: True}]) == [
+        *kept, REDACTED, {REDACTED: 12.0, "1": True}]
+    assert confidential.redact_text("12 rows, 1 is True: {12.0: 1} 1000.0 1000 4.5e+30") == (
+        f"12 rows, 1 is True: {{{REDACTED}: 1}} {REDACTED} {REDACTED} {REDACTED}")
+
+
+def test_a_key_that_is_not_finite_leaves_ordinary_words_readable():
+    keys = {float("inf"): "v", float("-inf"): "v", float("nan"): "v"}
+    confidential.register_secret_tree(keys, None, "Map[Float, Str]")
+    assert not confidential._secret_values
+    assert confidential.redact_text("info -info nano") == "info -info nano"
 
 
 def test_a_record_keeps_skipping_its_field_names():
