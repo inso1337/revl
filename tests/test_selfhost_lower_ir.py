@@ -2191,6 +2191,33 @@ def test_native_ir_lowers_an_await_emit_in_a_handler_body(lower_to_ir, shape):
     assert native == reference
 
 
+# A BOUND witnessed acquisition (`let r = effect put_w("a")`): the extern's
+# declared inverse is registered by the accumulator, so the reference's step is
+# `step, acquire, bind` with no `undo`. The native producer required an `undo`
+# on every bound acquisition and dropped the component body.
+_BOUND_WITNESSED_SOURCE = """type E = { code: Str }
+extern pure fn unput(k: Str) -> Unit = @py {
+    return
+}
+extern witnessed[store] fn put_w(k: Str) -> Result[Str, E]
+  undo unput(result) = @py {
+    return Ok(k)
+}
+component C {
+  let r = effect put_w("a")
+}
+"""
+
+
+def test_native_ir_lowers_a_bound_witnessed_effect(lower_to_ir):
+    reference = compile_source(_BOUND_WITNESSED_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_BOUND_WITNESSED_SOURCE))["components"][0]
+    step = reference["body"][0]
+    assert step["step"] == "let-effect" and "undo" not in step
+    assert "body" in native, native.get("unlowered")
+    assert native == reference
+
+
 # The four shapes `_lower_secrets` refuses, each on the smallest program that
 # reaches it, and the line the reference stamps the refusal with. `admit_src` is
 # the gate's wire (`<TAG>|<msg>`) and `secret_scan` the sink row; the reference

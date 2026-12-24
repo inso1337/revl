@@ -31851,9 +31851,19 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (is_bad(acq.e)) { return cir_fail(ts, i) }
     let ae = cir_expr(acq.e, sc, hostSc, cx_at(cx, tkc(ts, aq0).line))
     if (!ae.ok) { return cir_fail(ts, i) }
-    if (!atw(ts, acq.i, "undo")) { return cir_fail(ts, i) }
     let safe = safe_name(name, sc, hostSc)
     let sc2 = cir_bind_scope(sc, name, value_ty(acq.e, cenv_ir(cx, sc)), safe)
+    // a bound WITNESSED acquisition (`_lower_effect_step`'s witnessed arm): no
+    // site `undo`, so the step is `step, acquire, bind` and the extern's
+    // declared inverse is registered by the accumulator, not the site
+    if (!atw(ts, acq.i, "undo")) {
+      if (!is_witnessed_acq(acq.e, cx)) { return cir_fail(ts, i) }
+      let wstep0 = "{\"step\": \"let-effect\", \"acquire\": ".concat(ae.js)
+        .concat(", \"bind\": ").concat(jstr(safe)).concat("}")
+      let wstep = isAsync ? step_async(wstep0) : wstep0
+      let wacc = acc == "" ? wstep : acc.concat(", ").concat(wstep)
+      return cir_body(ts, acq.i, end, cx, provs, sc2, hostSc, wacc)
+    }
     // host provenance (the reference's `env.host_locals`): a bind whose
     // acquisition lowered to a host node keeps the host verb surface, so every
     // later `name.<verb>(…)` is a `call` and not a stdlib builtin.
