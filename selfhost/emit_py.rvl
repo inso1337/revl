@@ -1021,6 +1021,34 @@ fn emit_assert(node: Any, indent: Int, prefix: Str) -> List[Str] {
   return out
 }
 
+// `_emit_assert_fails`: `assert_fails <call> [with <msg>]` in a plain test
+// body. The call must raise and, with `with`, the raised text must contain
+// the message; a normal return or a mismatch fails naming the source site.
+fn emit_assert_fails(node: Any, indent: Int) -> List[Str] {
+  let file = value_str(value_field(node, "file"))
+  let ln = value_int(value_field(node, "line"))
+  // the fallbacks are expressions, matching the reference's one-line forms
+  let where = (file != "" && ln != 0) ? `${file}:${ln}` : (file != "" ? file : (ln != 0 ? `line ${ln}` : ""))
+  let call = expr(value_field(node, "expr"))
+  let stamped = value_str(value_field_or(node, "source", ""))
+  let source = stamped == "" ? call : stamped
+  let head = where == "" ? `assert_fails ${source}` : `${where}: assert_fails ${source}`
+  let shown = py_repr(head)
+  var out = [line(indent, "try:"), line(indent + 1, `_revl_returned = ${call}`),
+             line(indent, "except Exception as _revl_raised:")]
+  let message = value_field(node, "message")
+  if (value_is_null(message)) {
+    out = out.push(line(indent + 1, "pass"))
+  } else {
+    out = out.push(line(indent + 1, `_revl_want = ${expr(message)}`))
+    out = out.push(line(indent + 1, "_revl_got = str(_revl_raised)"))
+    out = out.push(line(indent + 1, `assert _revl_want in _revl_got, ${shown} + '\n  the call raised, but its message does not match\n  expected = ' + repr(_revl_want) + '\n  raised   = ' + type(_revl_raised).__name__ + ': ' + repr(_revl_got)`))
+  }
+  out = out.push(line(indent, "else:"))
+  out = out.push(line(indent + 1, `raise AssertionError(${shown} + '\n  the call returned normally instead of raising\n  returned = ' + repr(_revl_returned))`))
+  return out
+}
+
 // `_fn_stmt`: one fn-body step -> its emitted lines (already indented).
 // `_let_pattern_stmt`: a destructuring `let` evaluates its value once into a
 // temp, then binds each name. The temp is numbered by `number_patterns` in
@@ -1140,6 +1168,9 @@ fn fn_stmt(node: Any, indent: Int) -> List[Str] {
   }
   if (step == "assert") {
     return emit_assert(node, indent, "")
+  }
+  if (step == "assert_fails") {
+    return emit_assert_fails(node, indent)
   }
   // item 379 / 391: bare loop control -> the host keyword (frame-neutral).
   if (step == "break") {
