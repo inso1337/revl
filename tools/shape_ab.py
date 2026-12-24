@@ -52,6 +52,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import statistics
 import sys
@@ -155,8 +156,14 @@ class _Replay:
         return self.arm
 
     def call(self, verb: str, arguments: dict) -> dict:
+        # The table compares answer SHAPES with the answer profile held fixed
+        # at `full`, the shape it was recorded against; the agent profile's
+        # own delta is measured by `bench/mcp_response_size.py`. The option is
+        # the dispatcher's, not the shape's, so it is not counted as emitted.
+        sent = ({**arguments, "profile": "full"}
+                if verb in server._answer_profile.PAGED else arguments)
         response = handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                           "params": {"name": verb, "arguments": arguments}})
+                           "params": {"name": verb, "arguments": sent}})
         result = response["result"]
         text = result["content"][0]["text"]
         self.arm.turns += 1
@@ -239,10 +246,12 @@ class Result:
     manifest_tokens: int = 0
 
 
-def measure(briefs: list[Brief]) -> list[Result]:
-    """Replay every brief through both arms of every experiment."""
-    from revl import compile_source  # noqa: PLC0415
-
+@contextlib.contextmanager
+def pinned():
+    """The replay's fixed world: the server's default authoring profile and a
+    pinned server identity. The session, undo stack, repeat memory, identity
+    and authoring profile are restored afterwards. `tools/profile_ab.py`
+    replays the same corpus in it."""
     root = identity.package_root()
     previous_session = server.SESSION
     previous_identity = identity._CACHE.get(root, _MISSING)
@@ -253,14 +262,7 @@ def measure(briefs: list[Brief]) -> list[Result]:
     identity._CACHE[root] = {"revision": PINNED_REVISION,
                              "source_digest": PINNED_SOURCE_DIGEST}
     try:
-        manifest = compile_source(RUNNING)
-        manifest_tokens = token_proxy.count_tokens(json.dumps(manifest))
-        compound_a = tuple(_compound_a(b, manifest) for b in briefs)
-        compound_b = tuple(_compound_b(b, manifest) for b in briefs)
-        handle_a = tuple(_handle_a(b) for b in briefs)
-        handle_b = tuple(_handle_b(b) for b in briefs)
-        return [Result("compound", compound_a, compound_b, manifest_tokens),
-                Result("handle", handle_a, handle_b)]
+        yield
     finally:
         server.SESSION = previous_session
         server.AUTHORING = previous_authoring
@@ -272,6 +274,21 @@ def measure(briefs: list[Brief]) -> list[Result]:
         with repeat._LOCK:
             repeat._LAST.clear()
             repeat._LAST.update(previous_repeat)
+
+
+def measure(briefs: list[Brief]) -> list[Result]:
+    """Replay every brief through both arms of every experiment."""
+    from revl import compile_source  # noqa: PLC0415
+
+    with pinned():
+        manifest = compile_source(RUNNING)
+        manifest_tokens = token_proxy.count_tokens(json.dumps(manifest))
+        compound_a = tuple(_compound_a(b, manifest) for b in briefs)
+        compound_b = tuple(_compound_b(b, manifest) for b in briefs)
+        handle_a = tuple(_handle_a(b) for b in briefs)
+        handle_b = tuple(_handle_b(b) for b in briefs)
+        return [Result("compound", compound_a, compound_b, manifest_tokens),
+                Result("handle", handle_a, handle_b)]
 
 
 def _parity_key(arm: Arm) -> tuple:
