@@ -441,12 +441,6 @@ test "record_type_for_fields infers a nominal struct from its field set" {
   assert go_record_type_for_fields(ctx, ["z", "q"]) == "<<UNSUPPORTED-RECORD-TYPE:q,z>>"
 }
 
-test "find_record answers no type for an unknown field set" {
-  let ctx = typed_ctx()
-  assert go_find_record(ctx, ["y", "x"]) == "Point"
-  assert go_find_record(ctx, ["q"]) == ""
-}
-
 test "a declared Secret[T] extern return wraps its verbatim body" {
   // item 421 F6 / 429(d). The stamped extern splits into an exported one-line
   // `revlSecretResult` wrapper and the inner `revlSecret_<name>` holding the

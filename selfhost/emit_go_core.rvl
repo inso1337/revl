@@ -528,23 +528,15 @@ pub fn go_build_type_tables(types: Any) -> GoTypeTables {
   return { ca: ca, cp: cp, rbf: rbf, rf: rf, variants: variants, tnames: tnames, gv: gv }
 }
 
-// `_V3GoCtx.find_record`: the nominal struct type a record literal's (sorted)
-// field set names, or "" when no unique record has exactly those fields. Type
-// inference reads this form: an unknown literal infers no type, as the
-// reference's `find_record` answers None.
-pub fn go_find_record(ctx: GoCtx, names: List[Str]) -> Str {
-  let name = map_get(ctx.rbf, go_sorted_key(names))
-  if (!resolved(name)) { return "" }
-  return v3_ident(name)
-}
-
 // `_V3GoCtx.record_type_for_fields`: a record literal's nominal struct type, from
 // its (sorted) field set. Reference RAISES on no-unique-match; here a named
 // refusal naming the field set keeps the emitter total and the gap loud.
+// (`infer_type` reads the table itself, as the reference's `find_record`
+// answers None there.)
 pub fn go_record_type_for_fields(ctx: GoCtx, names: List[Str]) -> Str {
-  let tn = go_find_record(ctx, names)
-  if (tn == "") { return `<<UNSUPPORTED-RECORD-TYPE:${go_sorted_key(names)}>>` }
-  return tn
+  let name = map_get(ctx.rbf, go_sorted_key(names))
+  if (!resolved(name)) { return `<<UNSUPPORTED-RECORD-TYPE:${go_sorted_key(names)}>>` }
+  return v3_ident(name)
 }
 
 // -------------------------------------------------------------------- types
@@ -939,7 +931,9 @@ fn infer_type(node: Any, ctx: GoCtx) -> Str {
   if (k == "record") {
     var names = []
     for (f of value_list(value_field(node, "fields"))) { names = names.push(value_str(value_at(f, 0))) }
-    return go_find_record(ctx, names)
+    let name = map_get(ctx.rbf, go_sorted_key(names))
+    if (!resolved(name)) { return "" }
+    return v3_ident(name)
   }
   // a copy of the base keeps its type
   if (k == "record_update") { return infer_type(value_field(node, "base"), ctx) }
