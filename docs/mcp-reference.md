@@ -138,6 +138,12 @@ refusal's `code` and `category` come from one registry,
 does not hold: an unregistered code raises when the refusal is built, rather
 than reaching an answer.
 
+The CLI `--json` answers of `revl explain` and `revl query` carry the same
+envelope (`revl.answer.CLI_PAYLOAD_KEYS`): `payloadKey` is `code` and `query`,
+and a refusal draws its code from the same registry (`UNKNOWN_CODE` for an
+explain of a code the compiler does not carry, `UNKNOWN_TARGET` for a query
+naming something the composition does not declare).
+
 **The author's sentence (`plain`).** A refusal of the untrusted-author profile
 (new host code, a file read, a self-chosen realm, a self-minted declassifier,
 an ungranted service) carries `plain`: one sentence for the person who wrote
@@ -186,7 +192,9 @@ emit.
 | `STALE_REPAIR` | session | `repairId` was minted before a load, swap, rollback or undo moved the session's unit of work, so the candidate it repairs no longer belongs to this unit |
 | `TEST_RUN_FAILED` | runtime | the test runner could not be started by this server's interpreter |
 | `TIMEOUT` | runtime | the selected tests did not finish inside the timeout |
+| `UNKNOWN_CODE` | usage | `revl explain` was given a code that no diagnostic of this compiler carries, or one the evolution curriculum reserves |
 | `UNKNOWN_REPAIR` | usage | `repairId` names no repair this session minted: no refusing `revl_check` issued it, or it has been dropped to keep the store bounded |
+| `UNKNOWN_TARGET` | usage | a `revl query` named a component, service, key or verb the composition does not declare |
 | `USAGE` | usage | the call's arguments did not satisfy the verb's input contract |
 <!-- docgen:mcp-refusal-codes end -->
 
