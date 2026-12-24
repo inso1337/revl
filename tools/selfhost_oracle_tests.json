@@ -88,6 +88,9 @@
   "lexer": [
    "tests/test_selfhost_lexer.py"
   ],
+  "link": [
+   "tests/test_selfhost_link.py"
+  ],
   "lower": [
    "tests/test_selfhost_lower_ir.py",
    "tests/test_oracle_construct_reach.py"
@@ -160,7 +163,8 @@
   "tests/test_tokens_to_green.py",
   "tests/test_no_embedded_frontend_document_1120.py",
   "tests/test_workflow_path_filters_2872.py",
-  "tests/test_selfhost_audit_bounds.py"
+  "tests/test_selfhost_audit_bounds.py",
+  "tests/test_selfhost_link.py"
  ],
  "file_rules": [
   {

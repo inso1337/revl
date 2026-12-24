@@ -514,6 +514,11 @@
    "cell": "policy.rvl::wasm",
    "reason": "truthy: parameter v: type 'Any' is not lowerable on wasm",
    "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
+  },
+  {
+   "cell": "link.rvl::wasm",
+   "reason": "the wasm value representation has no Map",
+   "out_of_scope": "#2899 records Map in the value representation as a design question, not a fix"
   }
  ]
 }

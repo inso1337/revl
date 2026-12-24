@@ -84,6 +84,7 @@ BUCKETS = {
     "host_body.rvl": ["agree-admit"],
     "kernel_boundary.rvl": ["agree-admit"],
     "lexer.rvl": ["agree-admit"],
+    "link.rvl": ["no-objection-out-of-slice"],
     "lower.rvl": ["frontier-declined"],
     "parser.rvl": ["no-objection-out-of-slice"],
     "policy.rvl": ["refuse-out-of-slice/BAD"],

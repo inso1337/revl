@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "digest": "c3402b70b1a2d40ac1045d5a4968906d61a529fe5d7e4622fa0f3a10160f038e",
+ "digest": "ffdbcdfe3ca32265cff823174a7dc80755bce144b0256b19cc192b09a610106c",
  "tiers": [
   "python",
   "typescript",
@@ -37,6 +37,7 @@
   "hostref.rvl",
   "kernel_boundary.rvl",
   "lexer.rvl",
+  "link.rvl",
   "lower.rvl",
   "parser.rvl",
   "policy.rvl",
@@ -747,6 +748,32 @@
    "go": {
     "kind": "ok",
     "bytes": 40721
+   }
+  },
+  "link.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 152970
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 144980
+   },
+   "rust": {
+    "kind": "ok",
+    "bytes": 133297
+   },
+   "java": {
+    "kind": "ok",
+    "bytes": 138370
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "the Map value type is not lowerable on this tier yet \u2014 no representation here; use a hosted backend"
+   },
+   "go": {
+    "kind": "ok",
+    "bytes": 99045
    }
   },
   "lower.rvl": {
