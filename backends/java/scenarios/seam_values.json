@@ -24,6 +24,7 @@
     ["real", [3], 3.0],
     ["real", [3.0], 3.0],
     ["real", [100000000000000000000], 1e20],
+    ["keyed", [{"3": 4, "-9223372036854775808": 5}], 2],
     ["login", ["hunter2-canary", 3], 3]
   ],
   "refused": [
@@ -45,6 +46,10 @@
     ["whole", [8675309100000000000000], "argument 1 (`x: Int`) of `whole`: `x` must be Int, got a number that is not one"],
     ["whole", [86753091.5], "argument 1 (`x: Int`) of `whole`: `x` must be Int, got a number that is not one"],
     ["whole", ["86753091"], "argument 1 (`x: Int`) of `whole`: `x` must be Int, got a string"],
+    ["whole", [9223372036854775808], "argument 1 (`x: Int`) of `whole`: `x` must be Int, got a number that is not one"],
+    ["whole", [-9223372036854775809], "argument 1 (`x: Int`) of `whole`: `x` must be Int, got a number that is not one"],
+    ["keyed", [{"hunter2-canary": 1}], "argument 1 (`m: Map[Int, Int]`) of `keyed`: `a key of m` must be Int"],
+    ["keyed", [{"86753091.5": 1}], "argument 1 (`m: Map[Int, Int]`) of `keyed`: `a key of m` must be Int, got a number that is not one"],
     ["real", ["86753091"], "argument 1 (`x: Float`) of `real`: `x` must be Float, got a string"],
     ["login", [86753091, 3], "argument 1 (`class: Str`) of `login`: `class` must be Str, got a number"],
     ["login", ["hunter2-canary", "hunter2-canary"], "argument 2 (`n: Int`) of `login`: `n` must be Int, got a string"],

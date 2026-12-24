@@ -389,10 +389,13 @@ public final class Estop {
             int start = i;
             while (i < s.length() && "+-0123456789.eE".indexOf(s.charAt(i)) >= 0) i++;
             String n = s.substring(start, i);
-            if (n.contains(".") || n.contains("e") || n.contains("E")) return Double.parseDouble(n);
-            // an integer past 64 bits stays exact, for the declared type to judge
-            java.math.BigInteger whole = new java.math.BigInteger(n);
-            return whole.bitLength() < 64 ? (Object) whole.longValue() : whole;
+            // Both readers take time linear in the length of `n`. Past 64 bits no
+            // `Int` holds the number, so it can only be a `Float`.
+            try {
+                return Long.parseLong(n);
+            } catch (NumberFormatException notInt64) {
+                return Double.parseDouble(n);
+            }
         }
 
         void ws() { while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++; }
@@ -592,11 +595,12 @@ final class SeamCodec {
 
     private static Object decode(Object json, Shape want, String at) {
         Class<?> raw = want.raw();
-        if (raw == Object.class) return json; // an erased type: there is nothing to rebuild it as
+        boolean past = json instanceof Double d && d.isInfinite(); // `1e999`: no Float holds it
+        if (raw == Object.class && !past) return json; // an erased type: there is nothing to rebuild it as
         if (raw == Void.class) return null;
         if (raw == Optional.class) return Optional.ofNullable(json == null ? null : decode(json, want.arg(0), at));
         if (raw == byte[].class) throw new SeamRefusal(NO_BYTES);
-        if (raw == Double.class && json instanceof Number n) return n.doubleValue();
+        if (raw == Double.class && json instanceof Number n && !past) return n.doubleValue();
         if (raw == Boolean.class && json instanceof Boolean || raw == String.class && json instanceof String) return json;
         if (json instanceof Number n && (raw == Long.class || raw == Integer.class)) {
             Long whole = whole(n);
@@ -678,6 +682,7 @@ final class SeamCodec {
         if (json instanceof String) return "a string";
         if (json instanceof List<?>) return "a list";
         if (json instanceof Map<?, ?>) return raw.isSealed() ? "an object that names no case of it" : "an object";
+        if (raw == Double.class) return "a number too large for one";
         return raw == Long.class || raw == Integer.class ? "a number that is not one" : "a number";
     }
 

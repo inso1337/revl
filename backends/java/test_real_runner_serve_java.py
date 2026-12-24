@@ -55,25 +55,8 @@ needs_real = pytest.mark.skipif(
     not (_REAL and Path(_REAL).is_dir()),
     reason="needs real cordis4j classes (REVL_CORDIS4J_CLASSES); CI's backend-java job builds them")
 
-SOURCE = """\
-service S {
-  fn bump(x: Int) -> Int
-  fn at(i: Int) -> Int
-}
-component P provides s: S {
-  provide s {
-    fn bump(x) { return x + 1 }
-    fn at(i) {
-      let xs = [10, 20]
-      return xs[i]
-    }
-  }
-}
-service Ops { fn run(x: Int) -> Int }
-component C requires s: S provides ops: Ops {
-  provide ops { fn run(x) { return s.bump(x) * 10 } }
-}
-"""
+SCENARIOS = HERE / "scenarios"
+SOURCE = (SCENARIOS / "real_serve.rvl").read_text(encoding="utf-8")
 
 TWO_PROCESSES = """\
 [processes.provider]
@@ -257,10 +240,13 @@ class _Provider:
         raise AssertionError(f"never saw {text!r}:\n" + "\n".join(self.lines))
 
     def call(self, key: str, method: str, args: list) -> dict:
+        return self.send(json.dumps({"key": key, "method": method, "args": args}))
+
+    def send(self, line: str) -> dict:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             conn.settimeout(30)
             conn.connect(self.sock)
-            conn.sendall((json.dumps({"key": key, "method": method, "args": args}) + "\n").encode())
+            conn.sendall((line + "\n").encode())
             data = b""
             while not data.endswith(b"\n"):
                 chunk = conn.recv(65536)
@@ -364,7 +350,6 @@ def test_an_armed_latch_halts_a_serving_runner_without_down(tmp_path):
 # every value shape, on both runners (issue #4249)
 # --------------------------------------------------------------------------
 
-SCENARIOS = HERE / "scenarios"
 CASES = json.loads((SCENARIOS / "seam_values.json").read_text(encoding="utf-8"))
 SENT = ("hunter2-canary", "86753091")
 
@@ -397,3 +382,18 @@ def test_a_malformed_argument_is_refused_by_name_without_its_value(values):
 def test_a_probe_reads_its_literals_as_the_declared_types(values):
     got = {f[1].strip(): f[2].strip() for f in (x.split("|", 2) for x in values.lines if "] probe" in x)}
     assert got == CASES["probes"]
+
+
+@pytest.mark.parametrize("method, arg", [("whole", "%s"), ("real", "%s"), ("real", "1e%s"), ("opts", "[%s]"),
+                                         ("keyed", '{"%s": 1}')], ids=["int", "float", "exponent", "list", "key"])
+def test_a_million_digits_are_refused_at_once_and_hold_nobody_up(values, method, arg):
+    """The bound is loose for a busy machine; work quadratic in the length takes minutes."""
+    long = threading.Thread(target=lambda: got.append(values.send(
+        '{"key": "s", "method": "%s", "args": [%s]}' % (method, arg % ("7" * 1_000_000)))))
+    got, start = [], time.monotonic()
+    long.start()
+    time.sleep(0.2)  # the long line goes first
+    assert values.call("s", "whole", [5]) == {"ok": True, "value": 5}
+    long.join(timeout=20)
+    assert got and time.monotonic() - start < 20, "still reading the number"
+    assert not got[0]["ok"] and "777" not in got[0]["error"] and f"of `{method}`" in got[0]["error"], got

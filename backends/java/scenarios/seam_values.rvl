@@ -30,6 +30,7 @@ service S {
   fn real(x: Float) -> Float
   fn half(x: Float) -> Float
   fn login(class: Secret[Str], n: Int) -> Int
+  fn keyed(m: Map[Int, Int]) -> Int
   fn blob(b: Bytes) -> Int
   fn blobs(n: Int) -> List[Bytes]
 }
@@ -71,6 +72,7 @@ component P provides s: S {
     fn real(x) { return x }
     fn half(x) { return x / 2.0 }
     fn login(class, n) { return n }
+    fn keyed(m) { return m.size() }
     fn blob(b) { return b.length() }
     fn blobs(n) { return [three_bytes()] }
   }
