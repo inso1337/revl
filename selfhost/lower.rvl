@@ -5141,7 +5141,7 @@ fn emit_name_desc(v: Str, cx: Ctx) -> Str {
 // A bare-name call. A fn is known not to emit only when neither its calls nor
 // the names it mentions reach an emission and every body it reaches was read.
 fn emit_fn_desc(f: Str, cx: Ctx) -> Str {
-  if (contains(cx.scopeNames, f) || f == "Some") { return "a call to `None`" }
+  if (contains(cx.scopeNames, f) || f == "Some") { return "a call to `".concat(f).concat("`") }
   if (whole_caps(cx, f).length() > 0
       || mget_str(cx.provKeySvc, whole_key(f)) != "") { return "" }
   if (is_upper_head(f) || !contains(cx.fnNames, f)) { return "" }

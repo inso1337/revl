@@ -2763,7 +2763,7 @@ _NON_EMISSION_HEADS = {
     "component-extern": (_top_reach('  emit pf("t")\n'), "a fn expression"),
     "component-builtin": (_top_reach('  emit "a".trim()\n'), "a builtin expression"),
     "component-host": (_top_reach('  emit Job.run("a")\n'), "a host expression"),
-    "component-constructor": (_top_reach('  emit Some("a")\n'), "a call to `None`"),
+    "component-constructor": (_top_reach('  emit Some("a")\n'), "a call to `Some`"),
     "component-compensate": (_top_reach('  emit eu("a") compensate emit pf("b")\n'),
                              "a fn expression"),
     "nested-marker": (_top_reach('  emit (emit pf("a"))\n'), "a fn expression"),
@@ -2776,10 +2776,10 @@ _NON_EMISSION_HEADS = {
     "method-in-a-list": (_method("let r = [emit pf(x)]"), "a fn expression"),
     "method-handle-alias": (_method("let t = w.inner\n emit t.peek(x)"), "`inner.peek`"),
     "method-local-arrow": (_method("let f = (y: Str) => pf(y)\n emit f(x)"),
-                           "a call to `None`"),
+                           "a call to `f`"),
     "method-parameter-named-as-a-fn": (
         _REACHES_AN_EMISSION["assert"] + _method("emit g(x)", ", g: (Str) -> Str"),
-        "a call to `None`"),
+        "a call to `g`"),
     "method-delegate": (_method("emit d.ok(x)", ", d: Delegate[Sink]"), "a call to `ok`"),
     "method-service-parameter": (_method("emit d.ok(x)", ", d: Sink"), "a call to `ok`"),
 }
