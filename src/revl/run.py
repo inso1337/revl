@@ -530,33 +530,43 @@ def _config_externs(ir: dict) -> list[dict]:
     return [e for e in (ir.get("externs") or []) if e.get("config")]
 
 
-def _missing_packages(ir: dict) -> list[str]:
-    """The declared host packages (`packages [...]` on an extern) that the
-    interpreter running revl cannot satisfy, one line per miss naming the
-    package and the extern. Empty when every declared package is installed
-    (and matches its version specifier, when one was written and the
-    `packaging` library is available to read it)."""
+def package_statuses(ir: dict) -> list[tuple[str, str, str | None, str | None]]:
+    """Every declared host package (`packages [...]` on an extern), resolved
+    against the interpreter running revl, as `(extern, wanted, installed,
+    miss)` rows: `wanted` is the name plus its specifier, `installed` the
+    installed version or None, and `miss` the refusal line naming the package
+    and the extern, or None when the package is satisfied. A version
+    specifier is enforced only when the `packaging` library is importable.
+    This is the one reader of the IR `packages` key; `revl doctor` consumes it."""
     import importlib.metadata as _md  # noqa: PLC0415
-    misses: list[str] = []
+    rows: list[tuple[str, str, str | None, str | None]] = []
     for ext in ir.get("externs") or []:
         for pkg in ext.get("packages") or []:
             name, spec = pkg["name"], pkg.get("spec")
             wanted = name + (spec or "")
+            lead = f"extern {ext['name']} needs package \"{wanted}\""
             try:
                 installed = _md.version(name)
             except _md.PackageNotFoundError:
-                misses.append(f"extern {ext['name']} needs package "
-                              f"\"{wanted}\", which is not installed")
+                rows.append((ext["name"], wanted, None,
+                             f"{lead}, which is not installed"))
                 continue
+            miss = None
             if spec:
                 try:
                     from packaging.specifiers import SpecifierSet  # noqa: PLC0415
                 except ImportError:
-                    continue
-                if installed not in SpecifierSet(spec):
-                    misses.append(f"extern {ext['name']} needs package "
-                                  f"\"{wanted}\", but {installed} is installed")
-    return misses
+                    SpecifierSet = None  # noqa: N806
+                if SpecifierSet is not None and installed not in SpecifierSet(spec):
+                    miss = f"{lead}, but {installed} is installed"
+            rows.append((ext["name"], wanted, installed, miss))
+    return rows
+
+
+def _missing_packages(ir: dict) -> list[str]:
+    """The refusal lines of the declared host packages this interpreter
+    cannot satisfy (see :func:`package_statuses`); empty when all are."""
+    return [miss for _e, _w, _i, miss in package_statuses(ir) if miss]
 
 
 def _packages_problem(ir: dict) -> str | None:

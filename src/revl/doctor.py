@@ -959,25 +959,14 @@ def check_packages(ir: dict) -> list[Check]:
     """One check per host package an extern declares (`packages [...]`),
     resolved against the interpreter running revl: OK with the installed
     version, or MISSING naming the package and the extern that needs it."""
-    import importlib.metadata as _md  # noqa: PLC0415
-    from .run import _missing_packages  # noqa: PLC0415
-    missing = set(_missing_packages(ir))
+    from .run import package_statuses  # noqa: PLC0415
     checks: list[Check] = []
-    for ext in ir.get("externs") or []:
-        for pkg in ext.get("packages") or []:
-            wanted = pkg["name"] + (pkg.get("spec") or "")
-            label = f"package {wanted} (extern {ext['name']})"
-            miss = next((m for m in missing
-                         if m.startswith(f"extern {ext['name']} needs package \"{wanted}\"")),
-                        None)
-            if miss is not None:
-                checks.append(Check(label, MISSING, detail=miss))
-                continue
-            try:
-                version = _md.version(pkg["name"])
-            except _md.PackageNotFoundError:
-                version = None
-            checks.append(Check(label, OK, version=version,
+    for extern, wanted, installed, miss in package_statuses(ir):
+        label = f"package {wanted} (extern {extern})"
+        if miss is not None:
+            checks.append(Check(label, MISSING, version=installed, detail=miss))
+        else:
+            checks.append(Check(label, OK, version=installed,
                                 detail="installed for this interpreter"))
     return checks
 
