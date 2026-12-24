@@ -246,9 +246,14 @@ for (const name of (mod._REVL_SECRET_NAMES ?? []) as string[]) {
   mod._REVL_SECRETS[name] = value
 }
 const ctx = new Context()
-ctx.on('internal/status', (fiber: any, oldState: number) =>
-  log('fiber', fiber.name, `${fiberStateName(oldState)} -> ${fiberStateName(fiber.state)}`),
-)
+// issue #4128: every fiber that settled FAILED, a spawned one included (cordis
+// keeps its spawner ACTIVE), in transition order.
+const failedFibers: string[] = []
+ctx.on('internal/status', (fiber: any, oldState: number) => {
+  const state = fiberStateName(fiber.state)
+  log('fiber', fiber.name, `${fiberStateName(oldState)} -> ${state}`)
+  if (state === 'FAILED' && !failedFibers.includes(fiber.name)) failedFibers.push(fiber.name)
+})
 
 // once mode: `revl run --backend ts --once` drives the boot -> LIFO teardown
 // -> no-residue proof round-trip and exits; a placement spec never sets this,
@@ -531,6 +536,13 @@ async function teardown(): Promise<void> {
 process.on('SIGTERM', teardown)
 process.on('SIGINT', teardown)
 
+// issue #4128: the `--once` driver fails the run on a FAILED component and names
+// the ones left PENDING behind it, so it is told the states before teardown.
+if (once && spec.proofOnStdin === true) {
+  const pending = fibers
+    .filter(([, fiber]) => fiberStateName(fiber.state) === 'PENDING').map(([label]) => label)
+  console.log(`[${proofName}] COMPONENTS ${JSON.stringify({ failed: failedFibers, pending })}`)
+}
 console.log(`[${proofName}] UP`)
 
 if (once) {
