@@ -122,21 +122,16 @@ net.createServer((conn) => {
  *  process, so this is the shape the gap is actually about. */
 async function hostileSeam(): Promise<string> {
   const sock = socketPath()
-  const ready = `${sock}.ready`
-  const peer = spawn(process.execPath, ['-e', HOSTILE_PROVIDER], {
-    env: { ...process.env, HOSTILE_SOCK: sock, HOSTILE_READY: ready, HOSTILE_HELD: HELD_CANARY },
+  peers.push(spawn(process.execPath, ['-e', HOSTILE_PROVIDER], {
+    env: { ...process.env, HOSTILE_SOCK: sock, HOSTILE_READY: `${sock}.ready`, HOSTILE_HELD: HELD_CANARY },
     stdio: 'ignore',
-  })
-  peers.push(peer)
-  for (let i = 0; i < 200; i += 1) {
-    if (fs.existsSync(ready)) return sock
-    await new Promise((r) => setTimeout(r, 25))
-  }
-  throw new Error('the hostile peer never came up')
+  }))
+  await appears(`${sock}.ready`)
+  return sock
 }
 
-function consumer(sock: string) {
-  const handle = makeProxy('store', ['lookup'], sock)
+function consumer(target: Parameters<typeof makeProxy>[2], deadlineMs?: number) {
+  const handle = makeProxy('store', ['lookup'], target, deadlineMs)
   proxies.push(handle)
   return handle.proxy
 }
@@ -280,33 +275,27 @@ describe('the one-shot client and a provider that is hard to reach', () => {
     const at = socketPath()
     const pem = `${at}.pem`
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=localhost',
-      '-addext', 'subjectAltName=DNS:localhost', '-keyout', `${at}.key`, '-out', `${at}.crt`], { stdio: 'ignore' })
-    fs.writeFileSync(pem, fs.readFileSync(`${at}.key`, 'utf8') + fs.readFileSync(`${at}.crt`, 'utf8'))
+      '-addext', 'subjectAltName=DNS:localhost', '-keyout', pem, '-out', pem], { stdio: 'ignore' })
     linkPeer('tls', at, { LINK_PEM: pem })
     const port = Number(await appears(`${at}.up`))
     const tls = { cert: pem, key: pem, ca: pem, identity: 'link', server_hostname: 'localhost' }
-    const handle = makeProxy('store', ['lookup'], { host: '127.0.0.1', port, tls }, 20000)
-    proxies.push(handle)
-    expect(handle.proxy.lookup('x')).toBe('reached')
+    expect(consumer({ host: '127.0.0.1', port, tls }, 20000).lookup('x')).toBe('reached')
     expect(Number(fs.readFileSync(`${at}.count`, 'utf8'))).toBeGreaterThan(3)
   }, 60000)
 
   it('reaches a local provider that starts late', () => {
     const at = socketPath()
     linkPeer('local', at, { LINK_WAIT: '700' })
-    const handle = makeProxy('store', ['lookup'], at)
-    proxies.push(handle)
+    const proxy = consumer(at)
     expect(fs.existsSync(at)).toBe(false)
-    expect(handle.proxy.lookup('x')).toBe('reached')
+    expect(proxy.lookup('x')).toBe('reached')
   }, 60000)
 
   it('does not send a request again once it has started to go out', async () => {
     const at = socketPath()
     linkPeer('reset', at)
     await appears(`${at}.up`)
-    const handle = makeProxy('store', ['lookup'], at)
-    proxies.push(handle)
-    expect(() => handle.proxy.lookup('a'.repeat(400000)))
+    expect(() => consumer(at).lookup('a'.repeat(400000)))
       .toThrow('the provider was lost during the call, which may have run: E')
     expect(fs.readFileSync(`${at}.calls`, 'utf8')).toBe('1')
   }, 60000)
