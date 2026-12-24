@@ -28,7 +28,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
 import statistics
 import sys
 from dataclasses import dataclass
@@ -39,10 +38,8 @@ for _import_root in (ROOT / "src", ROOT / "bench", ROOT / "tools"):
     if str(_import_root) not in sys.path:
         sys.path.insert(0, str(_import_root))
 
-import shape_ab  # noqa: E402  (the corpus and the pinned replay world)
-import tokens as token_proxy  # noqa: E402  (bench/tokens.py: the one tokenizer)
-from revl.mcp import answer_profile, repeat, server  # noqa: E402
-from revl.mcp.server import Session, handle  # noqa: E402
+import shape_ab  # noqa: E402  (the corpus, the pinned world, the metered call)
+from revl.mcp import answer_profile  # noqa: E402
 
 DEFAULT_DOC = ROOT / "bench" / "results" / "profile-ab.md"
 PROFILES = ("full", "agent")
@@ -82,17 +79,11 @@ def next_step_facts(verb: str, answer: dict) -> tuple:
 
 
 def _call(verb: str, arguments: dict, profile: str) -> tuple[dict, int]:
-    """One call on a fresh session: the answer and its received tokens."""
-    server.SESSION = Session()
-    repeat.forget()
-    server.UNDO_STACK.clear()
-    response = handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                       "params": {"name": verb,
-                                  "arguments": {**arguments,
-                                                "profile": profile}}})
-    result = response["result"]
-    return (result["structuredContent"],
-            token_proxy.count_tokens(result["content"][0]["text"]))
+    """One call on a fresh session: the answer and its received tokens,
+    through the same metered replay `tools/shape_ab.py` uses."""
+    replay = shape_ab._Replay()
+    answer = replay.call(verb, arguments, profile)
+    return answer, replay.arm.received
 
 
 def _answers(brief, verb: str, arguments: dict) -> list[Answer]:

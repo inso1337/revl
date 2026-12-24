@@ -155,12 +155,13 @@ class _Replay:
         self.arm.extra["code"] = str(diagnostics[0].get("code"))
         return self.arm
 
-    def call(self, verb: str, arguments: dict) -> dict:
+    def call(self, verb: str, arguments: dict, profile: str = "full") -> dict:
         # The table compares answer SHAPES with the answer profile held fixed
         # at `full`, the shape it was recorded against; the agent profile's
-        # own delta is measured by `bench/mcp_response_size.py`. The option is
-        # the dispatcher's, not the shape's, so it is not counted as emitted.
-        sent = ({**arguments, "profile": "full"}
+        # own delta is measured by `tools/profile_ab.py`, which replays through
+        # this same call with `profile`. The option is the dispatcher's, not
+        # the shape's, so it is not counted as emitted.
+        sent = ({**arguments, "profile": profile}
                 if verb in server._answer_profile.PAGED else arguments)
         response = handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                            "params": {"name": verb, "arguments": sent}})

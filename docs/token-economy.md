@@ -84,7 +84,7 @@ There are three measured halves to the spend:
 
 ---
 
-### Answer profiles — `agent` and `full`
+### Answer profiles: `agent` and `full`
 
 `revl_check` (authoring) and the five `revl_query_*` verbs (query) answer in
 one of two profiles, chosen by the call's `profile` argument
