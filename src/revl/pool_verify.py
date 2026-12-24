@@ -23,6 +23,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from . import cap_order, peer_authority, peer_identity
 from .attest import NotCanonicalizable, _canonical_bytes
+from .interchange import _JSON_TYPES
 
 VERDICT_KIND = 'revl.pool-claim-verdict'
 VERDICT_VERSION = '1.0'
@@ -43,8 +44,9 @@ CLAIM_KINDS: tuple[str, ...] = (CLAIM_DIGEST, CLAIM_SCHEMA, CLAIM_RECOMPUTE)
 #: The only members a worker brief has.
 BRIEF_FIELDS: tuple[str, ...] = ('budget', 'capability', 'task')
 
-SCHEMA_TYPES: tuple[str, ...] = ('array', 'boolean', 'integer', 'null',
-                                 'number', 'object', 'string')
+#: The JSON type names a schema claim may declare. Read from the one
+#: definition in `interchange` rather than spelled again here (issue #1285).
+SCHEMA_TYPES: tuple[str, ...] = tuple(sorted(_JSON_TYPES))
 
 LINK_CLAIM_KIND = 'claim-kind'
 LINK_CLAIM_SHAPE = 'claim-shape'
