@@ -21488,6 +21488,13 @@ fn fb_one(ts: Vec<Token>, i: i64, hi: i64, al: std::collections::HashMap<String,
         if (is_bad(r.e.clone()) || (r.i <= (i).checked_add(1i64).expect("revl: Int overflow"))) {
             return FbStepR { step: fb_bail(), i: hi };
         }
+        if atk(&ts, r.i, ",") {
+            let m = expr_at(ts.clone(), (r.i).checked_add(1i64).expect("revl: Int overflow"));
+            if (is_bad(m.e.clone()) || (m.i <= (r.i).checked_add(1i64).expect("revl: Int overflow"))) {
+                return FbStepR { step: fb_bail(), i: hi };
+            }
+            return FbStepR { step: fb_step7(String::from("assert"), String::from(""), false, t.line, r.e.clone(), String::from(""), String::from("")), i: m.i };
+        }
         return FbStepR { step: fb_step7(String::from("assert"), String::from(""), false, t.line, r.e.clone(), String::from(""), String::from("")), i: r.i };
     }
     if ((t.kind == "kw") && ((t.text == "break") || (t.text == "continue"))) {
@@ -25809,7 +25816,14 @@ fn sg_fstmt(ts: Vec<Token>, i: i64, loops: i64, in_arm: bool) -> SgR {
         return sg_ffor(ts, i, loops, in_arm);
     }
     if atw(&ts, i, "assert") {
-        return sg_sub(ts, (i).checked_add(1i64).expect("revl: Int overflow"));
+        let c = sg_sub(ts.clone(), (i).checked_add(1i64).expect("revl: Int overflow"));
+        if (c.i < 0i64) {
+            return c;
+        }
+        if atk(&ts, c.i, ",") {
+            return sg_sub(ts, (c.i).checked_add(1i64).expect("revl: Int overflow"));
+        }
+        return c;
     }
     if (atw(&ts, i, "break") || atw(&ts, i, "continue")) {
         if (loops > 0i64) {
@@ -36538,7 +36552,7 @@ fn split_and_chain(e: Expr) -> Vec<Expr> {
 };
 }
 
-fn lir_assert_steps(ts: &[Token], at: i64, hi: i64, e: Expr, env: Vec<Bind>, al: std::collections::HashMap<String, String>, sp: &str) -> String {
+fn lir_assert_steps(ts: &[Token], at: i64, hi: i64, e: Expr, env: Vec<Bind>, al: std::collections::HashMap<String, String>, sp: &str, msg: &str) -> String {
     let t = tkc(ts, at);
     let ops = split_and_chain(e.clone());
     let spans = and_spans(ts, e.clone(), (at).checked_add(1i64).expect("revl: Int overflow"), hi);
@@ -36552,6 +36566,9 @@ fn lir_assert_steps(ts: &[Token], at: i64, hi: i64, e: Expr, env: Vec<Bind>, al:
         let mut one = ((((((String::from("{\"step\"").revl_concat(&c)).revl_concat("\"assert\"")).revl_concat(&n)).revl_concat("\"expr\"")).revl_concat(&c)).revl_concat(&lir_expr((ops)[(k) as usize].clone(), env.clone(), al.clone()))).revl_concat(&tail);
         if named {
             one = (((one.revl_concat(&n)).revl_concat("\"operand\"")).revl_concat(&c)).revl_concat(&jstr(&span_text(ts, (spans)[((2i64).checked_mul(k).expect("revl: Int overflow")) as usize].clone(), (spans)[(((2i64).checked_mul(k).expect("revl: Int overflow")).checked_add(1i64).expect("revl: Int overflow")) as usize].clone())));
+        }
+        if (msg != "") {
+            one = (((one.revl_concat(&n)).revl_concat("\"message\"")).revl_concat(&c)).revl_concat(&msg);
         }
         one.push_str("}");
         js = if (js == "") { one.clone() } else { (js.revl_concat(&n)).revl_concat(&one) };
@@ -36657,7 +36674,14 @@ fn lir_one_stmt(ts: Vec<Token>, i: i64, hi: i64, env: Vec<Bind>, muts: Vec<Strin
         if (is_bad(r.e.clone()) || (r.i <= (i).checked_add(1i64).expect("revl: Int overflow"))) {
             return mk_one(String::from(""), env, muts, hi);
         }
-        return mk_one(lir_assert_steps(&ts, i, r.i, r.e.clone(), env.clone(), al, ""), env.clone(), muts, r.i);
+        if atk(&ts, r.i, ",") {
+            let m = expr_at(ts.clone(), (r.i).checked_add(1i64).expect("revl: Int overflow"));
+            if (is_bad(m.e.clone()) || (m.i <= (r.i).checked_add(1i64).expect("revl: Int overflow"))) {
+                return mk_one(String::from(""), env, muts, hi);
+            }
+            return mk_one(lir_assert_steps(&ts, i, r.i, r.e.clone(), env.clone(), al.clone(), "", &lir_expr(m.e.clone(), env.clone(), al.clone())), env.clone(), muts, m.i);
+        }
+        return mk_one(lir_assert_steps(&ts, i, r.i, r.e.clone(), env.clone(), al, "", ""), env.clone(), muts, r.i);
     }
     if ((t.kind == "kw") && ((t.text == "break") || (t.text == "continue"))) {
         let js = (((String::from("{\"step\":").revl_concat(&jstr(&t.text))).revl_concat(",\"line\":")).revl_concat(&(t.line).to_string())).revl_concat("}");
@@ -38392,7 +38416,14 @@ fn lir_life_step(ts: Vec<Token>, i: i64, hi: i64, env: Vec<Bind>, al: std::colle
         if (is_bad(r.e.clone()) || (r.i <= (i).checked_add(1i64).expect("revl: Int overflow"))) {
             return life_fail(env);
         }
-        return life_step(lir_assert_steps(&ts, i, r.i, r.e.clone(), env.clone(), al, " "), r.i, env.clone());
+        if atk(&ts, r.i, ",") {
+            let m = expr_at(ts.clone(), (r.i).checked_add(1i64).expect("revl: Int overflow"));
+            if (is_bad(m.e.clone()) || (m.i <= (r.i).checked_add(1i64).expect("revl: Int overflow"))) {
+                return life_fail(env);
+            }
+            return life_step(lir_assert_steps(&ts, i, r.i, r.e.clone(), env.clone(), al.clone(), " ", &lir_expr(m.e.clone(), env.clone(), al.clone())), m.i, env.clone());
+        }
+        return life_step(lir_assert_steps(&ts, i, r.i, r.e.clone(), env.clone(), al, " ", ""), r.i, env.clone());
     }
     return life_fail(env);
 }
