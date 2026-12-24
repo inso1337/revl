@@ -31815,6 +31815,65 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, pend, end, cx, provs, sc, hostSc, nacc)
   }
+  // `let <l> = effect lease <cap> [ttl <d>] [uses <n>] undo <l>.revoke()`
+  // (item 294, `_lower_lease_step`): a `let-effect` whose acquire is the
+  // reserved `lease-acquire` node and whose undo is the own-handle
+  // `lease-revoke`. Read at the token level, as the spawn head below is. A
+  // capability with more than one parameter, or a parameter value holding a
+  // quote, keeps refusing (its canonical spelling is not rebuilt here).
+  if (atw(ts, i, "let") && atk(ts, i + 2, "=") && atw(ts, i + 3, "effect")
+      && at_word(ts, i + 4, "lease") && atk(ts, i + 5, "ident")) {
+    let name = tkc(ts, i + 1).text
+    let ln = tkc(ts, i + 4).line
+    let root = tkc(ts, i + 5).text
+    var k = i + 6
+    var cap = root
+    while (atk(ts, k, ".") && atk(ts, k + 1, "ident")) {
+      cap = cap.concat(".").concat(tkc(ts, k + 1).text)
+      k += 2
+    }
+    if (atk(ts, k, "(")) {
+      if (!(atk(ts, k + 1, "ident") && atk(ts, k + 2, "=") && atk(ts, k + 3, "string")
+            && atk(ts, k + 4, ")"))) { return cir_fail(ts, i) }
+      if (str_has(tkc(ts, k + 3).text, "\"")) { return cir_fail(ts, i) }
+      cap = cap.concat("(").concat(tkc(ts, k + 1).text).concat("=\"")
+        .concat(tkc(ts, k + 3).text).concat("\")")
+      k += 5
+    }
+    var ttl = "null"
+    var uses = "null"
+    var go = true
+    while (go) {
+      if (ati(ts, k, "ttl") && ttl == "null" && atk(ts, k + 1, "int") && atk(ts, k + 2, "ident")) {
+        let d = duration_ms_str(tkc(ts, k + 1).text, tkc(ts, k + 2).text)
+        if (d == "") { return cir_fail(ts, i) }
+        ttl = d
+        k += 3
+      } else if (ati(ts, k, "uses") && uses == "null" && atk(ts, k + 1, "int")) {
+        uses = tkc(ts, k + 1).text
+        k += 2
+      } else { go = false }
+    }
+    if (ttl == "null" && uses == "null") { return cir_fail(ts, i) }
+    if (!(atw(ts, k, "undo") && atk(ts, k + 1, "ident") && tkc(ts, k + 1).text == name
+          && atk(ts, k + 2, ".") && ati(ts, k + 3, "revoke") && atk(ts, k + 4, "(")
+          && atk(ts, k + 5, ")"))) { return cir_fail(ts, i) }
+    let safe = safe_name(name, sc, hostSc)
+    let sc2 = cir_bind_scope(sc, name, "Lease", safe)
+    // item 442: a lease whose capability root names a `requires` key records it
+    let keyJs = contains(cx.reqs, root) ? ", \"key\": ".concat(jstr(root)) : ""
+    let lb = "\"capability\": ".concat(jstr(cap)).concat(", \"ttlMs\": ").concat(ttl)
+      .concat(", \"uses\": ").concat(uses)
+    let lnS = ln.to_str()
+    let step = "{\"step\": \"let-effect\", \"bind\": ".concat(jstr(safe))
+      .concat(", \"lease\": {").concat(lb).concat(keyJs)
+      .concat("}, \"acquire\": {\"kind\": \"lease-acquire\", ").concat(lb)
+      .concat(", \"line\": ").concat(lnS).concat(keyJs)
+      .concat("}, \"undo\": {\"kind\": \"lease-revoke\", \"handle\": ").concat(jstr(safe))
+      .concat(", \"line\": ").concat(lnS).concat("}}")
+    let nacc = acc == "" ? step : acc.concat(", ").concat(step)
+    return cir_body(ts, k + 6, end, cx, provs, sc2, hostSc, nacc)
+  }
   // `let <h> = effect spawn <Comp> [with { … }] undo <h>.dispose()` — an
   // INSTANCE acquisition (docs/design-v2-instances.md). parser.rvl has no
   // spawn production, so the head is read at the token level here exactly as

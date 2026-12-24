@@ -2340,6 +2340,29 @@ def test_native_ir_lowers_a_spawn_in_a_provide_method(lower_to_ir):
     assert native == reference
 
 
+# `let l = effect lease <cap> ttl <d> uses <n> undo l.revoke()` (item 294):
+# the reference's `_lower_lease_step` builds a `let-effect` whose acquire is the
+# reserved `lease-acquire` node and whose undo is the own-handle `lease-revoke`;
+# the native body reader had no arm for it and refused the component body.
+_LEASE_SOURCE = """extern emission[fs.write(path="/tmp")] fn wr(sink: Str, msg: Str) = @py {
+    return
+}
+service Ops { emission fn go(sink: Str, msg: Str) }
+component Agent provides ops: Ops {
+  let l = effect lease fs.write(path="/tmp") ttl 10m uses 3 undo l.revoke()
+  provide ops { fn go(sink, msg) { emit wr(sink, msg) } }
+}
+"""
+
+
+def test_native_ir_lowers_a_lease_acquisition(lower_to_ir):
+    reference = compile_source(_LEASE_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_LEASE_SOURCE))["components"][0]
+    assert reference["body"][0]["acquire"]["kind"] == "lease-acquire"
+    assert "body" in native, (native.get("unlowered"), json.dumps(reference["body"][0]))
+    assert native == reference
+
+
 def test_native_ir_lowers_a_bound_witnessed_effect(lower_to_ir):
     reference = compile_source(_BOUND_WITNESSED_SOURCE)["components"][0]
     native = json.loads(lower_to_ir(_BOUND_WITNESSED_SOURCE))["components"][0]
