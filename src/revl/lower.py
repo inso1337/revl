@@ -304,9 +304,60 @@ _STDLIB_FREE_FNS = {
     }),
     "stdlib/str.rvl": frozenset({
         "contains", "index_of", "index_of_from", "last_index_of", "trim",
-        "lstrip", "rstrip",
+        "lstrip", "rstrip", "upper", "lower",
     }),
 }
+
+#: issue #3494 (docs/design/dx/2-language-surface.md D2): spellings authors
+#: arrive with, in the other naming style or the other call shape, keyed by
+#: (receiver head or `*`, written name) -> (target, module or None for a
+#: builtin method, the spelling the refusal names). Consulted before the
+#: camelCase fold of `_stdlib_fn_pointer`; tests/test_3500_* pins every
+#: target against `_BUILTIN_METHODS` and `_STDLIB_FREE_FNS`.
+_NEAR_NAMES = {
+    ("Str", "lastIndexOf"): ("last_index_of", "stdlib/str.rvl", "last_index_of(s, x)"),
+    ("*", "toString"): ("to_str", None, ".to_str()"),
+    ("Str", "toUpperCase"): ("upper", "stdlib/str.rvl", "upper(s)"),
+    ("Str", "upper"): ("upper", "stdlib/str.rvl", "upper(s)"),
+    ("Str", "toLowerCase"): ("lower", "stdlib/str.rvl", "lower(s)"),
+    ("Str", "lower"): ("lower", "stdlib/str.rvl", "lower(s)"),
+    ("Str", "includes"): ("contains", "stdlib/str.rvl", "contains(s, part)"),
+    ("List", "includes"): ("list_contains", "stdlib/list.rvl", "list_contains(xs, x)"),
+    ("Str", "strip"): ("trim", None, ".trim()"),
+    ("Str", "trimEnd"): ("rstrip", "stdlib/str.rvl", "rstrip(s)"),
+    ("Str", "trimStart"): ("lstrip", "stdlib/str.rvl", "lstrip(s)"),
+    ("Str", "substring"): ("slice", None, ".slice(a, b)"),
+    ("Str", "substr"): ("slice", None, ".slice(a, b)"),
+    ("Str", "len"): ("length", None, ".length()"),
+    ("List", "len"): ("length", None, ".length()"),
+    ("Str", "count"): ("length", None, ".length()"),
+    ("List", "count"): ("length", None, ".length()"),
+    ("Str", "char_at"): ("charAt", None, ".charAt(i)"),
+    ("Str", "starts_with"): ("startsWith", None, ".startsWith(x)"),
+    ("Str", "ends_with"): ("endsWith", None, ".endsWith(x)"),
+    ("Str", "index_of"): ("indexOf", None, ".indexOf(x)"),
+    ("Str", "char_code_at"): ("charCodeAt", None, ".charCodeAt(i)"),
+    ("List", "append"): ("push", None, "xs = xs.push(x)"),
+    ("List", "add"): ("push", None, "xs = xs.push(x)"),
+    ("Str", "find"): ("indexOf", None, ".indexOf(x)"),
+    ("List", "find"): ("indexOf", None, ".indexOf(x)"),
+}
+
+
+def _near_name_pointer(method: str, recv_t: str | None) -> str | None:
+    """The hint text naming the right spelling of a near name (issue #3494),
+    or None when `method` on this receiver family has no row."""
+    head = parse_type(recv_t or "")[0]
+    row = _NEAR_NAMES.get((head, method)) or _NEAR_NAMES.get(("*", method))
+    if row is None:
+        return None
+    _target, mod, call = row
+    return f"use `{call}`" if mod is None else f"use `{call}` from {mod}"
+
+
+def _refusal_pointer(method: str, recv_t: str | None) -> str | None:
+    """The near-name spelling first, else the #3500 stdlib-function fold."""
+    return _near_name_pointer(method, recv_t) or _stdlib_fn_pointer(method, recv_t)
 
 
 def _stdlib_fn_pointer(method: str, recv_t: str | None) -> str | None:
@@ -8806,7 +8857,7 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
                 # method; name the stdlib FUNCTION that does the work when one
                 # exists, so the answer is in the refusal instead of behind the
                 # thirty-eight-name surface list.
-                pointer = _stdlib_fn_pointer(method, recv_t)
+                pointer = _refusal_pointer(method, recv_t)
                 if pointer is not None:
                     hint = f"{pointer}; {hint}"
                 raise RevlError(
@@ -19050,11 +19101,18 @@ def _refuse_value_method(method, recv_t, filename: str, line: int,
         # binds; a bare `Task` is a user service or type of that name, whose
         # methods are its own
         return
+    # issue #3494: name the right spelling of a near name, as the fn-body
+    # refusal does (the near-name table only: the #3500 fold stays a fn-body
+    # pointer)
+    hint = "records carry data, not methods; call functions as `f(x)` (G6)"
+    pointer = _near_name_pointer(method, recv_t)
+    if pointer is not None:
+        hint = f"{pointer}; {hint}"
     raise RevlError(
         filename, line,
         f"no builtin method `{method}` on `{recv_t}` — the stdlib surface is "
         f"{', '.join(sorted(_BUILTIN_METHODS))} (docs/stdlib-2.0.md)",
-        hint="records carry data, not methods; call functions as `f(x)` (G6)",
+        hint=hint,
         # a type-checker refusal, coded so: the `(G6)` in the hint is the
         # purity pointer the named receiver always carried, not the verdict.
         # Uncoded, `classify` read the hint's tag and filed it as a G6
@@ -19077,12 +19135,18 @@ def _refuse_record_method(method, recv_t, env: Env, filename: str,
     spelling `let g = r.f  g(n)` is unaffected."""
     if not method or not _is_record_type(recv_t, env.types):
         return
+    hint = ("records carry data, not methods; call functions as `f(x)`, "
+            "and call arrows through a `let` binding")
+    # issue #3494: a near name every receiver shares (`toString`) names its
+    # spelling here too
+    pointer = _near_name_pointer(method, recv_t)
+    if pointer is not None:
+        hint = f"{pointer}; {hint}"
     raise RevlError(
         filename, line,
         f"no builtin method `{method}` on values — the stdlib surface is "
         f"{', '.join(sorted(_BUILTIN_METHODS))} (docs/stdlib-2.0.md)",
-        hint="records carry data, not methods; call functions as `f(x)`, "
-             "and call arrows through a `let` binding",
+        hint=hint,
     )
 
 
