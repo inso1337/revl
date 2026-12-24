@@ -14,11 +14,9 @@ measured on `iso_date(day_number_now())`, which throws in `civil_date` at
 8))`, passed — so the defect is the extern boundary and not the date code.
 
 The fix is the RESULT-side mirror of the ARGUMENT-side conversion issue #1566
-already established at the seam (commit 15fcdfd05): `bridge.ts`'s `toBigInt`
-coerces a wire value by its DECLARED type (`Int` -> `bigint`, leaving a
-non-integer for the method to refuse loudly). The same three cases in the same
-order now run at the extern result boundary, so the two sides of one boundary
-cannot disagree. Nothing at the boundary says which numbers are `Int`s, so the
+already established at the seam (commit 15fcdfd05): `bridge.ts`'s `decodeAs`
+reads a wire value by its DECLARED type (`Int` -> `bigint`). The same rule runs
+at the extern result boundary, so the two sides of one boundary cannot disagree. Nothing at the boundary says which numbers are `Int`s, so the
 coercion follows the declared type, exactly as the seam does.
 
 `Int` is the only declared return that needs it: `Int32`/`Float` are already a
@@ -91,10 +89,9 @@ def test_an_int_declared_extern_body_is_coerced_on_the_way_out():
             "}") in out
 
 
-def test_the_coercion_is_the_seam_s_own_toBigInt():
-    """The result side mirrors the argument side (#1566, `bridge.ts`), so the
-    two sides of one boundary cannot disagree: the same three cases, in the
-    same order, and a non-integer left for the caller to refuse loudly."""
+def test_the_coercion_leaves_a_non_integer_alone():
+    """The result side goes by the declared type as the argument side does
+    (#1566, `bridge.ts`), and leaves a non-integer for the caller to refuse."""
     out = _load_ts_emit().emit(_ir())
     assert ("function revlToBigInt(v: unknown): bigint {\n"
             "  if (typeof v === 'bigint') return v\n"
