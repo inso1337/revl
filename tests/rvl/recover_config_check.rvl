@@ -1,0 +1,127 @@
+// `revl recover --composition --config` checks the config table before it boots
+// a provider or runs a compensation, as `revl run` does (issue #4185).
+//
+// The WALs are written by live components, so run it where the cordis-py
+// runtime is installed. CI runs it in the `backend-python` job:
+//
+//     backends/python/.venv/bin/python -m revl test tests/rvl/recover_config_check.rvl
+
+use "../../stdlib/str.rvl" { contains }
+use "./cli.rvl" { revl, crashed }
+
+// Agent files a ticket through Desk, whose compensation withdraws it, and dies.
+// Recovery boots Desk, and not Agent.
+fn program() -> Str {
+  return `extern emission fn tell(line: Str) -> Unit = @py { open("log", "a").write(line + "\\n") }
+type Gone = { at: Str }
+extern pure fn back(g: Gone) -> Unit = @py { return None }
+extern witnessed[proc] fn die() -> Result[Gone, Gone] undo back(result) = @py {
+  import os, signal
+  os.killpg(os.getpgrp(), signal.SIGKILL)
+}
+extern pure fn unused() -> Int config { retries: Int = 1 } = @py { return 1 }
+service Tickets { emission fn file(t: Str)  emission fn withdraw(t: Str) }
+component Desk provides tickets: Tickets {
+  config { prefix: Str, limit: Int = 4 }
+  provide tickets {
+    fn file(t) { emit tell("filed:" + config.prefix + t) }
+    fn withdraw(t) { emit tell("withdrawn:" + config.prefix + t) }
+  }
+}
+component Agent requires tickets: Tickets {
+  config { n: Int = 1 }
+  emit tickets.file("T1") compensate tickets.withdraw("T1")
+  effect die()
+}`
+}
+
+fn desk() -> Str { return `{"Desk": {"prefix": "p-"}}` }
+
+// what a run that crashed leaves: the program, its log and its WAL
+fn left(placed: Bool) -> List[Str] {
+  let files = ["m.rvl", program(), "host.json", desk()]
+  let run = ["run", "m.rvl", "--wal", "run.wal"]
+  if (!placed) { return crashed(run.concat(["--config", "host.json"]), files) }
+  return crashed(run.concat(["--placement", "p.toml"]), files.concat(["p.toml", `[processes.desk]
+components = ["Desk"]
+[processes.agent]
+components = ["Agent"]
+[config.Desk]
+prefix = "p-"
+`]))
+}
+
+fn recover(files: List[Str], table: Str) -> List[Str] {
+  return revl(["recover", "--wal", "run.wal", "--composition", "m.rvl", "--config", "host.json"],
+    files.concat(["host.json", table]), "real")
+}
+
+// table, what the refusal says
+fn wrong() -> List[List[Str]] {
+  return [
+    // a component recovery boots, and one it does not
+    [`{"Desk": {"prefix": "p-", "limit": "hunter2"}}`, "config field `limit` of component `Desk` is declared `Int` but the host config supplies `Str`"],
+    [`{"Desk": {"prefix": "p-"}, "Agent": {"n": "hunter2"}}`, "config field `n` of component `Agent` is declared `Int` but the host config supplies `Str`"],
+    [`{"Desk": {"prefix": "p-"}, "Agent": {"m": "hunter2"}}`, "`m` is not a config field of `Agent`"]
+  ]
+}
+
+test "a wrong table is refused with the sentence `revl run` prints, and nothing is compensated" {
+  let files = left(false)
+  for (c of wrong()) {
+    let ran = recover(files, c[0])
+    assert ran[0] == "1"
+    assert ran[1].startsWith("error: ")
+    assert contains(ran[1], c[1])
+    assert !contains(ran[1], "hunter2")
+    assert ran[2] == ""
+    assert ran[3] == "filed:p-T1"
+    let planned = revl(["run", "--plan", "--config", "host.json", "m.rvl"], files.concat(["host.json", c[0]]), "real")
+    assert planned[1].startsWith(ran[1])
+  }
+}
+
+test "a table that leaves a required field out, or names no component, is refused" {
+  let files = left(false)
+  let missing = recover(files, `{"Agent": {"n": 2}}`)
+  assert missing[0] == "1"
+  assert contains(missing[1], "Desk is missing required config \"prefix\" (Str)")
+  assert missing[3] == "filed:p-T1"
+  let unknown = recover(files, `{"Desk": {"prefix": "p-"}, "Agnt": {"n": "hunter2"}}`)
+  assert unknown[0] == "1"
+  assert contains(unknown[1], "`Agnt` is not a component or a config extern of this composition (Desk, Agent, unused)")
+  assert !contains(unknown[1], "hunter2")
+  assert unknown[3] == "filed:p-T1"
+}
+
+test "a correct table recovers as before, and says which table it did not use" {
+  let files = left(false)
+  let ran = recover(files, desk())
+  assert ran[0] == "0"
+  assert ran[1] == ""
+  assert ran[3] == "filed:p-T1 withdrawn:p-T1"
+  let more = recover(files, `{"Desk": {"prefix": "p-"}, "Agent": {"n": 2}, "unused": {"retries": 2}}`)
+  assert more[0] == "0"
+  assert contains(more[1], "note: the --config table for `Agent` was not used: recovery does not boot that component")
+  assert !contains(more[1], "`Desk`")
+  assert !contains(more[1], "`unused`")
+  assert more[2] == ran[2]
+  assert more[3] == "filed:p-T1 withdrawn:p-T1"
+}
+
+test "a placement run is held to the same check" {
+  let files = left(true)
+  for (c of wrong()) {
+    let ran = recover(files, c[0])
+    assert ran[0] == "1"
+    assert ran[1].startsWith("error: ")
+    assert contains(ran[1], c[1])
+    assert ran[3] == "filed:p-T1"
+  }
+  let torn = recover(files, "{nope")
+  assert torn[0] == "1"
+  assert torn[1].startsWith("error: cannot read config host.json: ")
+  let ran = recover(files, desk())
+  assert ran[0] == "0"
+  assert ran[3] == "filed:p-T1 withdrawn:p-T1"
+}

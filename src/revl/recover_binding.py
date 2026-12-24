@@ -579,6 +579,35 @@ def reactivation_refusals(ir: dict, keys: set) -> dict:
     return refused
 
 
+def check_config(ir: dict, config: Optional[dict]) -> None:
+    """Refuse a `--config` table `revl run` refuses, with its sentence, before
+    recovery boots or calls anything (issue #4185), and one that names no
+    component or config extern of the composition. A boot component's required
+    fields arrive through `revl run --env`, so a table is not refused for
+    leaving them out."""
+    from .composition import configure_rows_from_host  # noqa: PLC0415
+    from .errors import RevlError  # noqa: PLC0415
+    from .run import _boot_component, _required_config_problem  # noqa: PLC0415
+
+    if not config:
+        return
+    names = [c["name"] for c in ir.get("components") or []]
+    known = names + [e["name"] for e in ir.get("externs") or [] if e.get("config")]
+    for name in config:
+        if name not in known:
+            raise RecoveryError(f"<--config>: `{name}` is not a component or a config "
+                                f"extern of this composition ({', '.join(known)})")
+    try:
+        configure_rows_from_host(ir, config, "<--config>", required=False)
+    except RevlError as error:
+        raise RecoveryError(str(error)) from None
+    boot = (_boot_component(ir) or {}).get("name")
+    problem = _required_config_problem(
+        _sub_composition(ir, [name for name in names if name != boot]), config)
+    if problem is not None:
+        raise RecoveryError(problem)
+
+
 def boot_providers(ir: dict, keys: set, config: dict) -> tuple:
     """``(session, booted, services)``: the components that provide ``keys``,
     and what they require, booted as a composition of their own. Booting a
@@ -586,6 +615,10 @@ def boot_providers(ir: dict, keys: set, config: dict) -> tuple:
     from .mcp.session import Session, SessionError  # noqa: PLC0415
 
     booted = _provider_closure(ir, keys)
+    for comp in ir.get("components") or []:
+        if comp["name"] in config and comp["name"] not in booted:
+            print(f"note: the --config table for `{comp['name']}` was not used: "
+                  f"recovery does not boot that component", file=sys.stderr)
     if not booted:
         return None, [], {}
     session = Session()
@@ -629,6 +662,7 @@ def bind(files: list, wal_path: str, *, config: Optional[dict] = None) -> Compos
     ir, digest = compile_composition(files)
     wal, foreign, grants, foreign_handles = plan_wal(wal_path, digest, files)
     config = dict(config or {})
+    check_config(ir, config)
     cleanup: list = []
     module, runtime = emit_unactivated(ir, config, cleanup)
     declared, deferred = declared_inverses(ir), declared_deferred(ir)

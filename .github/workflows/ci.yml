@@ -979,6 +979,8 @@ jobs:
       # Issues #4184 and #4049: what `revl serve` says when it cannot start. A
       # revl test file; it starts components, so it needs this venv.
       - run: backends/python/.venv/bin/python -m revl test tests/rvl/serve_refusals.rvl
+      # Issue #4185: the config table `revl recover` is given.
+      - run: backends/python/.venv/bin/python -m revl test tests/rvl/recover_config_check.rvl
       # roadmap item 419a guard: backends/wasm/ and backends/python/tests/
       # each ship a same-named emit.py; combining the two roots in ONE
       # pytest process used to poison sys.modules['emit'] via a sys.path

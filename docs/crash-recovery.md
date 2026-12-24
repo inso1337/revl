@@ -618,6 +618,12 @@ run`, and `--config` the config it ran with. Recover then:
    wrong host bodies with the right arguments. Two runs of the same
    composition may both say `generation 1`; the opening number tells them
    apart.
+   **The `--config` table is then checked as `revl run` checks it** (issue
+   #4185), before any provider boots or any call is made: a value of the wrong
+   type, an undeclared field or a required field left out is refused with the
+   same sentence, and so is a table that names no component or config extern of
+   the composition. A table for a component recovery does not boot is checked
+   too; it is not used, and a `note:` on stderr says so.
 2. **Loads the composition's emitted module without activating it**, through
    the driver's own plug seam, so extern config and bound secrets are
    installed and no activation body runs again.

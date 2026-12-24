@@ -46,3 +46,18 @@ pub extern emission fn revl(args: List[Str], files: List[Str], boot: Str) -> Lis
       log = " ".join(Path("log").read_text().split("\n")[:-1]) if Path("log").exists() else ""
       return [code, err.getvalue().replace(taken, "TAKEN"), out.getvalue(), log, " ".join(last)]
 }
+
+// Runs `revl ARGS` in a process of its own that kills itself, in a directory
+// holding `files`, and answers the files it left there, in the form it took them.
+pub extern emission fn crashed(args: List[Str], files: List[Str]) -> List[Str] = @py {
+  import os, subprocess, sys, tempfile
+  from pathlib import Path
+  with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(prefix="r") as sockets:
+      for name, text in zip(files[::2], files[1::2]):
+          Path(tmp, name).write_text(text)
+      ran = subprocess.run([sys.executable, "-m", "revl", *args], cwd=tmp, capture_output=True, text=True,
+                           start_new_session=True, env={**os.environ, "TMPDIR": sockets})
+      if ran.returncode != -9:
+          raise RuntimeError(f"it did not crash: {ran.stderr}")
+      return [text for p in sorted(Path(tmp).iterdir()) for text in (p.name, p.read_text())]
+}
