@@ -3021,6 +3021,7 @@ jobs:
           tests/test_host_map_journal_2009.py
           tests/test_char_class_record_target_go_java_3144.py
           tests/test_insert_if_absent.py
+          tests/test_jose_stdlib.py
           tests/test_json_cross_tier_bytes.py
           tests/test_kdf_stdlib.py
           tests/test_model_evidence_517.py
