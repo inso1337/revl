@@ -464,6 +464,32 @@ def _merge_env(ir: dict, env: dict, config: dict) -> dict:
 
 
 
+def _env_seating(env_path: str | None):
+    """The `--env` step of a placement run (issue #4035), or None without
+    `--env`. The step is `(ir, config) -> (config, problem)`: the values are
+    checked and seated in the boot component's table as the single-process run
+    does it. Every spec the conductor cuts (boot and swap) takes only its own
+    components' tables from that map, so the values reach the process hosting
+    the boot component and no other. The placement's own `[config.<boot>]`
+    table is not a second door once `--env` is given: rule 1 refuses the pair."""
+    if not env_path:
+        return None
+
+    def seat(ir: dict, config: dict) -> tuple[dict, str | None]:
+        try:
+            env = _load_env(env_path)
+        except RevlError as exc:
+            return config, str(exc)
+        except OSError as exc:
+            return config, f"cannot read config: {exc}"
+        problem = _env_contract_problem(ir, env, config)
+        if problem:
+            return config, problem
+        return _merge_env(ir, env, config), None
+
+    return seat
+
+
 def _required_config_problem(ir: dict, config: dict) -> str | None:
     """The mis-hosted required-config fields, as a diagnostic, or ``None``.
 
@@ -3491,7 +3517,8 @@ def run_command(args, hold_once: bool = False) -> int:
                              once=getattr(args, "once", False),
                              estop_latch=getattr(args, "estop_latch", None),
                              wal=getattr(args, "wal", None),
-                             providers=getattr(args, "providers", None))
+                             providers=getattr(args, "providers", None),
+                             seat_env=_env_seating(getattr(args, "env", None)))
 
     backend = getattr(args, "backend", "py")
     if backend not in KNOWN_BACKENDS:
