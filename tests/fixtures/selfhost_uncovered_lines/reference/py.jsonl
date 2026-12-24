@@ -228,7 +228,7 @@
 
 ["function", "provide-residuals-undeclared-provide-unknown-service-header", "_ComponentEmitter._provide", 5, 5]
 
-["reason", "py-flat-chain-and-shared-binop-residuals", "The flat-chain renderer (#3468, #3800) and the `_binop` both expression paths now share: `_binop`'s unknown-operator refusal is frontend-invariant (the checker admits only known operators), `_chain_class` answers '' only for an operator outside every chain class, which no lowered chain carries, and `_flatten_chains` pops a trailing head and re-flattens a right operand only for a mixed-class chain nested on the right, which no py corpus document writes."]
+["reason", "py-flat-chain-and-shared-binop-residuals", "The `_binop` both expression paths share: its unknown-operator refusal is frontend-invariant (the checker admits only known operators)."]
 
 ["function", "py-flat-chain-and-shared-binop-residuals", "_binop", 2, 2]
 
