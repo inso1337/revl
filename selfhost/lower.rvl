@@ -27575,10 +27575,26 @@ fn ir_methods(ts: List[Token], i: Int, end: Int, acc: Str, v3: Bool, al: Map[Str
   var isValidated = false
   var retryN = 0
   var caps: List[Str] = []
+  // issue #1912: `witnessed[caps]` / bare `witnessed` is the OTHER bound a
+  // service operation may declare; it leaves `emission` false and rides its own
+  // `witnessed` key (the scope's tokens, [] when bare), after `capabilities`
+  var isWitOp = false
+  var witCaps: List[Str] = []
   while (atw(ts, j, "emission") || atw(ts, j, "async") || atw(ts, j, "idempotent")
-         || atw(ts, j, "commutative")
+         || atw(ts, j, "commutative") || ati(ts, j, "witnessed")
          || ati(ts, j, "validated") || ati(ts, j, "retry")) {
-    if (atw(ts, j, "emission")) {
+    if (ati(ts, j, "witnessed")) {
+      isWitOp = true
+      j += 1
+      if (atk(ts, j, "[")) {
+        var wk = j + 1
+        while (wk < end && !atk(ts, wk, "]")) {
+          if (atk(ts, wk, "ident")) { witCaps = witCaps.push(tkc(ts, wk).text) }
+          wk += 1
+        }
+        j = wk + 1
+      }
+    } else if (atw(ts, j, "emission")) {
       em = true
       j += 1
       if (atk(ts, j, "[")) {
@@ -27658,6 +27674,9 @@ fn ir_methods(ts: List[Token], i: Int, end: Int, acc: Str, v3: Bool, al: Map[Str
   mj = mj.concat(", \"emission\": ").concat(em ? "true" : "false")
   if (scoped) {
     mj = mj.concat(", \"capabilities\": [").concat(ir_caps_json(caps)).concat("]")
+  }
+  if (isWitOp) {
+    mj = mj.concat(", \"witnessed\": [").concat(ir_caps_json(witCaps)).concat("]")
   }
   if (isAsync) { mj = mj.concat(", \"async\": true") }
   // issue #2086: `async`, `commutative`, `idempotent` — the reference's own key

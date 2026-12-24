@@ -2274,6 +2274,28 @@ def test_native_ir_lowers_a_subscribe_replay_request(lower_to_ir):
     assert native == reference
 
 
+# `witnessed fn` / `witnessed[caps] fn` in a service (issue #1912): the other
+# bound a service operation may declare. `emission` stays false and the scope
+# rides its own `witnessed` key after `capabilities`; the native method reader
+# stopped at the word and the service's methods table came back empty.
+_WITNESSED_OP_SOURCES = {
+    "bare": """service Ops { witnessed fn run(x: Int) -> Int }
+""",
+    "scoped": """service Ops { witnessed[store] fn run(x: Int) -> Int }
+""",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_WITNESSED_OP_SOURCES))
+def test_native_ir_lowers_a_witnessed_service_operation(lower_to_ir, shape):
+    source = _WITNESSED_OP_SOURCES[shape]
+    reference = compile_source(source)["services"]
+    native = json.loads(lower_to_ir(source))["services"]
+    assert list(reference["Ops"]["methods"]) == ["run"]
+    assert "witnessed" in reference["Ops"]["methods"]["run"]
+    assert native == reference
+
+
 def test_native_ir_lowers_a_bound_witnessed_effect(lower_to_ir):
     reference = compile_source(_BOUND_WITNESSED_SOURCE)["components"][0]
     native = json.loads(lower_to_ir(_BOUND_WITNESSED_SOURCE))["components"][0]
