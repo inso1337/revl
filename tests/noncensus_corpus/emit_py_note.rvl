@@ -1,7 +1,8 @@
 // issue #3504: `note(...)` in test bodies, the `note` step and the
 // `REVL_NOTES` / `_revl_note` prelude only a noting module carries. A
 // one-argument note, a labelled one, and one nested in an `if` arm (the
-// prelude's walk into a nested block). It sits beside emit_py_corpus/
+// prelude's walk into a nested block). It sits in tests/noncensus_corpus/
+// because it is an emitter-oracle document, not a breadth program, and
 // because selfhost/lower.rvl does not lower `note`.
 
 fn double(n: Int) -> Int {

@@ -250,7 +250,7 @@ CORPUS = [
     "../emit_py_activation_fail.rvl",
     # issue #3504: `note(...)` in test bodies: the `note` step and the
     # `REVL_NOTES` / `_revl_note` prelude only a noting module carries.
-    "../emit_py_note.rvl",
+    "../../noncensus_corpus/emit_py_note.rvl",
     # item 391: the await-seed (item 92), the async-coloured timer (item 170)
     # and destructuring `let` (item 179), each refused by name before:
     #   async_colour.rvl - coloured `async def` fns awaiting each other, an

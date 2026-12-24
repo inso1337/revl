@@ -7878,6 +7878,16 @@ def _note_step(stmt, lower, filename: str, type_env: dict, types: dict) -> dict:
     return {"step": "note", "label": label, "value": lower(value_expr),
             "file": filename or "", "line": getattr(stmt, "line", 0) or 0}
 
+def _expr_stmt_step(stmt, scope, callables, alias_fns, filename, type_env, types) -> dict:
+    """An expression statement in a pure body: a `note(...)` call in a test
+    becomes a `note` step (issue #3504), anything else an `expr` step."""
+    def lower(e):
+        return _lower_pure_expr(e, scope, callables, alias_fns, filename, type_env, types)
+    if _is_note_call(stmt.expr, scope, callables):
+        return _note_step(stmt, lower, filename, type_env, types)
+    infer_ast(stmt.expr, type_env, types, filename)
+    return {"step": "expr", "expr": lower(stmt.expr)}
+
 def _sink(errors: list | None, error: RevlError) -> None:
     """Record `error` in the collect-all sink, or raise it when there is none
     (issue #3969). A direct caller with no sink keeps today's first-error
@@ -8147,13 +8157,8 @@ def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: l
             _lower_pure_stmt(s, inner_scope, callables, alias_fns, inner_body, filename, inner_type_env, types, expected_return)
         body.append({"step": "for", "bind": _predeclared_mangle(stmt.bind),
                      "iterable": iterable, "body": inner_body})
-    elif isinstance(stmt, ExprStmt) and _is_note_call(stmt.expr, scope, callables):
-        body.append(_note_step(stmt, lambda e: _lower_pure_expr(
-            e, scope, callables, alias_fns, filename, type_env, types),
-            filename, type_env, types))
     elif isinstance(stmt, ExprStmt):
-        infer_ast(stmt.expr, type_env, types, filename)
-        body.append({"step": "expr", "expr": _lower_pure_expr(stmt.expr, scope, callables, alias_fns, filename, type_env, types)})
+        body.append(_expr_stmt_step(stmt, scope, callables, alias_fns, filename, type_env, types))
     elif isinstance(stmt, AssertStmt):
         _bool_cond(stmt.expr, type_env, types, filename, "assert")
         body.extend(_assert_steps(

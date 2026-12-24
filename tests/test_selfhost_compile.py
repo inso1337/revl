@@ -675,7 +675,7 @@ LOWER_GAP_DOCS: dict[str, tuple[str, ...]] = {
         # the `note` step and the `REVL_NOTES` prelude byte-exact from the
         # reference IR; selfhost/lower.rvl does not lower `note` yet, so the
         # fully-native chain emits the document without them.
-        "../emit_py_note.rvl",
+        "../../noncensus_corpus/emit_py_note.rvl",
     ),
     "ts": (
         # (issue #2317: `block_arm_records.rvl` left this list. A block match

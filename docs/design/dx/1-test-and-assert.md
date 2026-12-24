@@ -328,7 +328,7 @@ refusal points at a service effect, which nobody declares for a one-off probe.
 
 **Surface.**
 
-```revl sketch
+```revl
 test "probe" {
   let status = 200
   note("status", status)
