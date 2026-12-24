@@ -1,5 +1,5 @@
 // A WAL record with no integer seq settles nothing: read as a seq, it would
-// settle an emission effect that has none either (issue #2231). CI runs this in
+// settle an emission effect that has none either (issues #2231, #2246). CI runs this in
 // the `backend-python` job, with the other `revl recover` tests:
 //
 //     backends/python/.venv/bin/python -m revl test tests/rvl/recover_seqless.rvl
@@ -8,29 +8,32 @@ use "../../stdlib/str.rvl" { contains }
 use "./cli.rvl" { revl }
 
 // What the WAL readers answer about JSON records: the settled seqs, the flushed
-// seqs, how many deferred emissions were flushed and how many are owed.
+// seqs, how many deferred emissions were flushed and how many are owed, the
+// crossings `unresolved_crossings` finds and how many calls recover finds open.
 extern pure fn read(records: Str) -> Str = @py {
   import json
+  from revl.recover_binding import _open_calls
   from revl.recovery import _deferral_crosscheck
-  from revl.wal import seqs_of, settled_seqs
+  from revl.wal import seqs_of, settled_seqs, unresolved_crossings
   records = json.loads(records)
   out = _deferral_crosscheck(records)
   return json.dumps([sorted(settled_seqs(records)), sorted(seqs_of(records, ("flushed",))),
-                     len(out["flushed"]), len(out["owed"])])
+                     len(out["flushed"]), len(out["owed"]),
+                     unresolved_crossings(records), len(_open_calls(records))])
 }
 
 test "a settling record needs an integer seq" {
   assert read(`[{"record": "emission-complete"}, {"record": "operator-resolved", "seq": "3"},
-    {"record": "emission-complete", "seq": 4}]`) == "[[4], [], 0, 0]"
+    {"record": "emission-complete", "seq": 4}]`) == "[[4], [], 0, 0, [], 0]"
 }
 
 test "a bool seq is not seq one" {
-  assert read(`[{"record": "emission-complete", "seq": true}, {"record": "flushed", "seq": true}]`) == "[[], [], 0, 0]"
+  assert read(`[{"record": "emission-complete", "seq": true}, {"record": "flushed", "seq": true}]`) == "[[], [], 0, 0, [], 0]"
 }
 
 test "a flushed record with no seq does not flush a deferred emission with none" {
   assert read(`[{"record": "deferred-emission", "call": {"receiver": "s", "method": "m", "args": []}},
-    {"record": "commit-approved"}, {"record": "flushed"}]`) == "[[], [], 0, 1]"
+    {"record": "commit-approved"}, {"record": "flushed"}]`) == "[[], [], 0, 1, [{\"kind\": \"deferred-emission\", \"seq\": null}], 1]"
 }
 
 test "`revl recover` still owes an emission whose completion names no seq" {

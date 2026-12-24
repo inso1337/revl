@@ -686,11 +686,8 @@ def boot_providers(ir: dict, module: Any, keys: set, config: dict, *,
     booted = _provider_closure(ir, keys - set(lost))
     if not booted:
         return None, [], {}
-
-    class _Checked(Session):
-        def _admit_host_config(self, ir: dict, config: Optional[dict]) -> dict:
-            return ir   # `_unbootable` has asked
-    session = _Checked()
+    session = Session()
+    session._admit_host_config = lambda ir, _config: ir   # `_unbootable` has asked
     try:
         session.load(_sub_composition(ir, booted), config)
     except Exception as error:

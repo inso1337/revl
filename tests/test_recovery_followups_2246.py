@@ -10,9 +10,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "backends" / "python"))
 import replay  # noqa: E402
 import runtime  # noqa: E402
-from revl.recover_binding import _open_calls  # noqa: E402
 from revl.recovery import recover  # noqa: E402
-from revl.wal import unresolved_crossings  # noqa: E402
 
 try:  # noqa: SIM105
     import cordis  # noqa: F401
@@ -111,7 +109,7 @@ def test_cli_pre_check_still_exits_1_with_one_line(tmp_path, capsys):
     assert len(err) == 1 and "Traceback" not in err[0]
 
 
-# --- seq guard coverage at the sites #2245 touched ---------------------------
+# --- seq guard: the rest is in tests/rvl/recover_seqless.rvl ---------------------------
 
 def test_reissue_deferred_seqless_flushed_does_not_settle_a_seqless_descriptor(
         tmp_path):
@@ -120,20 +118,6 @@ def test_reissue_deferred_seqless_flushed_does_not_settle_a_seqless_descriptor(
     outcome = runtime.reissue_deferred(
         object(), str(wal), [{"record": "deferred-emission", "call": _CALL}])
     assert outcome == {None: "unresolved"}
-
-
-def test_unresolved_crossings_seqless_flushed_leaves_a_deferred_emission_owed():
-    records = [{"record": "deferred-emission", "call": _CALL},
-               {"record": "commit-approved"},
-               {"record": "flushed"}]
-    assert unresolved_crossings(records) == [
-        {"kind": "deferred-emission", "seq": None}]
-
-
-def test_open_calls_seqless_flushed_does_not_close_a_seqless_descriptor():
-    records = [{"record": "deferred-emission", "call": _CALL},
-               {"record": "flushed"}]
-    assert _open_calls(records) == {None: _CALL}
 
 
 def test_recover_window_path_seqless_flushed_keeps_the_emission_owed(
