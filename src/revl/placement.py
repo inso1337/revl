@@ -3071,6 +3071,7 @@ def seam_typing(ir: dict, key_services: dict) -> dict:
         for method, spec in ((services.get(service) or {}).get("methods") or {}).items():
             spec = spec or {}
             table[method] = {
+                "names": [(p or {}).get("name") for p in spec.get("params") or []],
                 "params": [(p or {}).get("type") for p in spec.get("params") or []],
                 "returns": spec.get("returns"),
             }
@@ -4401,9 +4402,21 @@ def _estop_halt_report(record: dict, latch: str, roster: dict,
     return "\n".join(lines)
 
 
+def _placement_tables(placement: dict, ir: dict, seat_env):
+    """`(placement, config, problem)`: the tier-expanded placement and the
+    per-component config tables every spec is cut from. `seat_env` is the run's
+    `--env` step (issue #4035), or None without `--env`; it runs only on a
+    placement that expanded."""
+    placement, problem = expand_tiers(placement, [c["name"] for c in ir.get("components") or []])
+    config = placement.get("config") or {}
+    if seat_env and not problem:
+        config, problem = seat_env(ir, config)
+    return placement, config, problem
+
+
 def run_placement(files, placement_path: str, once: bool = False,
                   estop_latch: str | None = None, wal: str | None = None,
-                  providers: str | None = None) -> int:
+                  providers: str | None = None, seat_env=None) -> int:
     # item 443: the operator E-Stop. `--estop-latch FILE` (or the ambient
     # REVL_ESTOP_LATCH) arms it; UNARMED is the default, and a placement that
     # never arms one runs byte-identically to the pre-443 conductor — no
@@ -4438,12 +4451,11 @@ def run_placement(files, placement_path: str, once: bool = False,
     # `[processes]` topology (one process per distinct tier). A classic
     # `[processes]` manifest is returned unchanged, so everything below runs
     # identically and is byte-identical for existing placements.
-    placement, tier_err = expand_tiers(placement, [c["name"] for c in ir.get("components") or []])
-    if tier_err:
-        print(f"error: {tier_err}", file=sys.stderr)
+    placement, config, problem = _placement_tables(placement, ir, seat_env)
+    if problem:
+        print(f"error: {problem}", file=sys.stderr)
         return 1
     processes = placement.get("processes") or {}
-    config = placement.get("config") or {}
     # composition-wide seam-deadline default; a process may override it, and a
     # process may set per-operation deadlines (docs/seam-deadlines.md).
     default_deadline = placement.get("seam_deadline", DEFAULT_SEAM_DEADLINE)

@@ -51,6 +51,7 @@ from .refusal import refusals
 from . import lifecycle
 from . import diagnostics
 from . import taint
+from . import _run_outcome
 from . import why_runtime
 from ._run_backends import KNOWN_BACKENDS, RUNNABLE_BACKENDS  # noqa: F401 - re-exported
 
@@ -471,6 +472,32 @@ def _merge_env(ir: dict, env: dict, config: dict) -> dict:
     merged[boot["name"]] = {**(merged.get(boot["name"]) or {}), **env}
     return merged
 
+
+
+def _env_seating(env_path: str | None):
+    """The `--env` step of a placement run (issue #4035), or None without
+    `--env`. The step is `(ir, config) -> (config, problem)`: the values are
+    checked and seated in the boot component's table as the single-process run
+    does it. Every spec the conductor cuts (boot and swap) takes only its own
+    components' tables from that map, so the values reach the process hosting
+    the boot component and no other. The placement's own `[config.<boot>]`
+    table is not a second door once `--env` is given: rule 1 refuses the pair."""
+    if not env_path:
+        return None
+
+    def seat(ir: dict, config: dict) -> tuple[dict, str | None]:
+        try:
+            env = _load_env(env_path)
+        except RevlError as exc:
+            return config, str(exc)
+        except OSError as exc:
+            return config, f"cannot read config: {exc}"
+        problem = _env_contract_problem(ir, env, config)
+        if problem:
+            return config, problem
+        return _merge_env(ir, env, config), None
+
+    return seat
 
 
 def _required_config_problem(ir: dict, config: dict) -> str | None:
@@ -1499,6 +1526,9 @@ class _Driver:
         # (at boot or at teardown), in transition order, so the run's exit
         # code can say the composition failed and name them.
         self._failed_fibers: list[str] = []
+        # issue #4128: components left PENDING behind a FAILED one -> the
+        # failed component(s) each waits on.
+        self._blocked: dict[str, list[str]] = {}
 
     # -- backwards replay (docs/replay.md) ---------------------------------
 
@@ -2261,6 +2291,21 @@ class _Driver:
         # the `_revl_transport_fault` marker and only when the named provider is
         # live, so a run with no such fault is byte-identical.
         await self._withdraw_transport_faulted()
+        self._note_blocked()
+
+    def _note_blocked(self) -> None:
+        """Issue #4128: remember the components PENDING behind a FAILED one.
+        Read once a load has settled, because teardown (or a withdrawal)
+        disposes the waiting fibers and the state is gone. Each load replaces
+        the last one's answer, so a reload that fixed it is not still named."""
+        self._blocked = {}
+        states = {name: self.FiberState(fiber.state).name
+                  for name, fiber in self.fibers.items()}
+        failed = [name for name, state in states.items() if state == "FAILED"]
+        if failed:
+            self._blocked = _run_outcome.waits_on_failed(
+                self.ir, failed,
+                [name for name, state in states.items() if state == "PENDING"])
 
     def _arm_liveness_monitor(self) -> None:
         """Create and start the production silence observer for the generation
@@ -2934,12 +2979,11 @@ class _Driver:
         FAILED (at boot or at teardown) or an inverse that failed to replay is
         not a success -- the caller reads the exit code as exactly that, so
         return nonzero and name what failed on stderr (the `cause` line above
-        already carries the error itself)."""
+        already carries the error itself). A component left PENDING behind a
+        FAILED one is named with it (issue #4128)."""
         if not self._failed_fibers and not self._compensation_residue:
             return 0
-        problems = []
-        if self._failed_fibers:
-            problems.append("component(s) FAILED: " + ", ".join(self._failed_fibers))
+        problems = _run_outcome.describe(self._failed_fibers, self._blocked)
         if self._compensation_residue:
             names = sorted({r.get("component") for r in self._compensation_residue
                             if isinstance(r, dict) and r.get("component")})
@@ -3028,8 +3072,10 @@ class _Driver:
         print("== load composition ==")
         await self._load(self.ir, module)
         paths = [Path(f).resolve() for f in files]
-        print(f"\n== watching {', '.join(p.name for p in paths)} — edit a source; Ctrl-C to quit ==")
+        # read before the line below says the watch is on, so an edit made as
+        # soon as it is printed is seen
         seen = {p: p.stat().st_mtime_ns for p in paths if p.exists()}
+        print(f"\n== watching {', '.join(p.name for p in paths)} — edit a source; Ctrl-C to quit ==")
         loop = asyncio.get_running_loop()
         stop = asyncio.Event()
         try:
@@ -3504,7 +3550,8 @@ def run_command(args, hold_once: bool = False) -> int:
                              once=getattr(args, "once", False),
                              estop_latch=getattr(args, "estop_latch", None),
                              wal=getattr(args, "wal", None),
-                             providers=getattr(args, "providers", None))
+                             providers=getattr(args, "providers", None),
+                             seat_env=_env_seating(getattr(args, "env", None)))
 
     backend = getattr(args, "backend", "py")
     if backend not in KNOWN_BACKENDS:
