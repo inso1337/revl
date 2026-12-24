@@ -1859,6 +1859,14 @@ class CeilingUnmetered(RuntimeError):
 
     def __init__(self, capability: str) -> None:
         self.capability = capability
+        # issue #2845: no minimal edit is known (the path is not an activation
+        # at all), so the refusal says so rather than omitting `repair`.
+        self.repair = {
+            "target": f"the crossing of `{capability}` outside an activation",
+            "known": False,
+            "reason": ("a declared ceiling is metered per activation, and "
+                       "this crossing has no activation frame to count it"),
+        }
         super().__init__(
             f"declared ceiling on `{capability}` was reached outside an "
             f"activation, so it cannot be metered")

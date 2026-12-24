@@ -345,6 +345,20 @@ def test_every_ceiling_kind_names_its_unit_in_the_repair(kind, unit):
     assert "spent 9 against 4" in error.repair["reason"]
 
 
+def test_an_unmetered_refusal_says_no_repair_is_known():
+    """Issue #2845: a crossing outside any activation has no minimal edit, so
+    the refusal carries `repair` with `known: false` instead of omitting it."""
+    root = Context()
+    with pytest.raises(runtime_mod.CeilingUnmetered) as caught:
+        runtime_mod.extern_emit(root, "call", lambda x: 0, ("a",),
+                                caps=("net(calls=1)",))
+    repair = caught.value.repair
+    assert repair["known"] is False
+    assert "edit" not in repair and "command" not in repair
+    assert "net(calls=1)" in repair["target"]
+    assert "per activation" in repair["reason"]
+
+
 # ---------------------------------------------------------------------------
 # size - the canonical payload bytes, accumulated per activation
 # ---------------------------------------------------------------------------
