@@ -88,8 +88,6 @@
 
 ["reason", "legacy-invalid-comparison-spelling-paths-is-cmp-op", "Legacy/invalid comparison spelling paths: is_cmp_op retains ===/!== aliases, py_bin_op translates them plus raw / and % and returns empty for unknown ops. Canonical source uses ==/!=; arithmetic /,% dispatch specialized semantics before the generic mapper. arith/branches exercise the canonical comparisons and arithmetic, not invented frontend spellings."]
 
-["function", "legacy-invalid-comparison-spelling-paths-is-cmp-op", "is_cmp_op", 2, 2]
-
 ["function", "legacy-invalid-comparison-spelling-paths-is-cmp-op", "py_bin_op", 5, 5]
 
 ["reason", "lifecycle-step-marker-item-391-lifecycle-step-answers", "Lifecycle-step marker (item 391): lifecycle_step answers a step kind it does not know with `<<UNSUPPORTED-LIFECYCLE-STEP:...>>`. The frontend emits only the seven kinds it renders, so no document reaches it; the reference's matching branch is a `# pragma: no cover` raise."]
@@ -130,9 +128,7 @@
 
 ["function", "owned-map-set-computed-key-order-inplace-stmts", "inplace_stmts", 1, 1]
 
-["reason", "py-port-int32-shift-and-builtin-fallbacks", "`cbin`'s Int32 shift arms (`>>` with a masked count and `<<` wrapped to 32 bits, #3866) and its plain-operator fallback, and `py_render_builtin`'s `has` on a non-map receiver and its unsupported-builtin marker. No py corpus document shifts an Int32 or calls those builtin shapes."]
-
-["function", "py-port-int32-shift-and-builtin-fallbacks", "cbin", 3, 3]
+["reason", "py-port-int32-shift-and-builtin-fallbacks", "`py_render_builtin`'s `has` on a non-map receiver and its unsupported-builtin marker. No py corpus document calls those builtin shapes."]
 
 ["function", "py-port-int32-shift-and-builtin-fallbacks", "py_render_builtin", 2, 2]
 
