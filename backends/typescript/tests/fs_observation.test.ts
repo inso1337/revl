@@ -173,7 +173,8 @@ describe('the jail is unchanged', () => {
     // `readTextConfined` (issue #3456) are the unpinned content reads behind
     // `read_bytes` / `read_text`.
     expect([...READ_HELPERS]).toEqual(['lexistsConfined', 'isDirConfined',
-      'readPinnedConfined', 'readBytesConfined', 'readTextConfined'])
+      'readPinnedConfined', 'readBytesConfined', 'readTextConfined',
+      'sameFileIdentity', 'pathRelation'])
   })
 
   it('exposes no write primitive on the observation surface', () => {
