@@ -43,7 +43,7 @@ import json
 import os
 import tempfile
 
-from ._paths import backends_root
+from ._paths import backends_root, relpath_or_abs
 from .unit_cache import compiler_digest, has_sources
 
 #: Bumped whenever the entry layout below changes.
@@ -288,7 +288,7 @@ def _backend_digest(backend: str) -> str:
         dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
         for name in sorted(filenames):
             path = os.path.join(dirpath, name)
-            rel = os.path.relpath(path, root)
+            rel = relpath_or_abs(path, root)
             try:
                 size = os.path.getsize(path)
                 digest.update(rel.encode("utf-8") + b"\0"
