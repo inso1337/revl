@@ -19786,6 +19786,13 @@ fn fb_one(ts: List[Token], i: Int, hi: Int, al: Map[Str, Str]) -> FbStepR {
   if (t.kind == "kw" && t.text == "assert") {
     let r = expr_at(ts, i + 1)
     if (is_bad(r.e) || r.i <= i + 1) { return { step: fb_bail(), i: hi } }
+    // `assert cond, msg`: the optional `Str` message after a comma, evaluated
+    // only on failure; the scan steps over it so the statement ends after it
+    if (atk(ts, r.i, ",")) {
+      let m = expr_at(ts, r.i + 1)
+      if (is_bad(m.e) || m.i <= r.i + 1) { return { step: fb_bail(), i: hi } }
+      return { step: fb_step7("assert", "", false, t.line, r.e, "", ""), i: m.i }
+    }
     return { step: fb_step7("assert", "", false, t.line, r.e, "", ""), i: r.i }
   }
   if (t.kind == "kw" && (t.text == "break" || t.text == "continue")) {
@@ -24548,7 +24555,13 @@ fn sg_fstmt(ts: List[Token], i: Int, loops: Int, in_arm: Bool) -> SgR {
     return sg_fbody(ts, c.i + 1, loops + 1, in_arm)
   }
   if (atw(ts, i, "for")) { return sg_ffor(ts, i, loops, in_arm) }
-  if (atw(ts, i, "assert")) { return sg_sub(ts, i + 1) }
+  if (atw(ts, i, "assert")) {
+    // `assert cond, msg`: the optional `Str` message after a comma
+    let c = sg_sub(ts, i + 1)
+    if (c.i < 0) { return c }
+    if (atk(ts, c.i, ",")) { return sg_sub(ts, c.i + 1) }
+    return c
+  }
   if (atw(ts, i, "break") || atw(ts, i, "continue")) {
     if (loops > 0) { return sg_ok(i + 1) }
     if (in_arm) {
@@ -36180,7 +36193,7 @@ fn split_and_chain(e: Expr) -> List[Expr] {
 // what the caller's JSON puts after `:` and `,`: "" in a fn or plain test
 // body, " " in a lifecycle body.
 fn lir_assert_steps(ts: List[Token], at: Int, hi: Int, e: Expr, env: List[Bind],
-                    al: Map[Str, Str], sp: Str) -> Str {
+                    al: Map[Str, Str], sp: Str, msg: Str) -> Str {
   let t = tkc(ts, at)
   let ops = split_and_chain(e)
   let spans = and_spans(ts, e, at + 1, hi)
@@ -36199,6 +36212,8 @@ fn lir_assert_steps(ts: List[Token], at: Int, hi: Int, e: Expr, env: List[Bind],
       one = one.concat(n).concat("\"operand\"").concat(c)
         .concat(jstr(span_text(ts, spans[2 * k], spans[2 * k + 1])))
     }
+    // `assert cond, msg`: every split step carries the lowered message
+    if (msg != "") { one = one.concat(n).concat("\"message\"").concat(c).concat(msg) }
     one = one.concat("}")
     js = js == "" ? one : js.concat(n).concat(one)
     k += 1
@@ -36322,7 +36337,13 @@ fn lir_one_stmt(ts: List[Token], i: Int, hi: Int, env: List[Bind],
   if (t.kind == "kw" && t.text == "assert") {
     let r = expr_at(ts, i + 1)
     if (is_bad(r.e) || r.i <= i + 1) { return mk_one("", env, muts, hi) }
-    return mk_one(lir_assert_steps(ts, i, r.i, r.e, env, al, ""), env, muts, r.i)
+    // `assert cond, msg`: the optional `Str` message after a comma
+    if (atk(ts, r.i, ",")) {
+      let m = expr_at(ts, r.i + 1)
+      if (is_bad(m.e) || m.i <= r.i + 1) { return mk_one("", env, muts, hi) }
+      return mk_one(lir_assert_steps(ts, i, r.i, r.e, env, al, "", lir_expr(m.e, env, al)), env, muts, m.i)
+    }
+    return mk_one(lir_assert_steps(ts, i, r.i, r.e, env, al, "", ""), env, muts, r.i)
   }
   // item 379 / 391: bare loop control. Additive step kinds, no payload but a
   // `line` for diagnostics (the reference `_lower_pure_stmt` carries `line` on
@@ -38276,7 +38297,13 @@ fn lir_life_step(ts: List[Token], i: Int, hi: Int, env: List[Bind],
     }
     let r = expr_at(ts, i + 1)
     if (is_bad(r.e) || r.i <= i + 1) { return life_fail(env) }
-    return life_step(lir_assert_steps(ts, i, r.i, r.e, env, al, " "), r.i, env)
+    // `assert cond, msg`: the optional `Str` message after a comma
+    if (atk(ts, r.i, ",")) {
+      let m = expr_at(ts, r.i + 1)
+      if (is_bad(m.e) || m.i <= r.i + 1) { return life_fail(env) }
+      return life_step(lir_assert_steps(ts, i, r.i, r.e, env, al, " ", lir_expr(m.e, env, al)), m.i, env)
+    }
+    return life_step(lir_assert_steps(ts, i, r.i, r.e, env, al, " ", ""), r.i, env)
   }
   return life_fail(env)
 }

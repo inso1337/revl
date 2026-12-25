@@ -4574,9 +4574,10 @@ def _v3_stmt(node: dict, ctx: _Ctx, out: list[str], indent: int, *, test_mode: b
             # collided with a `let r = …` in scope: `const l = r, r = …` read the
             # block's own not-yet-initialised `r` (ReferenceError, finding #39).
             out.append(f"{pad}{{ const $revl_l = {left}, $revl_r = {right};")
+            msg = _ts_assert_message(node, ctx, f"revlEq($revl_l, $revl_r) === {want}")
             out.append(f"{pad}  expect(revlEq($revl_l, $revl_r), {shown} + "
                        f'"\\n  left  = " + revlShow($revl_l) + '
-                       f'"\\n  right = " + revlShow($revl_r)).toBe({want}) }}')
+                       f'"\\n  right = " + revlShow($revl_r){msg}).toBe({want}) }}')
         elif expr.get("kind") == "bin" and expr.get("op") in (
                 "==", "===", "!=", "!==", "<", ">", "<=", ">="):
             op = _TS_V3_BIN_OPS[expr["op"]]
@@ -4596,6 +4597,7 @@ def _v3_stmt(node: dict, ctx: _Ctx, out: list[str], indent: int, *, test_mode: b
                     condition = f"!{condition}"
             values = ('"\\n  left  = " + revlShow($revl_l) + '
                       '"\\n  right = " + revlShow($revl_r)')
+            values += _ts_assert_message(node, ctx, condition)
             # item 143: `$`-sigil temporaries can't collide with a user binding.
             out.append(f"{pad}{{ const $revl_l = {left}, $revl_r = {right};")
             if test_mode:
@@ -4610,13 +4612,36 @@ def _v3_stmt(node: dict, ctx: _Ctx, out: list[str], indent: int, *, test_mode: b
         else:
             rendered = _expr(expr, ctx)
             shown = json.dumps(_assert_head(node, node.get("source") or rendered))
-            if test_mode:
+            if node.get("message") is not None:
+                # bind the condition once so the message guard does not
+                # evaluate it a second time
+                msg = _ts_assert_message(node, ctx, "$revl_c")
+                if test_mode:
+                    out.append(f"{pad}{{ const $revl_c = {rendered}; "
+                               f"expect($revl_c, {shown}{msg}).toBeTruthy() }}")
+                else:
+                    out.append(f"{pad}{{ const $revl_c = {rendered}; "
+                               f"if (!($revl_c)) throw new Error({shown}{msg}) }}")
+            elif test_mode:
                 out.append(f"{pad}expect({rendered}, {shown}).toBeTruthy()")
             else:
                 out.append(f"{pad}if (!({rendered})) throw new Error({shown})")
     else:
         raise EmitError(f"unsupported fn statement step {step!r}")
 
+
+def _ts_assert_message(node: dict, ctx, holds: str) -> str:
+    """`assert cond, msg`: a JS expression appending the author's message to
+    the failure text, or empty when the step has none. `holds` is a JS
+    expression over already-bound temporaries that is true when the check
+    passed; the message is guarded by it, so it is evaluated only on failure
+    even inside an eagerly-evaluated `expect(..., message)` argument.
+    """
+    message = node.get("message")
+    if message is None:
+        return ""
+    return (f' + (({holds}) ? "" : "\\n  message: " + ('
+            f'{_expr(message, ctx)}))')
 
 _TS_INT_ARITH = {
     "div_trunc": "revlDivTrunc",

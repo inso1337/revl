@@ -7336,7 +7336,7 @@ def _lower_lifecycle_body(decl: TestDecl, program: Program, services: dict, file
                     hint="the lifecycle assertion is `assert no_residue` (§7.1); anything else "
                          "after `assert` is a Bool expression over this test's `let` bindings",
                 )
-            _bool_cond(expr, type_env, types, filename, "assert")
+            _assert_types(stmt, expr, type_env, types, filename)
             body.extend(_assert_steps(
                 stmt,
                 lambda operand: _lower_pure_expr(operand, scope, callables, {},
@@ -7443,6 +7443,21 @@ def _bool_cond(expr, type_env: dict, types: dict, filename: str, where: str) -> 
     if t is not None and t != "Bool":
         raise mismatch(filename, getattr(expr, "line", 0), f"`{where}` condition", "Bool", t)
 
+
+def _assert_types(stmt, cond, type_env: dict, types: dict, filename: str) -> None:
+    """`assert cond[, msg]`: the condition is a `Bool`, and the optional message
+    a `Str`, checked at compile time even though it is evaluated only when the
+    condition is false."""
+    _bool_cond(cond, type_env, types, filename, "assert")
+    message = getattr(stmt, "message", None)
+    if message is None:
+        return
+    if pin_hole(message, "Str", filename, "`assert` message"):
+        return
+    t = infer_ast(message, type_env, types, filename)
+    if t is not None and t != "Str":
+        raise mismatch(filename, getattr(message, "line", 0) or getattr(stmt, "line", 0),
+                       "`assert` message", "Str", t)
 
 # ------------------------------------- item 485: `List` index bounds (#938)
 #
@@ -7760,7 +7775,8 @@ def _lower_try_return(stmt, scope: dict, callables: set, alias_fns: dict,
 
 
 def _assert_step(stmt, lowered: dict, filename: str,
-                 operand: str | None = None) -> dict:
+                 operand: str | None = None,
+                 message: dict | None = None) -> dict:
     """The `assert` step, carrying where and what the author wrote.
 
     `file`/`line`/`source` are additive: the emitters that predate them fall
@@ -7774,6 +7790,10 @@ def _assert_step(stmt, lowered: dict, filename: str,
             "source": getattr(stmt, "source", "")}
     if operand is not None:
         step["operand"] = operand
+    if message is not None:
+        # `assert cond, msg`: a lowered `Str` expression the emitters evaluate
+        # only on the failure path and print with the failure
+        step["message"] = message
     return step
 
 
@@ -7790,8 +7810,10 @@ def _assert_steps(stmt, lower, filename: str) -> list:
     operands = _split_and_chain(stmt.expr)
     texts = getattr(stmt, "operands", None) or []
     named = len(operands) > 1 and len(texts) == len(operands)
+    message = getattr(stmt, "message", None)
     return [_assert_step(stmt, lower(operand), filename,
-                         texts[k] if named else None)
+                         texts[k] if named else None,
+                         lower(message) if message is not None else None)
             for k, operand in enumerate(operands)]
 
 
@@ -8076,7 +8098,7 @@ def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: l
         infer_ast(stmt.expr, type_env, types, filename)
         body.append({"step": "expr", "expr": _lower_pure_expr(stmt.expr, scope, callables, alias_fns, filename, type_env, types)})
     elif isinstance(stmt, AssertStmt):
-        _bool_cond(stmt.expr, type_env, types, filename, "assert")
+        _assert_types(stmt, stmt.expr, type_env, types, filename)
         body.extend(_assert_steps(
             stmt,
             lambda operand: _lower_pure_expr(operand, scope, callables, alias_fns,
@@ -12348,7 +12370,15 @@ def _lower_component_setup_stmt(stmt, env: Env, scope: dict[str, str], callables
         assert_t = _sweep(expr, stmt.line)
         if assert_t is not None and assert_t != "Bool":
             raise mismatch(filename, stmt.line, "`assert`", "Bool", assert_t)
-        out.append(_assert_step(stmt, expr, filename))
+        message = None
+        if getattr(stmt, "message", None) is not None:
+            # `assert cond, msg` in effect-block setup: the same `Str` message
+            message = _lower_component_pure_expr(stmt.message, env, scope, callables,
+                                                 pure_only=True)
+            message_t = _sweep(message, stmt.line)
+            if message_t is not None and message_t != "Str":
+                raise mismatch(filename, stmt.line, "`assert` message", "Str", message_t)
+        out.append(_assert_step(stmt, expr, filename, None, message))
     else:
         raise RevlError(filename, getattr(stmt, "line", 0),
                         "unsupported statement in effect block setup",

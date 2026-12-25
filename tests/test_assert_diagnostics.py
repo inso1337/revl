@@ -174,3 +174,95 @@ def test_typescript_equality_asserts_through_revl_equality():
     # a non-equality comparison keeps the truthy form rather than guessing a
     # matcher for every operator
     assert "toBeTruthy()" in emitted
+
+# `assert cond, msg`: a second `Str` operand, evaluated only when the
+# condition is false and printed with the failure.
+MESSAGE_SOURCE = """
+fn code() -> Int { return 1 }
+fn stderr() -> Str { return "boom: no such file" }
+test "assert with a message" {
+  assert code() == 0, "the command failed"
+}
+test "computed message" {
+  assert code() == 0, `failed: ${stderr()}`
+}
+test "bare with message" {
+  let ok = code() == 0
+  assert ok, stderr()
+}
+test "chain with message" {
+  assert code() == 1 && code() == 2, "second half"
+}
+test "message not evaluated on success" {
+  assert code() == 1, ["only"][code()]
+}
+"""
+
+def test_issue_repro_assert_message_is_printed_on_failure():
+    """The issue's exact repro now parses, fails, and prints its message."""
+    tests = _run_python_tests(
+        'fn code() -> Int { return 1 }\n'
+        'test "assert with a message" {\n'
+        '  assert code() == 0, "the command failed"\n'
+        '}\n')
+    with pytest.raises(AssertionError) as failure:
+        tests["assert with a message"]()
+    out = str(failure.value)
+    assert ":3: assert code() == 0" in out, out
+    assert "left  = 1" in out and "right = 0" in out, out
+    assert "message: the command failed" in out, out
+    # the message is not part of the shown source text
+    assert '== 0, "the command failed"' not in out, out
+
+def test_python_assert_message_variants():
+    tests = _run_python_tests(MESSAGE_SOURCE)
+    for name, needle in (("assert with a message", "message: the command failed"),
+                         ("computed message", "message: failed: boom: no such file"),
+                         ("bare with message", "message: boom: no such file"),
+                         ("chain with message", "message: second half")):
+        with pytest.raises(AssertionError) as failure:
+            tests[name]()
+        assert needle in str(failure.value), (name, str(failure.value))
+    with pytest.raises(AssertionError) as failure:
+        tests["chain with message"]()
+    assert "failed: code() == 2" in str(failure.value)
+
+def test_python_assert_message_is_not_evaluated_when_the_assert_holds():
+    """The message would fault (index out of range) if it were evaluated."""
+    _run_python_tests(MESSAGE_SOURCE)["message not evaluated on success"]()
+
+def test_assert_message_must_be_a_str():
+    with pytest.raises(Exception, match="Str"):
+        compile_source('test "t" { assert 1 == 2, 3 }\n', "msg.rvl")
+
+def test_assert_step_carries_the_message_only_when_written():
+    ir = compile_source(MESSAGE_SOURCE, "msg.rvl")
+    steps = {t["name"]: [s for s in t["body"] if s["step"] == "assert"]
+             for t in ir["tests"]}
+    assert steps["assert with a message"][0]["source"] == "code() == 0"
+    assert "message" in steps["assert with a message"][0]
+    assert all("message" in s for s in steps["chain with message"])
+    plain = compile_source('test "p" { assert 1 == 1 }\n', "p.rvl")
+    assert all("message" not in s for t in plain["tests"] for s in t["body"])
+
+LIFECYCLE_MESSAGE_SOURCE = """
+service Box { fn n() -> Int }
+component BoxC provides box: Box {
+  provide box { fn n() = 1 }
+}
+lifecycle test "life" {
+  load BoxC
+  let k = call box.n()
+  assert k == 2, "box returned the wrong count"
+}
+"""
+
+def test_python_lifecycle_assert_carries_its_message():
+    emitted = _emit("python", LIFECYCLE_MESSAGE_SOURCE)
+    assert "box returned the wrong count" in emitted, emitted
+    assert "message: " in emitted, emitted
+
+def test_typescript_assert_carries_its_message():
+    emitted = _emit("typescript", MESSAGE_SOURCE)
+    assert '"the command failed"' in emitted, emitted
+    assert "message: " in emitted, emitted

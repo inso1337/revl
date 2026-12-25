@@ -982,6 +982,15 @@ fn assert_head(node: Any, text: Str) -> Str {
   return `${where}: assert ${text}${tail}`
 }
 
+// `_assert_message_suffix`: `assert cond, msg` appends the author's `Str`
+// message in Python's own assert message operand, which Python evaluates
+// only when the condition is false. Empty when the step carries none.
+fn assert_message_suffix(node: Any) -> Str {
+  let msg = value_field_or(node, "message", "")
+  if (value_kind(msg) == "str") { return "" }
+  return ` + '\\n  message: ' + (${expr(msg)})`
+}
+
 // -------------------------------------------------------------- statements
 // `_emit_assert`: bind each side of a comparison once and report both values.
 // `prefix` goes before the head (the lifecycle driver's `lifecycle test ...: `).
@@ -999,14 +1008,14 @@ fn emit_assert(node: Any, indent: Int, prefix: Str) -> List[Str] {
     out = out.push(line(indent, `_revl_rhs = ${right}`))
     var source = value_str(value_field_or(node, "source", ""))
     if (source == "") { source = `${left} ${pop} ${right}` }
-    let shown = py_repr(prefix.concat(assert_head(node, source)))
+    let shown = py_repr(prefix.concat(assert_head(node, source))).concat(assert_message_suffix(node))
     out = out.push(line(indent, `assert _revl_lhs ${pop} _revl_rhs, ${shown} + '\\n  left  = ' + repr(_revl_lhs) + '\\n  right = ' + repr(_revl_rhs)`))
     return out
   }
   let rendered = expr(ex)
   var source = value_str(value_field_or(node, "source", ""))
   if (source == "") { source = rendered }
-  out = out.push(line(indent, `assert ${rendered}, ${py_repr(prefix.concat(assert_head(node, source)))}`))
+  out = out.push(line(indent, `assert ${rendered}, ${py_repr(prefix.concat(assert_head(node, source)))}${assert_message_suffix(node)}`))
   return out
 }
 
