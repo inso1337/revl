@@ -1649,6 +1649,12 @@ NAMED_REFUSALS = [
     ("emit_rust_refusals/unpinned_generic_variant.rvl",
      "has no type argument for T",
      "<<UNSUPPORTED-GENERIC-VARIANT-UNBOUND:Nn>>"),
+    # functional record update on an applied generic base: the frontend admits
+    # it (issue #3844), but `Box[Int]` is an application, not a declared type,
+    # so the reference resolves no fields and refuses by name; the port marks.
+    ("emit_rust_refusals/record_update_unresolved_base.rvl",
+     "needs the base's declared record type",
+     "<<UNSUPPORTED-record_update>>"),
 ]
 
 
