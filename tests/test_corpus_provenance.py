@@ -383,3 +383,118 @@ def test_the_report_does_not_call_the_generation_axis_human():
     text = tool.report({"c": ["a.rvl"]}, prov)
     assert "loop-authored at or after generation 1" in text
     assert "authorship: documents a person is declared to have typed" in text
+
+
+# ------------------------------------------------- the case axis (issue #3424)
+
+
+def test_document_cases_counts_each_top_level_case(tmp_path):
+    """A document counts once per top-level case, and the kind is part of the
+    id, so a `test` and a `prop test` of one name stay distinct cases."""
+    tool = _tool()
+    doc = tmp_path / "doc.rvl"
+    doc.write_text(
+        '// a comment line, not a case\n'
+        'fn a() -> Int { return 1 }\n'
+        'pub fn b() -> Int { return 2 }\n'
+        'test "t" { assert 1 == 1 }\n'
+        'prop test "p" (x: Int) { assert x == x }\n'
+        'fault test "f" for C { fail at step 1 }\n',
+        encoding="utf-8")
+    assert tool.document_cases("doc.rvl", root=tmp_path) == [
+        "doc.rvl::fn a", "doc.rvl::fn b", "doc.rvl::test t",
+        "doc.rvl::prop test p", "doc.rvl::fault test f"]
+    # An id with no file, and a document with no case, count once as themselves.
+    assert tool.document_cases("oracle-accept:x", root=tmp_path) == [
+        "oracle-accept:x"]
+    assert tool.document_cases("missing.rvl", root=tmp_path) == ["missing.rvl"]
+    empty = tmp_path / "empty.rvl"
+    empty.write_text("// only a comment\n", encoding="utf-8")
+    assert tool.document_cases("empty.rvl", root=tmp_path) == ["empty.rvl"]
+
+
+def test_a_case_takes_its_own_generation_then_its_documents():
+    """The per-case override (issue #3424): a case the manifest names takes
+    that generation, any other case of a document takes the document's, and a
+    case of an undeclared document is undeclared through it."""
+    tool = _tool()
+    prov = _manifest({"1": ["doc.rvl"], "0": ["doc.rvl::fn b"]}, {})
+    assert prov.generation("doc.rvl::fn a") == 1
+    assert prov.generation("doc.rvl::fn b") == 0
+    assert prov.generation("doc.rvl") == 1
+    assert prov.generation("other.rvl::fn a") == tool.UNDECLARED
+
+
+def test_a_case_appended_to_a_loop_authored_document_moves_the_share(
+        tmp_path, monkeypatch):
+    """Issue #3424's done condition, at the gate itself. A hand-written case
+    appended to a loop-authored document counts through its document, so
+    appending it moves the measured share and the gate still fires; a manifest
+    line for the case records its own generation and moves the share back."""
+    tool = _tool()
+    monkeypatch.setattr(tool, "ROOT", tmp_path)
+    doc = tmp_path / "doc.rvl"
+    doc.write_text("fn a() -> Int { return 1 }\n", encoding="utf-8")
+    corpora = {"c": ["doc.rvl"]}
+    prov = _manifest({"1": ["doc.rvl"]}, {"c": 50})
+
+    problems = tool.check(corpora, prov)
+    assert any(p.startswith("BELOW FLOOR c:") and "(1 of 1" in p
+               for p in problems), problems
+
+    doc.write_text("fn a() -> Int { return 1 }\n"
+                   "fn b() -> Int { return 2 }\n", encoding="utf-8")
+    problems = tool.check(corpora, prov)
+    assert any(p.startswith("BELOW FLOOR c:") and "0.0% independent" in p
+               and "(2 of 2" in p for p in problems), problems
+
+    prov = _manifest({"1": ["doc.rvl"], "0": ["doc.rvl::fn b"]}, {"c": 50})
+    assert tool.check(corpora, prov) == []
+
+
+def test_an_undeclared_document_is_reported_once_not_per_case(
+        tmp_path, monkeypatch):
+    """The fail-closed arm keeps its shape under case counting: an undeclared
+    document is named once, not once per case it holds."""
+    tool = _tool()
+    monkeypatch.setattr(tool, "ROOT", tmp_path)
+    (tmp_path / "doc.rvl").write_text(
+        "fn a() -> Int { return 1 }\nfn b() -> Int { return 2 }\n",
+        encoding="utf-8")
+    prov = _manifest({}, {"c": 0})
+    problems = tool.check({"c": ["doc.rvl"]}, prov)
+    undeclared = [p for p in problems if p.startswith("UNDECLARED")]
+    assert len(undeclared) == 1, problems
+    assert "in c: doc.rvl --" in undeclared[0], problems
+    assert "::" not in undeclared[0], problems
+
+
+def test_write_keeps_a_declared_case_line(tmp_path, monkeypatch):
+    """`--write` never declares a case by itself, and a case line already in
+    the manifest survives a rewrite while its case is still in the document."""
+    tool = _tool()
+    monkeypatch.setattr(tool, "ROOT", tmp_path)
+    (tmp_path / "doc.rvl").write_text(
+        "fn a() -> Int { return 1 }\nfn b() -> Int { return 2 }\n",
+        encoding="utf-8")
+    prov = _manifest({"1": ["doc.rvl"], "0": ["doc.rvl::fn b"]}, {"c": 50})
+    out = tmp_path / "m.json"
+    tool.write({"c": ["doc.rvl"]}, prov, 3, path=out)
+    generations = json.loads(out.read_text(encoding="utf-8"))["generations"]
+    assert generations == {"0": ["doc.rvl::fn b"], "1": ["doc.rvl"]}
+
+
+def test_the_moved_go_cases_sit_in_their_own_document():
+    """Issue #3424's second half, on the real tree: the #3286 `spell` case is
+    out of the generation-1 `to_char.rvl` and in `reserved_builtins.rvl`,
+    declared pre-loop, so the gate measures it as its own case."""
+    tool = _tool()
+    prov = tool.Provenance.load()
+    moved = tool.document_cases(
+        "tests/fixtures/emit_go_corpus/reserved_builtins.rvl")
+    assert moved == ["tests/fixtures/emit_go_corpus/"
+                     "reserved_builtins.rvl::fn spell"]
+    assert prov.generation(moved[0]) == 0
+    to_char = tool.document_cases("tests/fixtures/emit_go_corpus/to_char.rvl")
+    assert all("spell" not in case for case in to_char)
+    assert prov.generation("tests/fixtures/emit_go_corpus/to_char.rvl") == 1

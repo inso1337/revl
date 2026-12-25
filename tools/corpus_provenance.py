@@ -187,27 +187,32 @@ UNDECLARED = "undeclared"
 FLOOR_SINCE = 1
 
 # The separator between a document's id and one case inside it. A case id is
-# `<document>::fn <name>` or `<document>::test <name>`, and the manifest may name
-# one under a generation of its own (issue #3424): a case whose generation
+# `<document>::fn <name>` or `<document>::test <name>` (with the kind,
+# `prop test` or `fault test`, when the block has one), and the manifest may
+# name one under a generation of its own (issue #3424): a case whose generation
 # differs from its document's is recorded where it sits, instead of the whole
 # document being one unit that a case appended to it cannot move.
 CASE_SEP = "::"
 
 # A case is a top-level `fn` (with or without `pub`) or a top-level `test`,
 # `prop test` or `fault test` block, written at the start of its line, which is
-# how every scoring document in the tree spells one.
+# how every scoring document in the tree spells one. The kind is part of the
+# case id, so a `test` and a `prop test` of one name in one document stay
+# distinct cases.
 _CASE_LINE = re.compile(
     r'^(?:pub\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)'
-    r'|^(?:prop\s+|fault\s+)?test\s+"([^"]*)"')
+    r'|^(?:(prop|fault)\s+)?test\s+"([^"]*)"')
 
 
-def document_cases(case_id: str, root: Path = ROOT) -> list[str]:
+def document_cases(case_id: str, root: Path | None = None) -> list[str]:
     """The case ids the floor counts for one corpus entry.
 
     A `.rvl` document on disk counts once per top-level `fn` or test block, so
     a case appended to a document moves the measured share by one case. An
     entry with no file (an oracle program written inline) or a document with
-    no such case counts once, as itself."""
+    no such case counts once, as itself. `root` defaults to the repository
+    root, resolved at call time so a test can point it at a temporary tree."""
+    root = ROOT if root is None else root
     path = root / case_id
     if case_id.endswith(".rvl") and path.is_file():
         names = []
@@ -218,13 +223,14 @@ def document_cases(case_id: str, root: Path = ROOT) -> list[str]:
             if match.group(1) is not None:
                 names.append(f"fn {match.group(1)}")
             else:
-                names.append(f"test {match.group(2)}")
+                kind = f"{match.group(2)} " if match.group(2) else ""
+                names.append(f"{kind}test {match.group(3)}")
         if names:
             return [f"{case_id}{CASE_SEP}{name}" for name in names]
     return [case_id]
 
 
-def counted_cases(case_ids, root: Path = ROOT) -> list[str]:
+def counted_cases(case_ids, root: Path | None = None) -> list[str]:
     """Every case the floor counts for a corpus: each entry expanded by
     `document_cases`, in order."""
     return [case for case_id in case_ids
