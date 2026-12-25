@@ -235,7 +235,7 @@ use "./lexer.rvl" { Token, lex_src, lex_src_at, mk_tok, tok_reline }
 use "./parser.rvl" { Expr, ParamN, InitN, ArmN, PartN, CallN, FieldN,
                     is_bad, expr_at, params_at, fn_params_at, param_defaults_at, ParamDflt,
                     type_at, nesting_limit,
-                    is_record_key, unesc, ArrowN, BinN, UnN, IndexN, IfN, MatchN }
+                    is_record_key, unesc }
 // The shared type-SPELLING algebra (docs/design/457-selfhost-type-layer.md
 // §3.1, slice T1). It is a leaf module with no AST dependency and its own
 // differential oracle against `src/revl/typecheck.py`, so the refusing walk
