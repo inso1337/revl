@@ -8962,12 +8962,30 @@ def test_the_non_function_call_guard_stays_admitted_where_the_reference_does(
     _agree(admit, src)
 
 
-# Known gap, G6: a call inside a template interpolation is one template token
-# to the gate's scan, so it is not seen. The reference names the first test's
-# `other` (line 5); the gate reads that test as clean and names the second
-# test's `pick` (line 10). Both refuse with G6; only the reported declaration
-# differs. The row pins the refusal on both sides and records the difference,
-# so a fix that closes the gap, or one that turns it into an admit, shows here.
+# Self-host gate G6, the component walk: three shapes where the gate used to
+# decide differently from the reference, each now decided identically — same
+# guarantee tag, same sentence, same line. The reference walks the AST, so it
+# sees every call and every binder; the gate's token scan sees fewer of both,
+# and the three shapes were where that difference changed the VERDICT rather
+# than only its text:
+#
+#   1. an earlier declaration the scan cannot read (an `=>` body, a statement
+#      the body reader stops at) used to END the walk, silencing every later
+#      declaration — the bypass direction. The walk now passes over an
+#      undecidable declaration, as it already did between module `fn`s, and a
+#      later decided declaration is still refused.
+#   2. a call inside a template interpolation (`${...}`) was invisible (the
+#      template is one token), so a declaration whose only call was there read
+#      as clean and the refusal named a later binder with the wrong name and
+#      line. Each body is now re-parsed as the full expression the reference
+#      re-parses and walked for bare-name callees.
+#   3. an effect acquisition in a provide method (`let h = effect pick(…)`,
+#      with or without `undo`, or the bare statement form) bailed the body
+#      reader, hid every later binder, and let a later phase answer G4 where
+#      the reference says G6. The statement is now read whole.
+#
+# Every case asserts the reference draws exactly one refusal and that the
+# gate's `admit_all` row equals it as (line, tag, message).
 _G6_INTERPOLATED_CALL = """
 fn pick(fallback: Str) -> Str { return fallback }
 fn other(fallback: Str) -> Str { return fallback }
@@ -8984,12 +9002,259 @@ test "second in source" {
 """
 
 
-def test_a_call_inside_an_interpolation_is_a_known_g6_line_gap(admit):
-    tag, msg = _ref(_G6_INTERPOLATED_CALL)
-    assert tag == "G6" and msg.startswith("`other` is bound here"), (tag, msg)
-    got = admit(_G6_INTERPOLATED_CALL)
-    assert got.startswith("G6|`pick` is bound here"), (
-        f"gate {got!r}: the known gap names `pick`; both sides must refuse G6")
+def _one_row(admit_all, src):
+    """The gate's single refusal as (line, tag, message), parsed from
+    `admit_all`'s "<line>|<tag>|<msg>" row (rows join on the two characters
+    \\n, as `_parse_admit_all` documents)."""
+    rows = [r for r in admit_all(src).split("\\n") if r]
+    assert len(rows) == 1, f"expected one refusal row, got {rows!r}"
+    line, tag, msg = rows[0].split("|", 2)
+    return (int(line), tag, msg)
+
+
+_G6_WALK_PARITY = [
+    # ---- shape 1: the walk passes over an undecidable earlier declaration.
+    # The first component trips the gate's fences (a method parameter named
+    # `pick` occurs outside the method bodies, and an arrow sits in a body)
+    # while the reference walks past it — a method parameter is not a binder
+    # to its scan — and refuses at the later test. The gate used to end the
+    # walk at the first component and admit the program.
+    ("shape 1: an undecidable earlier component does not stop the walk at a later test", """
+service Labeler { fn label() -> Str }
+fn pick(fallback: Str) -> Str { return fallback }
+component First provides labeler: Labeler {
+  provide labeler {
+    fn label(pick: Str) -> Str {
+      let g = (x: Str) => x
+      return g(pick)
+    }
+    fn other() -> Str { return pick("a") }
+  }
+}
+test "later" {
+  let first = pick("b")
+  let pick = first
+  assert pick == "b"
+}
+"""),
+    # the same continue, component to component (distinct provide keys keep a
+    # G2 out of the program).
+    ("shape 1: an undecidable earlier component does not stop the walk at a later component", """
+service Labeler { fn label() -> Str }
+service Other { fn other() -> Str }
+fn pick(fallback: Str) -> Str { return fallback }
+component First provides labeler: Labeler {
+  provide labeler {
+    fn label(pick: Str) -> Str {
+      let g = (x: Str) => x
+      return g(pick)
+    }
+    fn other() -> Str { return pick("a") }
+  }
+}
+component Second provides other: Other {
+  provide other {
+    fn other() -> Str {
+      let first = pick("b")
+      let pick = first
+      return pick
+    }
+  }
+}
+"""),
+    # and across the module-fn/component boundary: the earlier `fn` trips the
+    # `=>` fence while the reference finds nothing ambiguous in it (the
+    # record FIELD `pick` is not a binder), and the gate used to silence the
+    # later component's refusal behind its fns-settled gate.
+    ("shape 1: an undecidable earlier fn does not silence a later component", """
+service Labeler { fn label() -> Str }
+fn pick(fallback: Str) -> Str { return fallback }
+fn first() -> Str {
+  let g = (x: Str) => x
+  let r = { pick: "a" }
+  return pick(g("b"))
+}
+component Picker provides labeler: Labeler {
+  provide labeler {
+    fn label() -> Str {
+      let first = pick("b")
+      let pick = first
+      return pick
+    }
+  }
+}
+"""),
+    # ---- shape 2: a call inside a template interpolation is seen. The first
+    # test's only call of `other` is inside `${...}`; the reference names its
+    # `let other` binder and the gate used to read the test as clean and name
+    # the second test's `pick` instead.
+    ("shape 2: a call inside an interpolation names the right binder (tests)",
+     _G6_INTERPOLATED_CALL),
+    ("shape 2: a call inside an interpolation names the right binder (fn)", """
+fn pick(fallback: Str) -> Str { return fallback }
+fn f() -> Str {
+  let pick = "a"
+  return `${pick("c")}`
+}
+"""),
+    ("shape 2: a call inside an interpolation names the right binder (component)", """
+service Labeler { fn label() -> Str }
+fn pick(fallback: Str) -> Str { return fallback }
+component Picker provides labeler: Labeler {
+  provide labeler {
+    fn label() -> Str {
+      let pick = "a"
+      return `${pick("c")}`
+    }
+  }
+}
+"""),
+    # a module `fn` PARAMETER is a binder to the reference's scan, reported on
+    # its own line.
+    ("shape 2: a call inside an interpolation names a parameter binder", """
+fn pick(fallback: Str) -> Str { return fallback }
+fn f(pick: (Str) -> Str) -> Str {
+  return `${pick("c")}`
+}
+"""),
+    # a nested template is one token inside the outer body; the call is still
+    # seen.
+    ("shape 2: a call inside a nested template is seen", """
+fn pick(fallback: Str) -> Str { return fallback }
+fn f() -> Str {
+  let pick = "a"
+  return `${`${pick("c")}`}`
+}
+"""),
+    # a match inside an interpolation: the arm HEAD is a pattern, not a call,
+    # and the real call in the arm body is seen.
+    ("shape 2: a call in a match arm inside an interpolation is seen", """
+fn pick(fallback: Str) -> Str { return fallback }
+fn Wrap(n: Int) -> Int { return n }
+fn f(o: Opt[Int]) -> Str {
+  let pick = "a"
+  return `${match o { Some(v) => pick("c"), None => "n" }}`
+}
+"""),
+    # an arrow inside an interpolation: the call in its body is seen.
+    ("shape 2: a call in an arrow body inside an interpolation is seen", """
+fn pick(fallback: Str) -> Str { return fallback }
+fn f() -> Str {
+  let pick = "a"
+  return `${(x: Str) => pick(x)}`
+}
+"""),
+    # ---- shape 3: an effect acquisition in a provide method is read whole,
+    # so the shadowing refusal fires ahead of the phase that used to answer
+    # G4 ("only `spawn` may be acquired inside a provide-method body").
+    ("shape 3: an effect let in a provide method refuses G6 ahead of G4", """
+service Labeler { fn label() -> Str }
+fn pick(fallback: Str) -> Str { return fallback }
+component Picker provides labeler: Labeler {
+  provide labeler {
+    fn label() -> Str {
+      let h = effect pick("b")
+      let pick = h
+      return pick
+    }
+  }
+}
+"""),
+    ("shape 3: an effect let with an undo clause refuses G6 ahead of G4", """
+service Labeler { fn label() -> Str }
+fn pick(fallback: Str) -> Str { return fallback }
+component Picker provides labeler: Labeler {
+  provide labeler {
+    fn label() -> Str {
+      let h = effect pick("b") undo h
+      let pick = h
+      return pick
+    }
+  }
+}
+"""),
+    ("shape 3: a bare effect statement in a provide method refuses G6", """
+service Labeler { fn label() -> Str }
+fn pick(fallback: Str) -> Str { return fallback }
+component Picker provides labeler: Labeler {
+  provide labeler {
+    fn label() -> Str {
+      effect pick("b")
+      let pick = "a"
+      return pick
+    }
+  }
+}
+"""),
+    # control: the same effect let with no shadowing binder keeps the G4 the
+    # reference draws — reading the statement whole must not fire G6 on it.
+    ("shape 3 control: an effect let with no shadowing keeps the reference's G4", """
+service Labeler { fn label() -> Str }
+fn pick(fallback: Str) -> Str { return fallback }
+component Picker provides labeler: Labeler {
+  provide labeler {
+    fn label() -> Str {
+      let h = effect pick("b")
+      return h
+    }
+  }
+}
+"""),
+]
+
+
+@pytest.mark.parametrize("name,src", _G6_WALK_PARITY,
+                         ids=[n for n, _ in _G6_WALK_PARITY])
+def test_the_g6_component_walk_matches_the_reference_line_for_line(
+        admit_all, name, src):
+    """Each shape above once decided differently from the reference; now the
+    gate's single refusal row equals the reference's own (line, tag, message).
+    The reference tag is asserted through `_ref_all` first, so a program whose
+    only reference refusal is some other rule cannot pass as a witness."""
+    ref_all = _ref_all(src)
+    assert len(ref_all) == 1, f"corpus bug: {name} draws {ref_all!r}"
+    ref_tag, ref_msg = _ref(src)
+    assert _one_row(admit_all, src) == (ref_all[0][0], ref_tag, ref_msg)
+
+
+# Shape 1's accepted consequence, pinned so it cannot silently turn into an
+# admit: when the PASSED-OVER declaration is itself ambiguous, the reference
+# names it (line 10) and the gate names the later decided one (line 19). Both
+# refuse with G6; only the reported declaration differs. Raising no objection
+# at all would be the bypass direction.
+_G6_PASSED_OVER_AMBIGUOUS = """
+service Labeler { fn label() -> Str }
+service Other { fn other() -> Str }
+fn pick(fallback: Str) -> Str { return fallback }
+component First provides labeler: Labeler {
+  provide labeler {
+    fn label() -> Str {
+      let g = (x: Str) => x
+      let first = pick("b")
+      let pick = first
+      return pick
+    }
+  }
+}
+component Second provides other: Other {
+  provide other {
+    fn other() -> Str {
+      let first = pick("b")
+      let pick = first
+      return pick
+    }
+  }
+}
+"""
+
+
+def test_a_passed_over_ambiguous_declaration_still_refuses_g6_on_both_sides(
+        admit, admit_all):
+    ref_tag, ref_msg = _ref(_G6_PASSED_OVER_AMBIGUOUS)
+    assert ref_tag == "G6" and ref_msg.startswith("`pick` is bound here")
+    row = _one_row(admit_all, _G6_PASSED_OVER_AMBIGUOUS)
+    assert row[1] == "G6" and row[2].startswith("`pick` is bound here"), row
+    assert admit(_G6_PASSED_OVER_AMBIGUOUS).startswith("G6|")
 
 
 @pytest.mark.parametrize("case", _2544_G6_OWNED_PROGRAMS,
