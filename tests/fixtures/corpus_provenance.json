@@ -1385,6 +1385,7 @@
    "stdlib/bytes.rvl",
    "stdlib/channel.rvl",
    "stdlib/net.rvl",
+   "stdlib/regex.rvl",
    "stdlib/result.rvl",
    "stdlib/socket.rvl",
    "stdlib/wire.rvl",

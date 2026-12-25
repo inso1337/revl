@@ -1,0 +1,560 @@
+// The revl stdlib REGEX module: regular expressions over a portable subset.
+//
+// The stdlib had no pattern matching on text beyond `contains`, `split` and
+// fixed prefixes, so a port of `re.search(r'value="([0-9a-f]{64})"', page)`
+// became a hand-written scanner per pattern, each one new code that could be
+// wrong in its own way. This module is one matcher for all of them.
+//
+// ----------------------------------------------------------------- tier status
+// Every function here is PURE revl: no host body and no host regex engine. The
+// pattern is compiled to a small instruction program and run by a Pike VM
+// written over the base `Str`/`List` surface, so a pattern answers the same on
+// every tier: no tier can disagree because its host engine reads a pattern
+// differently. The VM runs in time linear in the input for a given pattern
+// (no backtracking blow-up). tests/test_regex_stdlib.py runs one fixed table of
+// patterns and inputs on every tier: py, ts, go and wasm always, rust and java
+// under REVL_CROSS_TIER_SLOW=1 (cargo and javac are slow).
+//
+// ------------------------------------------------------------------ the subset
+//   literals        any character that is not special stands for itself
+//   .               any character except LF (code 10)
+//   [abc] [a-z]     a class, with ranges; [^...] negates it. A `-` first or
+//                   last is literal. \\d \\w \\s may appear inside a class.
+//                   An empty class `[]` is refused (write a literal ] as \\]).
+//   \\d \\w \\s       ASCII digit [0-9], word [A-Za-z0-9_], space [ \\t\\n\\r\\f\\v]
+//   \\D \\W \\S       their negations (outside a class only)
+//   \\t \\n \\r \\f \\v  tab, LF, CR, FF, VT
+//   \\<punct>        an escaped punctuation character is literal: \\. \\( \\{ \\\\
+//   ^ $             the start and the end of the whole string only (no
+//                   multiline mode; `$` does not match before a final LF)
+//   * + ?           greedy repeats
+//   {n} {n,} {n,m}  counted repeats, each count at most 1000
+//   (...)           a capturing group, numbered by its opening parenthesis
+//   (?:...)         a non-capturing group
+//   a|b             alternation, tried left to right (the first alternative
+//                   that leads to a match wins, as in Python)
+//
+// Refused, so that no pattern can mean different things on different hosts:
+// backreferences, lookaround, lazy and possessive repeats, flags, named groups,
+// \\b \\A \\z, any other escaped letter or digit, a `{` that does not start a
+// counted repeat, and a repeat of nothing, of an anchor or of a repeat.
+// `regex_check` says why; the other functions answer as for "no match".
+//
+// Positions are code-point indices, the same ones `Str.slice` takes.
+//
+// Import with a named `use`:
+//
+//     use "stdlib/regex.rvl" { regex_match, regex_find, regex_find_all,
+//                              regex_check, RegexMatch }
+
+// One match: the matched text, its [start, end) span, and the text of each
+// capturing group in order (`""` for a group that did not take part).
+pub type RegexMatch = { text: Str, start: Int, end: Int, groups: List[Str] }
+
+// ------------------------------------------------------------------ program
+// op: 0 char `a`, 1 any but LF, 2 class (`cls` as lo,hi pairs, `neg`),
+// 3 split (try pc+a, then pc+b), 4 jump pc+a, 5 save position in slot `a`,
+// 6 start of string, 7 end of string, 8 match. Jumps are RELATIVE, so a
+// fragment can be copied (a counted repeat) without relocating it.
+type Inst = { op: Int, a: Int, b: Int, neg: Bool, cls: List[Int] }
+
+type Frag = { ok: Bool, err: Str, prog: List[Inst], pos: Int, groups: Int }
+
+type Prog = { ok: Bool, err: Str, prog: List[Inst], groups: Int }
+
+type Item = { ok: Bool, err: Str, code: Int, cls: List[Int], pos: Int }
+
+type Num = { value: Int, pos: Int, digits: Int }
+
+type VmThread = { pc: Int, caps: List[Int] }
+
+type Gen = { threads: List[VmThread], seen: List[Int] }
+
+type Found = { ok: Bool, caps: List[Int] }
+
+fn max_prog() -> Int { return 20000 }
+
+fn max_count() -> Int { return 1000 }
+
+fn inst(op: Int, a: Int, b: Int) -> Inst {
+  return { op: op, a: a, b: b, neg: false, cls: [] }
+}
+
+fn class_inst(cls: List[Int], neg: Bool) -> Inst {
+  return { op: 2, a: 0, b: 0, neg: neg, cls: cls }
+}
+
+fn cat_inst(x: List[Inst], y: List[Inst]) -> List[Inst] {
+  var out: List[Inst] = []
+  for (v of x) { out = out.push(v) }
+  for (v of y) { out = out.push(v) }
+  return out
+}
+
+fn ok_frag(prog: List[Inst], pos: Int, groups: Int) -> Frag {
+  return { ok: true, err: "", prog: prog, pos: pos, groups: groups }
+}
+
+fn bad_frag(msg: Str, pos: Int) -> Frag {
+  let m = "regex: ".concat(msg).concat(" at offset ").concat(pos.to_str())
+  return { ok: false, err: m, prog: [], pos: pos, groups: 0 }
+}
+
+// ------------------------------------------------------------- combinators
+fn alt2(f: List[Inst], g: List[Inst]) -> List[Inst] {
+  var out = cat_inst([inst(3, 1, f.length() + 2)], f)
+  out = out.push(inst(4, g.length() + 1, 0))
+  return cat_inst(out, g)
+}
+
+fn star(f: List[Inst]) -> List[Inst] {
+  var out = cat_inst([inst(3, 1, f.length() + 2)], f)
+  return out.push(inst(4, 0 - (f.length() + 1), 0))
+}
+
+fn plus(f: List[Inst]) -> List[Inst] {
+  return f.push(inst(3, 0 - f.length(), 1))
+}
+
+fn quest(f: List[Inst]) -> List[Inst] {
+  return cat_inst([inst(3, 1, f.length() + 1)], f)
+}
+
+// `f{lo,hi}`, `hi < 0` meaning unbounded. The optional tail nests as
+// (f(f(f)?)?)? so a shorter count is never reached two ways.
+fn repeat(f: List[Inst], lo: Int, hi: Int) -> List[Inst] {
+  var out: List[Inst] = []
+  var k = 0
+  while (k < lo) {
+    out = cat_inst(out, f)
+    k += 1
+  }
+  if (hi < 0) { return cat_inst(out, star(f)) }
+  var tail: List[Inst] = []
+  k = hi - lo
+  while (k > 0) {
+    tail = quest(cat_inst(f, tail))
+    k -= 1
+  }
+  return cat_inst(out, tail)
+}
+
+// ------------------------------------------------------------------- escapes
+// The literal code an escape `\\e` stands for, or -1 when it is outside the
+// subset (an ASCII letter or digit other than the five control escapes).
+fn escape_literal(e: Int) -> Int {
+  if (e == 116) { return 9 }
+  if (e == 110) { return 10 }
+  if (e == 114) { return 13 }
+  if (e == 102) { return 12 }
+  if (e == 118) { return 11 }
+  if (e >= 48 && e <= 57) { return 0 - 1 }
+  if (e >= 65 && e <= 90) { return 0 - 1 }
+  if (e >= 97 && e <= 122) { return 0 - 1 }
+  return e
+}
+
+// The ranges of a lower-case shorthand: d, w or s.
+fn shorthand(e: Int) -> List[Int] {
+  if (e == 100) { return [48, 57] }
+  if (e == 119) { return [48, 57, 65, 90, 95, 95, 97, 122] }
+  return [9, 13, 32, 32]
+}
+
+fn is_short(e: Int) -> Bool { return e == 100 || e == 119 || e == 115 }
+
+fn is_neg_short(e: Int) -> Bool { return e == 68 || e == 87 || e == 83 }
+
+fn is_repeat_ch(c: Int) -> Bool { return c == 42 || c == 43 || c == 63 || c == 123 }
+
+fn bad_escape() -> Str {
+  return "an escape outside the subset (no backreferences or word boundaries; escape only punctuation)"
+}
+
+// ------------------------------------------------------------------- parser
+fn parse_alt(p: Str, pos: Int, groups: Int) -> Frag {
+  var f = parse_seq(p, pos, groups)
+  if (!f.ok) { return f }
+  while (f.pos < p.length() && p.charCodeAt(f.pos) == 124) {
+    let g = parse_seq(p, f.pos + 1, f.groups)
+    if (!g.ok) { return g }
+    let prog = alt2(f.prog, g.prog)
+    if (prog.length() > max_prog()) { return bad_frag("the pattern is too large", g.pos) }
+    f = ok_frag(prog, g.pos, g.groups)
+  }
+  return f
+}
+
+fn parse_seq(p: Str, pos: Int, groups: Int) -> Frag {
+  var prog: List[Inst] = []
+  var i = pos
+  var gs = groups
+  let n = p.length()
+  while (i < n && p.charCodeAt(i) != 124 && p.charCodeAt(i) != 41) {
+    let a = parse_atom(p, i, gs)
+    if (!a.ok) { return a }
+    let q = parse_quant(p, a)
+    if (!q.ok) { return q }
+    prog = cat_inst(prog, q.prog)
+    if (prog.length() > max_prog()) { return bad_frag("the pattern is too large", q.pos) }
+    i = q.pos
+    gs = q.groups
+  }
+  return ok_frag(prog, i, gs)
+}
+
+fn parse_atom(p: Str, i: Int, gs: Int) -> Frag {
+  let c = p.charCodeAt(i)
+  if (c == 40) { return parse_group(p, i, gs) }
+  if (c == 91) { return parse_class(p, i, gs) }
+  if (c == 46) { return ok_frag([inst(1, 0, 0)], i + 1, gs) }
+  if (c == 94) { return ok_frag([inst(6, 0, 0)], i + 1, gs) }
+  if (c == 36) { return ok_frag([inst(7, 0, 0)], i + 1, gs) }
+  if (is_repeat_ch(c)) { return bad_frag("nothing to repeat", i) }
+  if (c != 92) { return ok_frag([inst(0, c, 0)], i + 1, gs) }
+  if (i + 1 >= p.length()) { return bad_frag("a pattern cannot end in a lone backslash", i) }
+  let e = p.charCodeAt(i + 1)
+  if (is_short(e)) { return ok_frag([class_inst(shorthand(e), false)], i + 2, gs) }
+  if (is_neg_short(e)) { return ok_frag([class_inst(shorthand(e + 32), true)], i + 2, gs) }
+  let lit = escape_literal(e)
+  if (lit < 0) { return bad_frag(bad_escape(), i) }
+  return ok_frag([inst(0, lit, 0)], i + 2, gs)
+}
+
+fn parse_group(p: Str, i: Int, gs: Int) -> Frag {
+  let n = p.length()
+  var j = i + 1
+  var capture = true
+  if (j < n && p.charCodeAt(j) == 63) {
+    if (j + 1 < n && p.charCodeAt(j + 1) == 58) {
+      capture = false
+      j += 2
+    } else {
+      return bad_frag("only the (?: group is in the subset (no lookaround, flags or named groups)", i)
+    }
+  }
+  var k = gs
+  if (capture) { k = gs + 1 }
+  let inner = parse_alt(p, j, k)
+  if (!inner.ok) { return inner }
+  if (inner.pos >= n || p.charCodeAt(inner.pos) != 41) {
+    return bad_frag("a group is missing its closing parenthesis", i)
+  }
+  if (!capture) { return ok_frag(inner.prog, inner.pos + 1, inner.groups) }
+  var prog = cat_inst([inst(5, 2 * k, 0)], inner.prog)
+  prog = prog.push(inst(5, 2 * k + 1, 0))
+  return ok_frag(prog, inner.pos + 1, inner.groups)
+}
+
+fn item_err(msg: Str, pos: Int) -> Item {
+  return { ok: false, err: msg, code: 0, cls: [], pos: pos }
+}
+
+// One class member at `j`: a character (`code`, maybe escaped) or a shorthand
+// (`code` -1 and its ranges in `cls`).
+fn class_item(p: Str, j: Int) -> Item {
+  let c = p.charCodeAt(j)
+  if (c != 92) { return { ok: true, err: "", code: c, cls: [], pos: j + 1 } }
+  if (j + 1 >= p.length()) { return item_err("a pattern cannot end in a lone backslash", j) }
+  let e = p.charCodeAt(j + 1)
+  if (is_short(e)) { return { ok: true, err: "", code: 0 - 1, cls: shorthand(e), pos: j + 2 } }
+  if (is_neg_short(e)) { return item_err("a negated shorthand inside a class is outside the subset", j) }
+  let lit = escape_literal(e)
+  if (lit < 0) { return item_err(bad_escape(), j) }
+  return { ok: true, err: "", code: lit, cls: [], pos: j + 2 }
+}
+
+fn parse_class(p: Str, i: Int, gs: Int) -> Frag {
+  let n = p.length()
+  var j = i + 1
+  var neg = false
+  if (j < n && p.charCodeAt(j) == 94) {
+    neg = true
+    j += 1
+  }
+  var ranges: List[Int] = []
+  var first = true
+  while (j < n) {
+    if (p.charCodeAt(j) == 93) {
+      if (first) { return bad_frag("an empty class (escape a literal closing bracket)", i) }
+      return ok_frag([class_inst(ranges, neg)], j + 1, gs)
+    }
+    first = false
+    let a = class_item(p, j)
+    if (!a.ok) { return bad_frag(a.err, a.pos) }
+    j = a.pos
+    let dash = j + 1 < n && p.charCodeAt(j) == 45 && p.charCodeAt(j + 1) != 93
+    if (a.code < 0) {
+      if (dash) { return bad_frag("a class range cannot start at a shorthand", j) }
+      for (r of a.cls) { ranges = ranges.push(r) }
+    } else if (dash) {
+      let b = class_item(p, j + 1)
+      if (!b.ok) { return bad_frag(b.err, b.pos) }
+      if (b.code < 0) { return bad_frag("a class range cannot end at a shorthand", j) }
+      if (b.code < a.code) { return bad_frag("a class range whose end is below its start", j) }
+      ranges = ranges.push(a.code)
+      ranges = ranges.push(b.code)
+      j = b.pos
+    } else {
+      ranges = ranges.push(a.code)
+      ranges = ranges.push(a.code)
+    }
+  }
+  return bad_frag("a class is missing its closing bracket", i)
+}
+
+fn read_num(p: Str, i: Int) -> Num {
+  var j = i
+  var v = 0
+  while (j < p.length() && p.charCodeAt(j) >= 48 && p.charCodeAt(j) <= 57) {
+    if (v <= 100000) { v = v * 10 + (p.charCodeAt(j) - 48) }
+    j += 1
+  }
+  return { value: v, pos: j, digits: j - i }
+}
+
+fn is_anchor(prog: List[Inst]) -> Bool {
+  return prog.length() == 1 && (prog[0].op == 6 || prog[0].op == 7)
+}
+
+// `a` followed by `{` at `i`.
+fn parse_counted(p: Str, i: Int, a: Frag) -> Frag {
+  let n = p.length()
+  let lo = read_num(p, i + 1)
+  if (lo.digits == 0) {
+    return bad_frag("a brace must start a counted repeat {n}, {n,} or {n,m} (escape a literal brace)", i)
+  }
+  var hi = lo.value
+  var j = lo.pos
+  if (j < n && p.charCodeAt(j) == 44) {
+    let h = read_num(p, j + 1)
+    if (h.digits == 0) { hi = 0 - 1 } else { hi = h.value }
+    j = h.pos
+  }
+  if (j >= n || p.charCodeAt(j) != 125) { return bad_frag("an unclosed counted repeat", i) }
+  if (lo.value > max_count() || hi > max_count()) { return bad_frag("a repeat count above 1000", i) }
+  if (hi >= 0 && hi < lo.value) { return bad_frag("a counted repeat whose maximum is below its minimum", i) }
+  var top = hi
+  if (top < 0) { top = lo.value + 1 }
+  if ((a.prog.length() + 2) * (top + 1) > max_prog()) { return bad_frag("the pattern is too large", i) }
+  return ok_frag(repeat(a.prog, lo.value, hi), j + 1, a.groups)
+}
+
+fn parse_quant(p: Str, a: Frag) -> Frag {
+  let n = p.length()
+  let i = a.pos
+  if (i >= n) { return a }
+  let c = p.charCodeAt(i)
+  if (!is_repeat_ch(c)) { return a }
+  if (is_anchor(a.prog)) { return bad_frag("an anchor cannot be repeated", i) }
+  var q = a
+  if (c == 42) {
+    q = ok_frag(star(a.prog), i + 1, a.groups)
+  } else if (c == 43) {
+    q = ok_frag(plus(a.prog), i + 1, a.groups)
+  } else if (c == 63) {
+    q = ok_frag(quest(a.prog), i + 1, a.groups)
+  } else {
+    q = parse_counted(p, i, a)
+    if (!q.ok) { return q }
+  }
+  if (q.pos < n && is_repeat_ch(p.charCodeAt(q.pos))) {
+    return bad_frag("a repeat cannot be repeated (lazy and possessive repeats are outside the subset)", q.pos)
+  }
+  return q
+}
+
+// `full` adds an end-of-string test before the match, for `regex_match`.
+fn compile(pattern: Str, full: Bool) -> Prog {
+  let f = parse_alt(pattern, 0, 0)
+  if (!f.ok) { return { ok: false, err: f.err, prog: [], groups: 0 } }
+  if (f.pos < pattern.length()) {
+    let m = bad_frag("an unbalanced closing parenthesis", f.pos)
+    return { ok: false, err: m.err, prog: [], groups: 0 }
+  }
+  var prog = cat_inst([inst(5, 0, 0)], f.prog)
+  if (full) { prog = prog.push(inst(7, 0, 0)) }
+  prog = prog.push(inst(5, 1, 0))
+  prog = prog.push(inst(8, 0, 0))
+  return { ok: true, err: "", prog: prog, groups: f.groups }
+}
+
+// ---------------------------------------------------------------------- VM
+fn has(xs: List[Int], x: Int) -> Bool {
+  for (v of xs) {
+    if (v == x) { return true }
+  }
+  return false
+}
+
+fn set_at(xs: List[Int], k: Int, v: Int) -> List[Int] {
+  var out: List[Int] = []
+  var j = 0
+  while (j < xs.length()) {
+    if (j == k) { out = out.push(v) } else { out = out.push(xs[j]) }
+    j += 1
+  }
+  return out
+}
+
+fn in_ranges(r: List[Int], c: Int) -> Bool {
+  var k = 0
+  while (k + 1 < r.length()) {
+    if (c >= r[k] && c <= r[k + 1]) { return true }
+    k += 2
+  }
+  return false
+}
+
+fn step_ok(ins: Inst, c: Int) -> Bool {
+  if (ins.op == 0) { return c == ins.a }
+  if (ins.op == 1) { return c != 10 }
+  if (ins.op == 2) { return in_ranges(ins.cls, c) != ins.neg }
+  return false
+}
+
+// Add the thread at `pc0` to `g` at position `i`, following jumps, splits,
+// saves and anchors in priority order (an explicit stack, so a long chain of
+// optional pieces cannot exhaust a host's call stack). A pc already reached at
+// this position is not added again: that is what keeps the VM linear and makes
+// an empty loop such as (a*)* terminate.
+// A fresh thread generation: no threads yet, no pcs seen at this position.
+// Built in a return position so every tier can type the empty lists — an
+// annotated `var g: Gen = { threads: [], seen: [] }` cannot, because the
+// annotation does not flow through a record literal on the wasm tier.
+fn new_gen() -> Gen {
+  return { threads: [], seen: [] }
+}
+
+fn add(g: Gen, prog: List[Inst], pc0: Int, caps0: List[Int], i: Int, n: Int) -> Gen {
+  var threads = g.threads
+  var seen = g.seen
+  var stack: List[VmThread] = [{ pc: pc0, caps: caps0 }]
+  while (stack.length() > 0) {
+    let top = stack[stack.length() - 1]
+    stack = stack.slice(0, stack.length() - 1)
+    let pc = top.pc
+    if (!has(seen, pc)) {
+      seen = seen.push(pc)
+      let ins = prog[pc]
+      if (ins.op == 4) {
+        stack = stack.push({ pc: pc + ins.a, caps: top.caps })
+      } else if (ins.op == 3) {
+        stack = stack.push({ pc: pc + ins.b, caps: top.caps })
+        stack = stack.push({ pc: pc + ins.a, caps: top.caps })
+      } else if (ins.op == 5) {
+        stack = stack.push({ pc: pc + 1, caps: set_at(top.caps, ins.a, i) })
+      } else if (ins.op == 6) {
+        if (i == 0) { stack = stack.push({ pc: pc + 1, caps: top.caps }) }
+      } else if (ins.op == 7) {
+        if (i == n) { stack = stack.push({ pc: pc + 1, caps: top.caps }) }
+      } else {
+        threads = threads.push(top)
+      }
+    }
+  }
+  return { threads: threads, seen: seen }
+}
+
+// The leftmost match at or after `from` (only AT `from` when `anchored`).
+// With `must_advance`, an empty match at `from` itself does not count: that is
+// how `regex_find_all` steps past an empty match, as Python's `finditer` does.
+fn run(prog: List[Inst], ncaps: Int, s: Str, from: Int, anchored: Bool, must_advance: Bool) -> Found {
+  let n = s.length()
+  var fresh: List[Int] = []
+  var k = 0
+  while (k < ncaps) {
+    fresh = fresh.push(0 - 1)
+    k += 1
+  }
+  var cur: Gen = new_gen()
+  var matched = false
+  var best: List[Int] = []
+  var i = from
+  while (i <= n) {
+    if (!matched && (!anchored || i == from)) { cur = add(cur, prog, 0, fresh, i, n) }
+    if (cur.threads.length() == 0 && (matched || anchored)) { return { ok: matched, caps: best } }
+    var nxt: Gen = new_gen()
+    var code = 0 - 1
+    if (i < n) { code = s.charCodeAt(i) }
+    var t = 0
+    var stop = false
+    while (t < cur.threads.length() && !stop) {
+      let th = cur.threads[t]
+      let ins = prog[th.pc]
+      if (ins.op == 8) {
+        if (!(must_advance && i == from)) {
+          matched = true
+          best = th.caps
+          stop = true
+        }
+      } else if (i < n && step_ok(ins, code)) {
+        nxt = add(nxt, prog, th.pc + 1, th.caps, i + 1, n)
+      }
+      t += 1
+    }
+    cur = nxt
+    i += 1
+  }
+  return { ok: matched, caps: best }
+}
+
+fn to_match(s: Str, caps: List[Int], groups: Int) -> RegexMatch {
+  var gs: List[Str] = []
+  var k = 1
+  while (k <= groups) {
+    let a = caps[2 * k]
+    let b = caps[2 * k + 1]
+    if (a >= 0 && b >= a) { gs = gs.push(s.slice(a, b)) } else { gs = gs.push("") }
+    k += 1
+  }
+  return { text: s.slice(caps[0], caps[1]), start: caps[0], end: caps[1], groups: gs }
+}
+
+// ------------------------------------------------------------------- public
+// Is `pattern` inside the subset? `Ok` with its number of capturing groups, or
+// `Err` saying what is refused and at which offset.
+pub fn regex_check(pattern: Str) -> Result[Int, Str] {
+  let c = compile(pattern, false)
+  if (!c.ok) { return Err(c.err) }
+  return Ok(c.groups)
+}
+
+// Does `pattern` match the WHOLE of `s` (Python's `re.fullmatch`)? `false` for
+// a pattern outside the subset.
+pub fn regex_match(pattern: Str, s: Str) -> Bool {
+  let c = compile(pattern, true)
+  if (!c.ok) { return false }
+  return run(c.prog, 2 * c.groups + 2, s, 0, true, false).ok
+}
+
+// The leftmost match of `pattern` in `s` (Python's `re.search`), or `None`;
+// also `None` for a pattern outside the subset.
+pub fn regex_find(pattern: Str, s: Str) -> Opt[RegexMatch] {
+  let c = compile(pattern, false)
+  if (!c.ok) { return None }
+  let f = run(c.prog, 2 * c.groups + 2, s, 0, false, false)
+  if (!f.ok) { return None }
+  return Some(to_match(s, f.caps, c.groups))
+}
+
+// Every non-overlapping match, left to right (Python's `re.finditer`): an empty
+// match is kept, and the next search may not match empty at the same place.
+// `[]` for a pattern outside the subset.
+pub fn regex_find_all(pattern: Str, s: Str) -> List[RegexMatch] {
+  var out: List[RegexMatch] = []
+  let c = compile(pattern, false)
+  if (!c.ok) { return out }
+  let n = s.length()
+  var pos = 0
+  var adv = false
+  while (pos <= n) {
+    let f = run(c.prog, 2 * c.groups + 2, s, pos, false, adv)
+    if (!f.ok) { return out }
+    let m = to_match(s, f.caps, c.groups)
+    out = out.push(m)
+    adv = m.end == m.start
+    pos = m.end
+  }
+  return out
+}
