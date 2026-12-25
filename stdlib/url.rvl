@@ -1,0 +1,564 @@
+// The revl stdlib URL module — WHATWG-compatible URL splitting in PURE revl.
+//
+// ---------------------------------------------------------------- what this is
+// The stdlib has no URL parser, so every program that checks an address against
+// an allow-list cuts the authority, userinfo, host and port by hand, and gets
+// the edge cases differently each time. An address like
+// `http://evil.test@ok.example/` passed an allow-list for `ok.example` because
+// the hand-cut parser took the first `@`-separated piece as the host; `:0` was
+// read as the default port because an absent port and port 0 were conflated.
+//
+// This module is the one parser: `url_split(u)` returns the components as a
+// typed `Url` record, so an allow-list check is a field read, not 25 lines of
+// hand-cut string scanning. The userinfo is a separate field from the host (so
+// `http://evil.test@ok.example/` yields userinfo `evil.test`, host
+// `ok.example`), the port is `Opt[Int]` (absent vs explicit, 0 representable),
+// and the host keeps its `[...]` brackets for IPv6.
+//
+// ---------------------------------------------------------------- WHATWG edge cases
+// The parsing follows the WHATWG URL Standard for the cases where HTTP clients
+// disagree:
+//
+//   * TAB (U+0009), LF (U+000A) and CR (U+000D) are stripped from the input
+//     BEFORE any parsing — a URL that contains them is the same URL without
+//     them, so a check cannot be bypassed by inserting one.
+//   * Leading and trailing C0 controls (U+0000..U+0020) and space are stripped.
+//   * For SPECIAL schemes (ftp, file, http, https, ws, wss), a backslash (`\`)
+//     is treated as a forward slash (`/`), because browsers do that and a
+//     parser that does not sees a different host than the browser connects to.
+//
+// ---------------------------------------------------------------- the type story
+// `Url` is a plain record. `userinfo`, `port`, `query` and `fragment` are
+// `Opt[...]` because each can be ABSENT (no `@`, no `:port`, no `?`, no `#`)
+// versus PRESENT-BUT-EMPTY (a trailing `@`, `:`, `?` or `#` with nothing after
+// it). The host keeps its square brackets for an IPv6 literal, so
+// `http://[::1]:8080/` yields host `[::1]` — the brackets are part of the host
+// spelling, not decoration a caller adds back.
+//
+// `url_split` returns `Result[Url, Str]`: a URL with no scheme, a scheme that
+// does not start with an ASCII letter, an unclosed `[` in the host, or a port
+// that is not all digits is an `Err` carrying a human-readable message, never
+// a raise.
+//
+// ---------------------------------------------------------------- tier status
+// Every function here is PURE revl — no `@py`, no `@<backend>` body, no extern
+// at all. It is built on the base `Str`/`Int` surface (`length`/`slice`/
+// `charCodeAt`/`concat`/`indexOf`/`startsWith`, `to_int`, `to_char`), which
+// lowers on every tier (py / ts / rs / go / java / wasm), so the module is
+// usable on every tier the day it lands. The py tier is executed by
+// tests/test_url_stdlib.py against the shared table in
+// tests/data/url_split_cases.json; the other tiers inherit for free, like
+// stdlib/str.rvl and stdlib/base64.rvl.
+//
+// It stays self-contained: the ASCII helpers it needs are private, the same
+// choice stdlib/base64.rvl and stdlib/escape.rvl made, because a stdlib
+// primitive is reached from a consumer's own tree and one less import is one
+// less thing a vendored copy can miss. It avoids `Str.repeat` and
+// `List.indexOf`, the two base methods that do not lower on wasm.
+//
+// Import with a named `use`:
+//
+//     use "stdlib/url.rvl" { Url, url_split }
+
+// ---------------------------------------------------------------- public types
+
+// The components of a split URL. Each field maps to one syntactic part of the
+// input; `Opt` fields distinguish ABSENT from PRESENT-BUT-EMPTY.
+pub type Url = {
+  scheme: Str,
+  userinfo: Opt[Str],
+  host: Str,
+  port: Opt[Int],
+  path: Str,
+  query: Opt[Str],
+  fragment: Opt[Str],
+}
+
+// ---------------------------------------------------------------- ascii helpers
+
+fn is_ascii_alpha(c: Int) -> Bool {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+fn is_ascii_digit(c: Int) -> Bool {
+  return c >= 48 && c <= 57
+}
+
+// A scheme character after the first: ALPHA / DIGIT / "+" / "-" / "."
+// (RFC 3986 section 3.1, the same set WHATWG uses).
+fn is_scheme_char(c: Int) -> Bool {
+  if (is_ascii_alpha(c) || is_ascii_digit(c)) { return true }
+  return c == 43 || c == 45 || c == 46   // '+' '-' '.'
+}
+
+// ASCII lowercase, the same contract as stdlib/str.rvl's `lower`: A-Z maps to
+// a-z, every other code point passes through unchanged. Private copy so the
+// module stays self-contained.
+fn lower_ascii(s: Str) -> Str {
+  var out = ""
+  var i = 0
+  let n = s.length()
+  while (i < n) {
+    let x = s.charCodeAt(i)
+    if (x >= 65 && x <= 90) {
+      out = out.concat(str_char(x + 32))
+    } else {
+      out = out.concat(s.slice(i, i + 1))
+    }
+    i += 1
+  }
+  return out
+}
+
+// A single-char string for a code point, the reverse of `charCodeAt`. Private
+// copy of the printable-ASCII half of stdlib/str.rvl's `str_char`; the URL
+// parser only ever needs to emit ASCII (lowercased scheme letters), so the
+// full `Int.to_char` door is not required here.
+fn str_char(code: Int) -> Str {
+  let digits = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+  if (code >= 32 && code <= 126) {
+    return digits.slice(code - 32, code - 32 + 1)
+  }
+  return code.to_char()
+}
+
+// ---------------------------------------------------------------- whatwg pre-processing
+
+// Is `c` a C0 control or space (U+0000..U+0020)? WHATWG strips these from both
+// ends of the input before any parsing.
+fn is_c0_or_space(c: Int) -> Bool {
+  return c >= 0 && c <= 32
+}
+
+// Strip leading and trailing C0 controls and space (WHATWG "basic URL parser",
+// step 1). Interior characters are left alone — they are handled by the tab/
+// LF/CR removal below or remain part of the component they sit in.
+fn strip_c0_and_space(s: Str) -> Str {
+  var a = 0
+  var b = s.length()
+  while (a < b && is_c0_or_space(s.charCodeAt(a))) { a += 1 }
+  while (b > a && is_c0_or_space(s.charCodeAt(b - 1))) { b -= 1 }
+  return s.slice(a, b)
+}
+
+// Remove ALL tab (U+0009), LF (U+000A) and CR (U+000D) from the input
+// (WHATWG "basic URL parser", step 2). These three are stripped everywhere,
+// not just at the ends, because browsers ignore them entirely — a URL with an
+// embedded tab is the same URL without it, so a security check that did not
+// strip would see a different string than the browser connects to.
+fn remove_tab_lf_cr(s: Str) -> Str {
+  var out = ""
+  var i = 0
+  let n = s.length()
+  while (i < n) {
+    let x = s.charCodeAt(i)
+    if (x != 9 && x != 10 && x != 13) {
+      out = out.concat(s.slice(i, i + 1))
+    }
+    i += 1
+  }
+  return out
+}
+
+// Replace every backslash (`\`, U+005C) with a forward slash (`/`, U+002F).
+// Applied to the post-scheme remainder for SPECIAL schemes only (WHATWG
+// "special scheme" list: ftp, file, http, https, ws, wss), because browsers
+// treat `\` as `/` in those schemes and a parser that does not sees a
+// different authority than the browser connects to.
+fn backslash_to_slash(s: Str) -> Str {
+  var out = ""
+  var i = 0
+  let n = s.length()
+  while (i < n) {
+    let x = s.charCodeAt(i)
+    if (x == 92) {
+      out = out.concat("/")
+    } else {
+      out = out.concat(s.slice(i, i + 1))
+    }
+    i += 1
+  }
+  return out
+}
+
+// Is `scheme` (already lowercased) a WHATWG "special scheme"? For these,
+// backslash is treated as forward slash and the path always starts with `/`.
+fn is_special_scheme(scheme: Str) -> Bool {
+  return scheme == "ftp" || scheme == "file" || scheme == "http"
+      || scheme == "https" || scheme == "ws" || scheme == "wss"
+}
+
+// ---------------------------------------------------------------- search helpers
+
+// LAST index of the code point `code` in `s`, or -1 if absent. The base
+// `Str` surface has `indexOf` (first hit) but no `lastIndexOf`; the URL parser
+// needs the last `@` (userinfo split) and the last `:` (host/port split).
+fn last_index_of_code(s: Str, code: Int) -> Int {
+  var r = 0 - 1
+  var i = 0
+  let n = s.length()
+  while (i < n) {
+    if (s.charCodeAt(i) == code) { r = i }
+    i += 1
+  }
+  return r
+}
+
+// FIRST index of any of the code points in `codes` at or after `from`, or -1.
+// Used to find where the authority ends (the first `/`, `?` or `#` after
+// `//`).
+fn index_of_any_from(s: Str, codes: List[Int], from: Int) -> Int {
+  var i = from
+  let n = s.length()
+  while (i < n) {
+    let x = s.charCodeAt(i)
+    for (c of codes) {
+      if (x == c) { return i }
+    }
+    i += 1
+  }
+  return 0 - 1
+}
+
+// ---------------------------------------------------------------- authority
+
+// The result of splitting an authority component: the userinfo (before the
+// last `@`, or None), the host (brackets kept for IPv6), and the port (after
+// the last `:` outside brackets, or None).
+type Authority = {
+  userinfo: Opt[Str],
+  host: Str,
+  port: Opt[Int],
+}
+
+// Split an authority component (`userinfo@host:port`) into its three parts.
+//
+// The userinfo split is on the LAST `@` (RFC 3986 section 3.2.1: the userinfo
+// is everything before the last `@` in the authority, so a `@` inside a
+// password does not truncate it). The host/port split is on the LAST `:` that
+// is not inside `[...]` brackets — for a bracketed IPv6 literal the brackets
+// are kept as part of the host and the port follows the closing `]`.
+//
+// An empty port string (a trailing `:` with nothing after it) means NO port
+// (WHATWG: the port is the empty string, which serialises as absent), not port
+// 0. Port 0 is representable as the explicit `:0`.
+fn parse_authority(auth: Str) -> Result[Authority, Str] {
+  // --- userinfo: split on the LAST `@`
+  var userinfo: Opt[Str] = None
+  var hostport = auth
+  let at = last_index_of_code(auth, 64)   // '@'
+  if (at >= 0) {
+    userinfo = Some(auth.slice(0, at))
+    hostport = auth.slice(at + 1, auth.length())
+  }
+
+  // --- host and port
+  let n = hostport.length()
+  if (n > 0 && hostport.charCodeAt(0) == 91) {   // '[' — IPv6 literal
+    let close = hostport.indexOf("]")
+    if (close < 0) {
+      return Err("url_split: an IPv6 host opens with `[` but never closes with `]`")
+    }
+    let host = hostport.slice(0, close + 1)       // brackets kept
+    let rest = hostport.slice(close + 1, n)
+    if (rest == "") {
+      return Ok({ userinfo: userinfo, host: host, port: None })
+    }
+    if (rest.charCodeAt(0) != 58) {               // ':'
+      return Err("url_split: unexpected characters after the `]` of an IPv6 host")
+    }
+    let port_str = rest.slice(1, rest.length())
+    if (port_str == "") {
+      return Ok({ userinfo: userinfo, host: host, port: None })
+    }
+    return match port_str.to_int() {
+      Some(p) => Ok({ userinfo: userinfo, host: host, port: Some(p) }),
+      None => Err("url_split: the port is not a number: `" + port_str + "`"),
+    }
+  }
+
+  // --- non-bracketed host: split on the LAST ':'
+  let colon = last_index_of_code(hostport, 58)    // ':'
+  if (colon < 0) {
+    return Ok({ userinfo: userinfo, host: hostport, port: None })
+  }
+  let host = hostport.slice(0, colon)
+  let port_str = hostport.slice(colon + 1, n)
+  if (port_str == "") {
+    // A trailing `:` with no digits means no port (WHATWG), not port 0.
+    return Ok({ userinfo: userinfo, host: host, port: None })
+  }
+  return match port_str.to_int() {
+    Some(p) => Ok({ userinfo: userinfo, host: host, port: Some(p) }),
+    None => Err("url_split: the port is not a number: `" + port_str + "`"),
+  }
+}
+
+// ---------------------------------------------------------------- the parser
+
+// Split `u` into its components following the WHATWG URL Standard for the
+// edge cases where HTTP clients disagree (tab/LF/CR stripping, C0/space
+// trimming, backslash-as-slash for special schemes).
+//
+// Returns `Err` for a URL with no scheme, a scheme that does not start with an
+// ASCII letter, an unclosed `[` in the host, unexpected characters after a
+// bracketed host, or a port that is not all digits. Every other input parses.
+pub fn url_split(u: Str) -> Result[Url, Str] {
+  // WHATWG step 1: strip leading/trailing C0 controls and space.
+  let trimmed = strip_c0_and_space(u)
+  // WHATWG step 2: remove all tab, LF and CR from the input.
+  let s = remove_tab_lf_cr(trimmed)
+  let n = s.length()
+
+  // --- scheme: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"
+  if (n == 0 || !is_ascii_alpha(s.charCodeAt(0))) {
+    return Err("url_split: a URL must start with a scheme (an ASCII letter)")
+  }
+  var i = 1
+  while (i < n && is_scheme_char(s.charCodeAt(i))) { i += 1 }
+  if (i >= n || s.charCodeAt(i) != 58) {          // ':'
+    return Err("url_split: the scheme is not followed by `:`")
+  }
+  let scheme = lower_ascii(s.slice(0, i))
+  var rest = s.slice(i + 1, n)
+
+  // WHATWG: for special schemes, backslash is a forward slash.
+  if (is_special_scheme(scheme)) {
+    rest = backslash_to_slash(rest)
+  }
+
+  // --- authority: everything between "//" and the next "/", "?" or "#"
+  let rn = rest.length()
+  if (rn >= 2 && rest.charCodeAt(0) == 47 && rest.charCodeAt(1) == 47) {  // "//"
+    let auth_end = index_of_any_from(rest, [47, 63, 35], 2)  // '/', '?', '#'
+    let authority = if (auth_end < 0) {
+      rest.slice(2, rn)
+    } else {
+      rest.slice(2, auth_end)
+    }
+    rest = if (auth_end < 0) { "" } else { rest.slice(auth_end, rn) }
+    return match parse_authority(authority) {
+      Ok(a) => finish_split(scheme, a.userinfo, a.host, a.port, rest),
+      Err(e) => Err(e),
+    }
+  }
+
+  return finish_split(scheme, None, "", None, rest)
+}
+
+// Assemble the `Url` record from the already-parsed scheme, authority parts
+// and the remaining path/query/fragment string. Split out so `url_split`'s
+// authority branch can return through one `match` expression (match arms must
+// end in an expression, not an assignment).
+fn finish_split(scheme: Str, userinfo: Opt[Str], host: Str, port: Opt[Int],
+                rest: Str) -> Result[Url, Str] {
+  // --- fragment: after the first "#"
+  var fragment: Opt[Str] = None
+  var remainder = rest
+  let hash = remainder.indexOf("#")
+  if (hash >= 0) {
+    fragment = Some(remainder.slice(hash + 1, remainder.length()))
+    remainder = remainder.slice(0, hash)
+  }
+
+  // --- query: after the first "?", path: everything before it
+  var query: Opt[Str] = None
+  var path = remainder
+  let qmark = remainder.indexOf("?")
+  if (qmark >= 0) {
+    query = Some(remainder.slice(qmark + 1, remainder.length()))
+    path = remainder.slice(0, qmark)
+  }
+
+  return Ok({
+    scheme: scheme,
+    userinfo: userinfo,
+    host: host,
+    port: port,
+    path: path,
+    query: query,
+    fragment: fragment,
+  })
+}
+
+// ---------------------------------------------------------------- tests
+// The inline tests below run on the revl tier via `revl test stdlib/url.rvl`.
+// The same cases live in tests/data/url_split_cases.json, the shared table the
+// py tier (tests/test_url_stdlib.py) and any future ts tier read, so every
+// tier sees the same host from the same input.
+
+test "basic http URL splits into all components" {
+  let r = url_split("http://example.com/path?query=1#frag")
+  assert match r {
+    Ok(url) => url.scheme == "http" && url.userinfo == None
+      && url.host == "example.com" && url.port == None && url.path == "/path"
+      && url.query == Some("query=1") && url.fragment == Some("frag"),
+    Err(_) => false,
+  }
+}
+
+test "userinfo splits on the last @, not the first" {
+  // The motivating case: http://evil.test@ok.example/ must yield host
+  // ok.example, not evil.test — a hand-cut parser that took the first
+  // @-separated piece as the host passed an allow-list for ok.example.
+  let r = url_split("http://evil.test@ok.example/")
+  assert match r {
+    Ok(url) => url.userinfo == Some("evil.test") && url.host == "ok.example",
+    Err(_) => false,
+  }
+}
+
+test "userinfo with a colon (user:password) stays whole" {
+  let r = url_split("http://user:pass@example.com/")
+  assert match r {
+    Ok(url) => url.userinfo == Some("user:pass") && url.host == "example.com",
+    Err(_) => false,
+  }
+}
+
+test "explicit port 0 is representable, distinct from absent" {
+  // The second motivating case: :0 was read as the default port because an
+  // absent port and port 0 were conflated. Here port 0 is Some(0).
+  let r0 = url_split("http://example.com:0/")
+  assert match r0 {
+    Ok(url) => url.port == Some(0),
+    Err(_) => false,
+  }
+  let r_none = url_split("http://example.com/")
+  assert match r_none {
+    Ok(url) => url.port == None,
+    Err(_) => false,
+  }
+}
+
+test "empty port after colon means absent, not port 0" {
+  let r = url_split("http://example.com:/")
+  assert match r {
+    Ok(url) => url.host == "example.com" && url.port == None,
+    Err(_) => false,
+  }
+}
+
+test "IPv6 host keeps its brackets" {
+  let r = url_split("http://[::1]:8080/")
+  assert match r {
+    Ok(url) => url.host == "[::1]" && url.port == Some(8080),
+    Err(_) => false,
+  }
+  let r2 = url_split("http://[::1]/")
+  assert match r2 {
+    Ok(url) => url.host == "[::1]" && url.port == None,
+    Err(_) => false,
+  }
+}
+
+test "tab, LF and CR are stripped from the input" {
+  let tab = (9).to_char()
+  let nl = (10).to_char()
+  let cr = (13).to_char()
+  let input = "ht" + tab + "tp://exa" + nl + "mple.com/pa" + cr + "th"
+  let r = url_split(input)
+  assert match r {
+    Ok(url) => url.scheme == "http" && url.host == "example.com"
+      && url.path == "/path",
+    Err(_) => false,
+  }
+}
+
+test "backslash is a forward slash for special schemes" {
+  let r = url_split("http:\\\\example.com\\path")
+  assert match r {
+    Ok(url) => url.scheme == "http" && url.host == "example.com"
+      && url.path == "/path",
+    Err(_) => false,
+  }
+}
+
+test "leading and trailing C0 controls and space are stripped" {
+  let r = url_split("  http://example.com/  ")
+  assert match r {
+    Ok(url) => url.scheme == "http" && url.host == "example.com",
+    Err(_) => false,
+  }
+}
+
+test "scheme is lowercased, host keeps its case" {
+  let r = url_split("HTTP://EXAMPLE.COM/")
+  assert match r {
+    Ok(url) => url.scheme == "http" && url.host == "EXAMPLE.COM",
+    Err(_) => false,
+  }
+}
+
+test "query and fragment distinguish absent from present-but-empty" {
+  let r1 = url_split("http://example.com/path?")
+  assert match r1 {
+    Ok(url) => url.query == Some("") && url.fragment == None,
+    Err(_) => false,
+  }
+  let r2 = url_split("http://example.com/path#")
+  assert match r2 {
+    Ok(url) => url.query == None && url.fragment == Some(""),
+    Err(_) => false,
+  }
+}
+
+test "userinfo distinguishes absent from present-but-empty" {
+  let r1 = url_split("http://@example.com/")
+  assert match r1 {
+    Ok(url) => url.userinfo == Some("") && url.host == "example.com",
+    Err(_) => false,
+  }
+  let r2 = url_split("http://example.com/")
+  assert match r2 {
+    Ok(url) => url.userinfo == None,
+    Err(_) => false,
+  }
+}
+
+test "a URL with no authority parses path only" {
+  let r = url_split("mailto:user@example.com")
+  assert match r {
+    Ok(url) => url.scheme == "mailto" && url.userinfo == None && url.host == ""
+      && url.port == None && url.path == "user@example.com",
+    Err(_) => false,
+  }
+}
+
+test "file scheme with empty host" {
+  let r = url_split("file:///etc/passwd")
+  assert match r {
+    Ok(url) => url.scheme == "file" && url.host == "" && url.path == "/etc/passwd",
+    Err(_) => false,
+  }
+}
+
+test "no scheme is an error" {
+  let r = url_split("example.com/path")
+  assert match r { Ok(_) => false, Err(_) => true }
+}
+
+test "scheme must start with an ASCII letter" {
+  let r = url_split("1http://example.com/")
+  assert match r { Ok(_) => false, Err(_) => true }
+}
+
+test "scheme must be followed by colon" {
+  let r = url_split("http//example.com/")
+  assert match r { Ok(_) => false, Err(_) => true }
+}
+
+test "unclosed IPv6 bracket is an error" {
+  let r = url_split("http://[::1/")
+  assert match r { Ok(_) => false, Err(_) => true }
+}
+
+test "non-numeric port is an error" {
+  let r = url_split("http://example.com:abc/")
+  assert match r { Ok(_) => false, Err(_) => true }
+}
+
+test "unexpected characters after IPv6 bracket are an error" {
+  let r = url_split("http://[::1]x/")
+  assert match r { Ok(_) => false, Err(_) => true }
+}

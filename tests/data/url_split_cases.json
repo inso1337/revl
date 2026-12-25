@@ -1,0 +1,304 @@
+{
+  "description": "Shared test table for stdlib/url.rvl url_split. Read by tests/test_url_stdlib.py (py tier) and any future ts tier, so every tier sees the same host from the same input. Each case is {input, ok, ...fields} where fields are present only when ok is true; null means Opt None (absent), a value means Opt Some(value).",
+  "cases": [
+    {
+      "name": "basic http URL with all components",
+      "input": "http://example.com/path?query=1#frag",
+      "ok": true,
+      "scheme": "http",
+      "userinfo": null,
+      "host": "example.com",
+      "port": null,
+      "path": "/path",
+      "query": "query=1",
+      "fragment": "frag"
+    },
+    {
+      "name": "userinfo splits on last @ (the allow-list bypass case)",
+      "input": "http://evil.test@ok.example/",
+      "ok": true,
+      "scheme": "http",
+      "userinfo": "evil.test",
+      "host": "ok.example",
+      "port": null,
+      "path": "/",
+      "query": null,
+      "fragment": null
+    },
+    {
+      "name": "userinfo with colon (user:password)",
+      "input": "http://user:pass@example.com/",
+      "ok": true,
+      "scheme": "http",
+      "userinfo": "user:pass",
+      "host": "example.com",
+      "port": null,
+      "path": "/",
+      "query": null,
+      "fragment": null
+    },
+    {
+      "name": "explicit port 0 is representable",
+      "input": "http://example.com:0/",
+      "ok": true,
+      "scheme": "http",
+      "userinfo": null,
+      "host": "example.com",
+      "port": 0,
+      "path": "/",
+      "query": null,
+      "fragment": null
+    },
+    {
+      "name": "explicit port 8080",
+      "input": "http://example.com:8080/",
+      "ok": true,
+      "scheme": "http",
+      "userinfo": null,
+      "host": "example.com",
+      "port": 8080,
+      "path": "/",
+      "query": null,
+      "fragment": null
+    },
+    {
+      "name": "empty port after colon means absent",
+      "input": "http://example.com:/",
+      "ok": true,
+      "scheme": "http",
+      "userinfo": null,
+      "host": "example.com",
+      "port": null,
+      "path": "/",
+      "query": null,
+      "fragment": null
+    },
+    {
+      "name": "IPv6 host keeps brackets with port",
+      "input": "http://[::1]:8080/",
+      "ok": true,
+      "scheme": "http",
+      "userinfo": null,
+      "host": "[::1]",
+      "port": 8080,
+      "path": "/",
+      "query": null,
+      "fragment": null
+    },
+    {
+      "name": "IPv6 host keeps brackets without port",
+      "input": "http://[::1]/",
+      "ok": true,
+      "scheme": "http",
+      "userinfo": null,
+      "host": "[::1]",
+      "port": null,
+      "path": "/",
+      "query": null,
+      "fragment": null
+    },
+    {
+      "name": "IPv6 with userinfo and port",
+      "input": "http://user@[2001:db8::1]:443/path",
+      "ok": true,
+      "scheme": "http",
+      "userinfo": "user",
+      "host": "[2001:db8::1]",
+      "port": 443,
+      "path": "/path",
+      "query": null,
+      "fragment": null
+    },
+    {
+      "name": "tab stripped from input",
+      "input": "ht\ttp://example.com/",
+      "ok": true,
+      "scheme": "http",
+      "userinfo": null,
+      "host": "example.com",
+      "port": null,
+      "path": "/",
+      "query": null,
+      "fragment": null
+    },
+    {
+      "name": "LF stripped from input",
+      "input": "http://exa\nmple.com/",
+      "ok": true,
+      "scheme": "http",
+      "userinfo": null,
+      "host": "example.com",
+      "port": null,
+      "path": "/",
+      "query": null,
+      "fragment": null
+    },
+    {
+      "name": "CR stripped from input",
+      "input": "http://example.com/pa\rth",
+      "ok": true,
+      "scheme": "http",
+      "userinfo": null,
+      "host": "example.com",
+      "port": null,
+      "path": "/path",
+      "query": null,
+      "fragment": null
+    },
+    {
+      "name": "backslash as slash for http (special scheme)",
+      "input": "http:\\\\example.com\\path",
+      "ok": true,
+      "scheme": "http",
+      "userinfo": null,
+      "host": "example.com",
+      "port": null,
+      "path": "/path",
+      "query": null,
+      "fragment": null
+    },
+    {
+      "name": "backslash as slash for https",
+      "input": "https:\\\\example.com\\path",
+      "ok": true,
+      "scheme": "https",
+      "userinfo": null,
+      "host": "example.com",
+      "port": null,
+      "path": "/path",
+      "query": null,
+      "fragment": null
+    },
+    {
+      "name": "leading and trailing space stripped",
+      "input": "  http://example.com/  ",
+      "ok": true,
+      "scheme": "http",
+      "userinfo": null,
+      "host": "example.com",
+      "port": null,
+      "path": "/",
+      "query": null,
+      "fragment": null
+    },
+    {
+      "name": "scheme lowercased, host case preserved",
+      "input": "HTTP://EXAMPLE.COM/",
+      "ok": true,
+      "scheme": "http",
+      "userinfo": null,
+      "host": "EXAMPLE.COM",
+      "port": null,
+      "path": "/",
+      "query": null,
+      "fragment": null
+    },
+    {
+      "name": "query present but empty",
+      "input": "http://example.com/path?",
+      "ok": true,
+      "scheme": "http",
+      "userinfo": null,
+      "host": "example.com",
+      "port": null,
+      "path": "/path",
+      "query": "",
+      "fragment": null
+    },
+    {
+      "name": "fragment present but empty",
+      "input": "http://example.com/path#",
+      "ok": true,
+      "scheme": "http",
+      "userinfo": null,
+      "host": "example.com",
+      "port": null,
+      "path": "/path",
+      "query": null,
+      "fragment": ""
+    },
+    {
+      "name": "userinfo present but empty",
+      "input": "http://@example.com/",
+      "ok": true,
+      "scheme": "http",
+      "userinfo": "",
+      "host": "example.com",
+      "port": null,
+      "path": "/",
+      "query": null,
+      "fragment": null
+    },
+    {
+      "name": "no authority, path only (mailto)",
+      "input": "mailto:user@example.com",
+      "ok": true,
+      "scheme": "mailto",
+      "userinfo": null,
+      "host": "",
+      "port": null,
+      "path": "user@example.com",
+      "query": null,
+      "fragment": null
+    },
+    {
+      "name": "file scheme with empty host",
+      "input": "file:///etc/passwd",
+      "ok": true,
+      "scheme": "file",
+      "userinfo": null,
+      "host": "",
+      "port": null,
+      "path": "/etc/passwd",
+      "query": null,
+      "fragment": null
+    },
+    {
+      "name": "https with all components",
+      "input": "https://user:pass@example.com:8443/a/b?c=d#e",
+      "ok": true,
+      "scheme": "https",
+      "userinfo": "user:pass",
+      "host": "example.com",
+      "port": 8443,
+      "path": "/a/b",
+      "query": "c=d",
+      "fragment": "e"
+    },
+    {
+      "name": "no scheme is an error",
+      "input": "example.com/path",
+      "ok": false
+    },
+    {
+      "name": "scheme must start with ASCII letter",
+      "input": "1http://example.com/",
+      "ok": false
+    },
+    {
+      "name": "scheme must be followed by colon",
+      "input": "http//example.com/",
+      "ok": false
+    },
+    {
+      "name": "unclosed IPv6 bracket is an error",
+      "input": "http://[::1/",
+      "ok": false
+    },
+    {
+      "name": "non-numeric port is an error",
+      "input": "http://example.com:abc/",
+      "ok": false
+    },
+    {
+      "name": "unexpected chars after IPv6 bracket are an error",
+      "input": "http://[::1]x/",
+      "ok": false
+    },
+    {
+      "name": "empty input is an error",
+      "input": "",
+      "ok": false
+    }
+  ]
+}

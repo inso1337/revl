@@ -150,6 +150,15 @@
 //        and `post_json_streamed`. A vendored copy under the old stamp cannot
 //        read a server-sent-events reply as it arrives, so its author is still
 //        writing the request as a host `@py` body.
+//  19 -> adds `stdlib/url.rvl`: the pure-revl WHATWG-compatible URL splitter —
+//        `Url` and `url_split`. Scheme, userinfo (split on the last `@`), host
+//        (brackets kept for IPv6), port (`Opt[Int]`, absent vs explicit with 0
+//        representable), path, query and fragment, with tab/LF/CR stripping,
+//        C0/space trimming and backslash-as-slash for special schemes. Same
+//        reason as item 104: a vendored copy under the old stamp has no URL
+//        parser, so its author is still hand-cutting the authority, and the
+//        hand-cut copy is where the `http://evil.test@ok.example/` allow-list
+//        bypass and the `:0`-as-default-port misread live.
 pub fn stdlib_version() -> Str {
-  return "18"
+  return "19"
 }
