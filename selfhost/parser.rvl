@@ -770,6 +770,35 @@ fn record_update_ahead(ts: List[Token], i: Int) -> Bool {
   return false
 }
 
+// The keywords that can only open a statement (parser.py `_STMT_ONLY_KWS`).
+pub fn stmt_only_kw(t: Token) -> Bool {
+  if (t.kind != "kw") { return false }
+  return " let var effect subscribe return while for assert break continue fail await verified every after "
+    .indexOf(" ".concat(t.text).concat(" ")) >= 0
+}
+
+pub fn arrow_block_msg() -> Str {
+  return "an arrow body is one expression; use a named fn for statements"
+}
+
+// The token at `i` starts an arrow's body: does it open a statement block
+// rather than a record (parser.py `_arrow_block_ahead`, issue #4149)? A keyword
+// that can also start an expression, and a call, may be the base of a record
+// update, so those two settle it only when no update separator follows.
+pub fn arrow_block_ahead(ts: List[Token], i: Int) -> Bool {
+  if (!at(ts, i, "{")) { return false }
+  let t = tk(ts, i + 1)
+  if (stmt_only_kw(t)) { return true }
+  if (t.kind == "kw") {
+    if (t.text == "handoff" || t.text == "provide") { return true }
+    return (t.text == "if" || t.text == "match" || t.text == "emit" || t.text == "try")
+        && !record_update_ahead(ts, i)
+  }
+  var j = i + 1
+  while (at(ts, j, "ident") && at(ts, j + 1, ".")) { j += 2 }
+  return at(ts, j, "ident") && at(ts, j + 1, "(") && !record_update_ahead(ts, i)
+}
+
 // `{ base | field = expr, … }`. The BASE is parsed over the tokens BEFORE the
 // separator only: since item 366 made `|` the bitwise-OR operator, parsing from
 // the `{` over the full stream would swallow the separator (and the update
@@ -1162,6 +1191,7 @@ fn p_primary(ts: List[Token], i: Int, d: Int) -> PR {
   }
   if (t.kind == "ident") {
     if (at(ts, i + 1, "=>")) {
+      if (arrow_block_ahead(ts, i + 2)) { return bad(arrow_block_msg()) }
       let b = p_expr_d(ts, i + 2, d + 1)
       if (is_bad(b.e)) { return b }
       let one = [{ name: t.text, ty: "" }]
@@ -1241,6 +1271,7 @@ fn p_primary(ts: List[Token], i: Int, d: Int) -> PR {
         ai = rt.i
       }
       if (!at(ts, ai, "=>")) { return bad("expected =>") }
+      if (arrow_block_ahead(ts, ai + 1)) { return bad(arrow_block_msg()) }
       let ab = p_expr_d(ts, ai + 1, d + 1)
       if (is_bad(ab.e)) { return ab }
       let rr = ret
@@ -1419,6 +1450,18 @@ test "postfix chains" {
 test "arrow with annotated params" {
   assert parse_render("(a: Int, b) => a + b")
     == "(arrow (p a Int) (p b _) (bin + (var a) (var b)))"
+}
+
+test "an arrow body of statements is refused by name" {
+  let typed = parse_expr_str("(x: Int) => { let y = x + 1 return y * 2 }")
+  assert (match typed { Bad(m) => m, _ => "" }) == arrow_block_msg()
+  let bare = parse_expr_str("x => { foo() }")
+  assert (match bare { Bad(m) => m, _ => "" }) == arrow_block_msg()
+}
+
+test "a record as an arrow body still parses" {
+  assert parse_render("x => { a: x }") != "(bad)"
+  assert parse_render("x => { if (x.ok) { x } else { y } | a = 1 }") != "(bad)"
 }
 
 test "template re-parses its interpolations" {
