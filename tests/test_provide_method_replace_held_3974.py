@@ -36,8 +36,25 @@ def _revl_test(*args: str) -> subprocess.CompletedProcess:
                           timeout=900)
 
 
+def _run_or_skip(backend: str, *args: str) -> subprocess.CompletedProcess:
+    """Run `revl test` and turn a tier skip into a pytest skip.
+
+    `revl test` exits 1 for any non-pass outcome, printing
+    `[backend] skip: reason` to stderr. A missing toolchain (no cordis-py on
+    the py tier, no vitest on ts) is an environment report, not a failure of
+    this change, so it skips here rather than reding the suite.
+    """
+    result = _revl_test(*args)
+    if result.returncode != 0:
+        marker = f"[{backend}] skip:"
+        for line in (result.stdout + result.stderr).splitlines():
+            if marker in line:
+                pytest.skip(f"{backend}: {line.split(marker, 1)[1].strip()}")
+    return result
+
+
 def test_py_replace_held_resource_from_a_provide_method():
-    result = _revl_test(str(MODULE))
+    result = _run_or_skip("py", str(MODULE))
     assert result.returncode == 0, result.stdout + result.stderr
     assert "[py] pass: 2 test(s) passed" in result.stdout
 
@@ -47,7 +64,7 @@ def test_ts_replace_held_resource_from_a_provide_method():
             ROOT / "backends" / "typescript" / "node_modules" / ".bin" / "vitest"
     ).exists():
         pytest.skip("vitest is not installed in backends/typescript, or no node")
-    result = _revl_test("--backend", "ts", str(MODULE))
+    result = _run_or_skip("ts", "--backend", "ts", str(MODULE))
     assert result.returncode == 0, result.stdout + result.stderr
     assert "[ts] pass:" in result.stdout
     assert "2 test(s) passed" in result.stdout
