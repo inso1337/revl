@@ -150,6 +150,15 @@
 //        and `post_json_streamed`. A vendored copy under the old stamp cannot
 //        read a server-sent-events reply as it arrives, so its author is still
 //        writing the request as a host `@py` body.
+//  19 -> `stdlib/net.rvl` gains the narrow loopback allowance: the
+//        `loopback_http` field on `NetCall`, `allow_loopback_http`, and the
+//        `get_loopback`, `post_json_loopback` and `post_form_loopback` surface.
+//        Plain `http://` is accepted only when the flag is set AND the URL's
+//        host is a literal loopback address (127.0.0.0/8 or ::1, never a name
+//        that needs a lookup); every other `http://` is refused before a
+//        socket opens, and redirects are still never followed. A vendored copy
+//        under the old stamp refuses every plain-http call, so its author is
+//        still hand-writing the local service's HTTP body.
 pub fn stdlib_version() -> Str {
-  return "18"
+  return "19"
 }
