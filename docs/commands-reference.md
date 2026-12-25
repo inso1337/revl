@@ -1508,6 +1508,13 @@ Holds and opens a REPL by default; `--watch`, `--once`, or `--plan` change that.
   seam.
 - `--trace FILE` - write a causal lifecycle trace (JSONL); every transition
   carries the cause chain, queryable with `revl why` ([why-runtime.md](why-runtime.md)).
+- `--quiet-trace` - leave the host trace (the `host` channel: every host
+  resource call, config line, timer fire, stream item) out of stdout, so a
+  long-running program's log holds its own output (issue #4025). One printed
+  host line is bounded in any case: a detail longer than 300 characters is cut
+  with its original length shown. The event itself is untouched; recording
+  (`--wal`/`--record`) and trace observers still see it in full. Single-process
+  py backend only; refused with `--placement` or another `--backend`.
 - `--withdraw COMPONENT` - one-shot: boot, withdraw this live component while
   recording the causal cascade, diff the actual cascade against the static
   `withdraw` prediction (the runtime oracle), then tear down.

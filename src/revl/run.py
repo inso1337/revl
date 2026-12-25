@@ -1337,6 +1337,21 @@ def _failure_cause(err) -> str:
     return f"{name}: {text}" if text else name
 
 
+# issue #4025: one PRINTED host trace line cannot be kilobytes. A key, url or
+# item longer than this is cut where the console prints it, with the original
+# length shown, so a long-running program's stdout stays bounded. The event
+# itself is untouched — every other sink (the WAL, replay, the trace
+# observers) still receives it in full — and a short line is byte-identical.
+_HOST_TRACE_DETAIL_MAX = 300
+
+
+def _cap_host_trace_detail(detail: str) -> str:
+    if len(detail) <= _HOST_TRACE_DETAIL_MAX:
+        return detail
+    return (f"{detail[:_HOST_TRACE_DETAIL_MAX]}"
+            f"… [{len(detail)} chars total]")
+
+
 class _Driver:
     """Boots and holds one composition on a cordis.Context, with a compact
     trace, an interactive REPL, and a no-residue teardown. Modeled on
@@ -1351,7 +1366,7 @@ class _Driver:
                  secrets_may_be_absent: bool = False,
                  estop_latch: str | None = None, ambient: dict | None = None,
                  ambient_check=None, run_header: dict | None = None,
-                 receipts: dict | None = None):
+                 receipts: dict | None = None, quiet_trace: bool = False):
         self.ir = ir
         self.config = config
         # item 256 Slice 1: an optional caller-supplied secret store (name ->
@@ -1494,6 +1509,12 @@ class _Driver:
         # latch never stats anything, so nothing changes for an existing run.
         self.runtime.arm_estop_latch(estop_latch)
 
+        # issue #4025: `--quiet-trace` leaves the host trace out of stdout.
+        # The flag is honored in `_on_host` itself, not by withholding this
+        # install: a session re-installs this same bound method as its own
+        # sink (`Session._own_host_trace`), so every path that routes host
+        # events to the console must see the flag.
+        self.quiet_trace = bool(quiet_trace)
         self.runtime.set_trace(self._on_host)
         self.root.on("internal/status", self._on_fiber)
         self._baseline_hooks = self._hooks()
@@ -1599,8 +1620,18 @@ class _Driver:
         print(f"  {channel:<7}| {subject:<18}| {detail}".rstrip(), flush=True)
 
     def _on_host(self, event: str) -> None:
+        # issue #4025: `--quiet-trace` leaves the host trace out of stdout,
+        # so a long-running program's log holds its own output. Checked here
+        # rather than at the `set_trace` install because a session re-installs
+        # this same bound method (`Session._own_host_trace`).
+        if self.quiet_trace:
+            return
         head, _, rest = event.partition(" ")
-        self._log("host", head, rest)
+        # both fields are capped, so the bound on one printed line holds by
+        # construction and not only by today's call sites (which all
+        # interpolate the long value after the first space)
+        self._log("host", _cap_host_trace_detail(head),
+                  _cap_host_trace_detail(rest))
 
     def _log_failure(self, name: str, err) -> None:
         """Issue #3473: the moment a fiber settles FAILED, its cause goes to
@@ -3440,6 +3471,18 @@ def _load_run_attestation(path, ir: dict) -> dict:
 
 
 def run_command(args, hold_once: bool = False) -> int:
+    if getattr(args, "quiet_trace", False):
+        # issue #4025: the flag quiets THIS process's console sink. A
+        # --placement run or another --backend prints host events through its
+        # own runner, which does not honor it — refuse loudly rather than
+        # accept a flag that would silently change nothing.
+        if (getattr(args, "placement", None)
+                or getattr(args, "backend", "py") != "py"):
+            print("error: --quiet-trace leaves the host trace out of stdout on "
+                  "the single-process Python backend; a --placement run or "
+                  "another --backend prints through its own runner and does "
+                  "not honor it", file=sys.stderr)
+            return 2
     if getattr(args, "allow_unsynced_wal", False):
         if (not getattr(args, "wal", None) or getattr(args, "placement", None)
                 or getattr(args, "backend", "py") != "py"):
@@ -3791,7 +3834,8 @@ def run_command(args, hold_once: bool = False) -> int:
                              _model_host_check(args, model_hosts),
                              _policy_check(run_policy)),
                          run_header=run_header,
-                         receipts=receipts)
+                         receipts=receipts,
+                         quiet_trace=bool(getattr(args, "quiet_trace", False)))
     except UnsettledWalError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
