@@ -767,7 +767,7 @@
   "src/revl/cli/parser.py": {
    "build_parser": {
     "recorded": 3097,
-    "ceiling": 3126,
+    "ceiling": 3132,
     "raised": [
      {
       "to": 3117,
@@ -783,6 +783,11 @@
       "to": 3126,
       "why": "grew in #3910 (deploy: dry-run resolves map component names against --bundle or SOURCE args; say when unchecked (#3857)); recorded at the measured size",
       "pr": 3910
+     },
+     {
+      "to": 3132,
+      "why": "grew in #4338 (#4025: `revl run --quiet-trace` keeps the host trace out of stdout and bounds one printed host line); recorded at the measured size",
+      "pr": 4338
      }
     ]
    }
