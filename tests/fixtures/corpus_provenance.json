@@ -1432,6 +1432,7 @@
    "stdlib/net.rvl",
    "stdlib/result.rvl",
    "stdlib/socket.rvl",
+   "stdlib/url.rvl",
    "stdlib/wire.rvl",
    "tests/fixtures/effect_annotation/host_family_mismatch.rvl",
    "tests/fixtures/effect_annotation/spawn_family_mismatch.rvl",
