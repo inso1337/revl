@@ -9559,6 +9559,7 @@ class Parser:
                 self.next()
                 name = self._record_key_name()
                 if self.at("("):
+                    self._reject_newline_call_paren()
                     self.next()
                     args = []
                     while not self.at(")"):
@@ -9573,6 +9574,7 @@ class Parser:
             elif self.at("("):
                 if optional:
                     raise self._optional_chain_error()
+                self._reject_newline_call_paren()
                 self.next()
                 args = []
                 while not self.at(")"):
@@ -9611,6 +9613,25 @@ class Parser:
             else:
                 break
         return node
+
+    def _reject_newline_call_paren(self) -> None:
+        """Refuse a postfix `(` that starts on a later line than the token
+        before it. Read as a call, it would silently rebind the previous line
+        (`let y = 1` followed by `(xs.push(1))` bound `y` to a call whose
+        callee is the literal `1`), so the ambiguity is refused: the writer
+        joins the lines or starts the line as its own statement. A grouping
+        `(` is a primary parsed in `_primary`, so a parenthesised operand
+        that begins a line (a binary-operator continuation, a call argument
+        spanning lines) never reaches here."""
+        if self.peek().line > self.toks[self.pos - 1].line:
+            raise self.err(
+                self.peek().line,
+                "a `(` at the start of a line is not a call on the "
+                "previous line's value",
+                hint="join the lines so the `(` follows the value it "
+                     "calls, or start the line as its own statement "
+                     "(for example with a `let`)",
+            )
 
     def _optional_chain_error(self) -> RevlError:
         tok = self.peek()
