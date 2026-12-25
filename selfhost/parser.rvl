@@ -689,7 +689,7 @@ fn p_postfix(ts: List[Token], i: Int, d: Int) -> PR {
       if (!at_record_key(ts, acc.i + 1)) { return bad("expected ident after ?.") }
       let nm2 = tk(ts, acc.i + 1).text
       if (at(ts, acc.i + 2, "(")) {
-        // PORT of parser.py's `_reject_newline_call_paren`: a postfix `(`
+        // PORT of parser.py's `_newline_call_paren`: a postfix `(`
         // that starts on a later line than the name before it is refused,
         // not read as a call on the previous line's value.
         if (tk(ts, acc.i + 2).line > tk(ts, acc.i + 1).line) { return bad("a ( at the start of a line is not a call on the previous line's value") }
@@ -702,7 +702,7 @@ fn p_postfix(ts: List[Token], i: Int, d: Int) -> PR {
       optional = true
     } else if (at(ts, acc.i, "(")) {
       if (optional) { return bad("call after ?.") }
-      // PORT of parser.py's `_reject_newline_call_paren` (see the `?.` arm).
+      // PORT of parser.py's `_newline_call_paren` (see the `?.` arm).
       if (tk(ts, acc.i).line > tk(ts, acc.i - 1).line) { return bad("a ( at the start of a line is not a call on the previous line's value") }
       let s2 = p_seq(ts, acc.i + 1, ")", d + 1)
       if (!s2.ok) { return bad(s2.msg) }

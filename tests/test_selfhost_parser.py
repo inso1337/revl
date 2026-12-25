@@ -254,7 +254,7 @@ REJECTED = [
     # issue #3611: `decode` needs its `from` and a value
     "decode P", "decode P v", "decode P from", "decode P to v",
     # a postfix `(` that starts on a later line than the token before it is
-    # refused by BOTH parsers (parser.py's `_reject_newline_call_paren`,
+    # refused by BOTH parsers (parser.py's `_newline_call_paren`,
     # ported in p_postfix): read as a call it would rebind the previous
     # line's value, so the ambiguity is refused, not resolved.
     "f\n(1)", "a?.b\n(1)", "xs[0]\n(1)", "(1 + 2)\n(3)",
