@@ -71,11 +71,11 @@ process.on('unhandledRejection', fatal)
 // the text keeping every integer literal exact — past 2^53 as a `bigint`,
 // which is what this tier's `Int` is — and reads the non-finite Float words
 // py's json.dumps writes, which JSON.parse refuses outright.
-function readSpec(path: string): any {
+function readSpec(specPath: string): any {
   try {
-    return parseWire(fs.readFileSync(path, 'utf8'))
+    return parseWire(fs.readFileSync(specPath, 'utf8'))
   } catch {
-    fatal(`the spec file ${path} is not readable JSON`)
+    fatal(`the spec file ${specPath} is not readable JSON`)
   }
 }
 
