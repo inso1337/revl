@@ -33,8 +33,8 @@ is not measured here.
 |---|---:|---:|---:|---:|---:|
 | turns | 304 | 136 | -55.3% | 3 | 1 |
 | emitted tokens | 85184 | 53730 | -36.9% | 841 | 384.5 |
-| received tokens | 280895 | 215794 | -23.2% | 2370.5 | 1584.5 |
-| **emitted + received** | **366079** | **269524** | **-26.4%** | | |
+| received tokens | 280973 | 215833 | -23.2% | 2370.5 | 1584.5 |
+| **emitted + received** | **366157** | **269563** | **-26.4%** | | |
 
 Over all 136 briefs: 84 planned, 51 stopped:check, 1 stopped:gate; 0 where the arms disagree on the outcome. B emits or receives more than A on 52 of them.
 
@@ -53,8 +53,8 @@ Over all 136 briefs: 84 planned, 51 stopped:check, 1 stopped:gate; 0 where the a
 |---|---:|---:|---:|---:|---:|
 | turns | 52 | 52 | +0.0% | 1 | 1 |
 | emitted tokens | 9323 | 21751 | +133.3% | 163.5 | 402.5 |
-| received tokens | 72293 | 76097 | +5.3% | 1404 | 1482 |
-| **emitted + received** | **81616** | **97848** | **+19.9%** | | |
+| received tokens | 72371 | 76136 | +5.2% | 1404 | 1482 |
+| **emitted + received** | **81694** | **97887** | **+19.8%** | | |
 
 ## handle: `revl_fmt` then `revl_check`
 
@@ -69,8 +69,8 @@ it does not pay on a text of a few tokens.
 |---|---:|---:|---:|---:|---:|
 | turns | 271 | 271 | +0.0% | 2 | 2 |
 | emitted tokens | 42131 | 23932 | -43.2% | 289 | 165.5 |
-| received tokens | 170081 | 150931 | -11.3% | 1075.5 | 900.5 |
-| **emitted + received** | **212212** | **174863** | **-17.6%** | | |
+| received tokens | 170120 | 150970 | -11.3% | 1075.5 | 900.5 |
+| **emitted + received** | **212251** | **174902** | **-17.6%** | | |
 
 Over all 136 briefs: 84 checked:ok, 51 checked:refused, 1 stopped:fmt; 0 where the arms disagree on the outcome. B emits or receives more than A on 5 of them.
 
@@ -89,8 +89,8 @@ Over all 136 briefs: 84 checked:ok, 51 checked:refused, 1 stopped:fmt; 0 where t
 |---|---:|---:|---:|---:|---:|
 | turns | 103 | 103 | +0.0% | 2 | 2 |
 | emitted tokens | 18398 | 10349 | -43.7% | 323 | 183.5 |
-| received tokens | 85132 | 76720 | -9.9% | 1642.5 | 1494 |
-| **emitted + received** | **103530** | **87069** | **-15.9%** | | |
+| received tokens | 85171 | 76759 | -9.9% | 1642.5 | 1494 |
+| **emitted + received** | **103569** | **87108** | **-15.9%** | | |
 
 ## Reading it
 

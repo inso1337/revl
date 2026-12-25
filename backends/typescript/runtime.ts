@@ -679,6 +679,119 @@ export function pendingJobs(): number {
   return jobHandles.filter((job) => job.state() === 'pending').length
 }
 
+// ---------------------------------------------------------------------------
+// Task[T]: the handle of a started call (issue #3968, docs/stdlib-2.0.md §Task)
+
+export type TaskState = 'running' | 'done' | 'failed' | 'cancelled'
+
+/** Awaiting a `Task[T]` whose call failed or was cancelled. */
+export class TaskFailedError extends Error {}
+
+/** issue #3968: started tasks that failed with nobody reading the failure,
+ * `<component>.<label>: <cause>`, appended when the owning frame is disposed.
+ * Part of the runtime snapshot, so `assert no_residue` reports them. */
+export const taskResidue: string[] = []
+
+/** The handle `let t = start <call>` binds: `done()`, the non-blocking
+ * `result()`, `cancel()`, and `await t`. The call runs from the moment it is
+ * started; the frame that started it cancels it on teardown. `result()` is
+ * `undefined` while running (revl's `Opt` is host-undefined/value), an `Ok`
+ * once the call returned, an `Err` with the cause once it failed or was
+ * cancelled. A Promise cannot be interrupted: `cancel()` settles the handle
+ * as cancelled, calls the awaitable's own `cancel()` when it has one (a
+ * `JobHandle` does), and ignores whatever the awaitable later settles to.
+ * Mirrors backends/python/runtime.py `Task`. */
+export class RevlTask<T> implements PromiseLike<T> {
+  readonly label: string
+  private status: TaskState = 'running'
+  private value: T | undefined
+  private error: string | undefined
+  private read = false
+  private readonly settled: Promise<void>
+  private settle!: () => void
+  private inner: PromiseLike<T> | undefined
+  private readonly release: () => void
+
+  constructor(call: () => PromiseLike<T>, label: string, release: (task: RevlTask<T>) => void) {
+    this.label = label
+    // leave the frame's bookkeeping once nothing is left to cancel or to
+    // report: the task is settled, and a failure has been read
+    this.release = () => {
+      if (this.status !== 'running' && (this.status !== 'failed' || this.read)) release(this)
+    }
+    this.settled = new Promise<void>((resolve) => { this.settle = resolve })
+    record(`task ${label} start`)
+    let awaitable: PromiseLike<T>
+    try {
+      awaitable = call()
+    } catch (err) {
+      awaitable = Promise.reject(err)
+    }
+    this.inner = awaitable
+    Promise.resolve(awaitable).then(
+      (value) => this.finish('done', value, undefined),
+      (err) => this.finish('failed', undefined, describeError(err)),
+    )
+  }
+
+  private finish(state: TaskState, value: T | undefined, error: string | undefined): void {
+    if (this.status !== 'running') return
+    this.status = state
+    this.value = value
+    this.error = error
+    record(`task ${this.label} ${state}` + (state === 'failed' ? `: ${error}` : ''))
+    this.settle()
+    this.release()
+  }
+
+  state(): TaskState {
+    return this.status
+  }
+
+  wasRead(): boolean {
+    return this.read
+  }
+
+  cause(): string | undefined {
+    return this.error
+  }
+
+  done(): boolean {
+    return this.status !== 'running'
+  }
+
+  result(): { kind: 'Ok'; value: T } | { kind: 'Err'; value: string } | undefined {
+    if (this.status === 'running') return undefined
+    this.read = true
+    this.release()
+    if (this.status === 'done') return { kind: 'Ok', value: this.value as T }
+    return { kind: 'Err', value: this.error ?? this.status }
+  }
+
+  /** running -> cancelled (true); a no-op returning false otherwise. */
+  cancel(): boolean {
+    if (this.status !== 'running') return false
+    this.finish('cancelled', undefined, 'cancelled')
+    const cancellable = this.inner as { cancel?: () => unknown }
+    if (typeof cancellable.cancel === 'function') cancellable.cancel()
+    return true
+  }
+
+  then<T1 = T, T2 = never>(
+    onfulfilled?: ((value: T) => T1 | PromiseLike<T1>) | null,
+    onrejected?: ((reason: any) => T2 | PromiseLike<T2>) | null,
+  ): PromiseLike<T1 | T2> {
+    this.read = true
+    return this.settled
+      .then(() => {
+        this.release()
+        if (this.status === 'done') return this.value as T
+        throw new TaskFailedError(`task ${this.label} ${this.status}: ${this.error}`)
+      })
+      .then(onfulfilled, onrejected)
+  }
+}
+
 export function jobHandleList(): JobHandle[] {
   return [...jobHandles]
 }
@@ -1398,6 +1511,14 @@ export class Frame {
    * with `track()`, so this stays empty for every other program and the
    * pre-item-53 emission is byte-identical. */
   readonly resources: any[] = []
+  /** issue #3968: the tasks this activation's provide methods started
+   * (`let t = start …`), in start order. The cancel-all disposer is adopted
+   * at the first start, so a task-free program registers nothing new. */
+  // insertion-ordered; a settled task removes itself
+  private tasks = new Set<RevlTask<any>>()
+  private tasksAdopted = false
+  // set once this activation is being torn down: nothing starts after
+  private closed = false
 
   constructor(ctx: Context, name: string) {
     this.ctx = ctx
@@ -1408,6 +1529,66 @@ export class Frame {
     // frame through the fiber ctx it holds. A no-op for every prior program
     // (nothing looks the frame up unless `abort()` is called).
     _frameByCtx.set(ctx, this)
+  }
+
+  /** `let t = start <call>` inside a provide-method body (issue #3968): run
+   * `call()` as a task owned by this activation and return its handle. The
+   * first start adopts one `ctx.effect` whose disposer cancels every task
+   * still running, so a task cannot outlive its component: on unload, abort
+   * or swap the running ones are cancelled and each cancellation is recorded.
+   * A task that failed and was never read (`result()`, `await`) is recorded
+   * then too and joins `taskResidue`, which `assertNoResidue` compares.
+   * A method still running after its activation was torn down gets a handle
+   * that is already cancelled, and `call` is never made.
+   * Mirrors backends/python/runtime.py `Frame.start`. */
+  start<T>(call: () => PromiseLike<T>, label: string): RevlTask<T> {
+    if (this.closed) {
+      const late = new RevlTask<T>(() => new Promise<T>(() => {}), label, () => {})
+      late.cancel()
+      record(`task ${label} cancelled on unload`)
+      return late
+    }
+    if (!this.tasksAdopted) {
+      const frame = this
+      this.ctx.effect(() => () => frame.cancelTasks())
+      this.tasksAdopted = true
+    }
+    const create = () => new RevlTask<T>(call, label, (done) => { this.tasks.delete(done) })
+    // The call gets its own async context, a copy of the starter's: what it
+    // sets in an AsyncLocalStorage, even before its first `await`, stays in
+    // the task (python's asyncio task does the same with its contextvars).
+    const hooks = (globalThis as any).process?.getBuiltinModule?.('node:async_hooks')
+    const task: RevlTask<T> = hooks?.AsyncResource
+      ? new hooks.AsyncResource('revl.task').runInAsyncScope(create)
+      : create()
+    // a call that threw at once settles a tick later, so this never re-adds
+    this.tasks.add(task)
+    return task
+  }
+
+  private cancelTasks(): void {
+    this.closed = true
+    for (const task of this.tasks) {
+      if (task.state() === 'running') {
+        task.cancel()
+        record(`task ${task.label} cancelled on unload`)
+      } else if (task.state() === 'failed' && !task.wasRead()) {
+        record(`task ${task.label} failed unread: ${task.cause()}`)
+        taskResidue.push(`${this.name}.${task.label}: ${task.cause()}`)
+      }
+    }
+    this.tasks.clear()
+  }
+
+  /** The tasks the frame still holds: the running ones and the failures
+   * nobody has read (introspection for tests). */
+  trackedTasks(): RevlTask<any>[] {
+    return [...this.tasks]
+  }
+
+  /** The started tasks still running (introspection for tests). */
+  runningTasks(): RevlTask<any>[] {
+    return this.trackedTasks().filter((task) => task.state() === 'running')
   }
 
   /** item 53: attribute a freshly-acquired stateful host resource to this
@@ -1926,6 +2107,7 @@ export class Frame {
    * discriminator). Flips `committed` before any earlier-registered entry's
    * own disposer runs, later in this same `.then()` chain. */
   drain = (): void => {
+    this.closed = true   // issue #3968: no task starts from here on
     // item 318: `aborting` is the reject signal for an already-activated
     // component (a session-level abort of per-tool-call work). When set,
     // `drain` runs but does NOT commit: `committed` stays false, so every
@@ -3420,6 +3602,8 @@ export interface RuntimeSnapshot {
   /** issue #2009: bracketed host-map writes whose `undo` did not reverse them
    *  (see `journalMisses`). Empty ⇔ every bracketed write was reversed. */
   journalMisses: string[]
+  /** issue #3968: started tasks that failed unread (see `taskResidue`). */
+  taskResidue: string[]
 }
 
 export function snapshotRuntime(ctx: Context): RuntimeSnapshot {
@@ -3438,6 +3622,7 @@ export function snapshotRuntime(ctx: Context): RuntimeSnapshot {
     ),
     liveHostResources: [...liveResources].sort(),
     journalMisses: [...journalMisses],
+    taskResidue: [...taskResidue],
   }
 }
 

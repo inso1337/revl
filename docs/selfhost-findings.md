@@ -512,7 +512,7 @@ user variants as a Go type-switch IIFE, and user type names in `go_type`. New
 fixtures `records.rvl` / `variants.rvl` cross-check `emit_src(ir) ==
 backends/go/emit.py emit(ir)` to the last byte; slice-1 fixtures stay green.
 Deferred (excluded, not approximated): functional record-update (the go reference
-RAISES on it — python/ts only), the built-in Opt/Result/Map surface and its
+raised on it at the time; go emits it since #3889), the built-in Opt/Result/Map surface and its
 preambles, stdlib builtins, and the live-component world.
 
 ### Friction: 8-field threaded Ctx, no record-update to spread it (LOW)
@@ -1745,7 +1745,7 @@ document the **fully-native** chain does not reproduce is therefore a
 they are named document by document in
 [`LOWER_GAP_DOCS`](../tests/test_selfhost_compile.py).
 
-Tiers whose whole corpus survives the fully-native chain: `py`, `wasm`.
+Tiers whose whole corpus survives the fully-native chain: `py`, `ts`, `java`, `wasm`.
 
 The per-tier counts are not stored here, because they move with every
 corpus document a pull request adds. Print them with
@@ -1781,25 +1781,21 @@ relative to the tier's own corpus directory, `tests/fixtures/emit_<tier>_corpus/
 
 `ts`:
 
-- `int_inline_2904.rvl`
+- none; the fully-native chain reproduces the whole corpus.
 
 `go`:
 
 - `generic_fn.rvl`
-- `../emit_rust_corpus/generic_variant.rvl`
-- `../emit_rust_corpus/comp_provide_generic_variant.rvl`
 - `comp_provide_empty_list.rvl`
 
 `java`:
 
-- `comp_provide_ctx_bind.rvl`
+- none; the fully-native chain reproduces the whole corpus.
 
 `rust`:
 
 - `method_control_flow.rvl`
 - `generic_fn.rvl`
-- `generic_variant.rvl`
-- `comp_provide_generic_variant.rvl`
 
 `wasm`:
 
