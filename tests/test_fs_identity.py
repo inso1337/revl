@@ -166,10 +166,17 @@ def _corpus(base: Path) -> list[dict]:
     if os.path.isdir("/private/var") and os.path.realpath("/var") == "/private/var":
         cases.append({"a": "/var", "b": "/private/var", "same": True, "relation": "Same"})
     # a case-only difference on a case-insensitive volume (the macOS default
-    # for the tmp volume): detect it rather than assume it
+    # for the tmp volume): detect it rather than assume it. On a case-sensitive
+    # volume the upper-case spelling does not exist at all — that absence IS
+    # the answer, not an error.
     (base / "caseprobe").write_text("p", encoding="utf-8")
     try:
-        if os.stat(base / "CASEPROBE").st_ino == os.stat(base / "caseprobe").st_ino:
+        try:
+            insensitive = (os.stat(base / "CASEPROBE").st_ino
+                           == os.stat(base / "caseprobe").st_ino)
+        except FileNotFoundError:
+            insensitive = False
+        if insensitive:
             cases.append({"a": f"{b}/STATE", "b": f"{b}/state",
                           "same": True, "relation": "Same"})
     finally:
