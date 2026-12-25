@@ -9037,6 +9037,15 @@ fn walk_one_stmt(s: Stmt, cx: Ctx, a: Ac) -> Ac {
     let marked = ((s.kind == "emit") || (s.kind == "compensate"));
     let scx = ctx_acq(cx.clone(), stmt_acq_where(&s.kind));
     let na = note_host_emission(s.clone(), cx.clone(), a.clone());
+    if (s.edge == "subscribe") {
+        let hn = match s.e.clone() {
+    Expr::Var(v) => v,
+    _ => String::from(""),
+};
+        if (((hn != "") && (!bare_declared(cx.clone(), &hn))) && (mget_str(cx.provKeySvc.clone(), stream_req_key(&cx.compName, &hn)) != "")) {
+            return na;
+        }
+    }
     let root_ = acq_root_of(s.clone());
     if root_.hit {
         return walk_exprs(&root_.args, 0i64, marked.clone(), scx, na);
@@ -11160,6 +11169,10 @@ fn ext_eval_key(name: &str) -> String {
     return String::from("emit#").revl_concat(&name);
 }
 
+fn stream_req_key(comp: &str, name: &str) -> String {
+    return ((String::from("streamreq#").revl_concat(&comp)).revl_concat("#")).revl_concat(&name);
+}
+
 fn eval_of(cx: Ctx, name: &str) -> String {
     return mget_str(cx.provKeySvc, ext_eval_key(name));
 }
@@ -11224,7 +11237,13 @@ fn req_map_of(reqs: &[Bind]) -> std::collections::HashMap<String, String> {
 }
 
 fn ctx_for(base: Ctx, comp: CompD) -> Ctx {
-    return Ctx { svcs: base.svcs.clone(), ambOps: base.ambOps.clone(), reqMap: req_map_of(&comp.reqMap), caps: base.caps.clone(), colored: base.colored.clone(), emittingNames: base.emittingNames.clone(), asyncExterns: base.asyncExterns.clone(), scopeNames: scope_names_of(comp.clone()), fnNames: base.fnNames.clone(), compName: comp.name.clone(), fnAsyncSlots: base.fnAsyncSlots.clone(), underArrow: false, handles: handles_of(comp.clone()), provKeySvc: base.provKeySvc.clone(), provAlias: std::collections::HashMap::new(), svcTys: vec![], localArrows: std::collections::HashMap::new(), acqWhere: String::from("this position"), emitPos: String::from(""), appr: base.appr.clone(), acqRoot: false };
+    let mut pks = base.provKeySvc;
+    let mut sri = 0i64;
+    while (sri < comp.streamReqs.revl_length()) {
+        pks.insert(stream_req_key(&comp.name, &(comp.streamReqs)[(sri) as usize].name), (comp.streamReqs)[(sri) as usize].ty.clone());
+        sri = (sri).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return Ctx { svcs: base.svcs.clone(), ambOps: base.ambOps.clone(), reqMap: req_map_of(&comp.reqMap), caps: base.caps.clone(), colored: base.colored.clone(), emittingNames: base.emittingNames.clone(), asyncExterns: base.asyncExterns.clone(), scopeNames: scope_names_of(comp.clone()), fnNames: base.fnNames.clone(), compName: comp.name.clone(), fnAsyncSlots: base.fnAsyncSlots.clone(), underArrow: false, handles: handles_of(comp.clone()), provKeySvc: pks, provAlias: std::collections::HashMap::new(), svcTys: vec![], localArrows: std::collections::HashMap::new(), acqWhere: String::from("this position"), emitPos: String::from(""), appr: base.appr.clone(), acqRoot: false };
 }
 
 fn handles_of(comp: CompD) -> std::collections::HashMap<String, String> {
@@ -46994,6 +47013,20 @@ fn a_redirect_never_fires_on_a_valid_program__no_false_refusal_() {
     assert!((admit_src(String::from("fn f(xs: List[Int], c: Bool) -> Int { return xs[c ? 0 : 1] }")) == ""));
     assert!((admit_src(String::from("fn f(n: Int) -> Int { let len = n return len }")) == ""));
     assert!((admit_src(String::from("service S { emission[fs.write(path=\"/tmp\")] fn go(r: Str) -> Int }")) == ""));
+}
+
+#[test]
+fn a_required_stream_read_bare_in_a_merge_operand_is_admitted() {
+    let v = admit_src(String::from("event Ord(key: id) { id: Str, n: Int }\nservice Sink { emission fn write(v: Str) -> Int }\ncomponent C requires feed: Stream[Ord], other: Stream[Ord], sink: Sink {\n  let sub = subscribe merge(feed, other) undo sub.close()\n  every o in sub { emit sink.write(o.id) }\n}"));
+    assert!((v == ""));
+    let w = admit_src(String::from("event Ord(key: id) { id: Str, n: Int }\nservice Sink { emission fn write(v: Str) -> Int }\ncomponent C requires feed: Stream[Ord], other: Stream[Ord], third: Stream[Ord], sink: Sink {\n  let sub = subscribe merge(merge(feed, other), third) undo sub.close()\n  every o in sub { emit sink.write(o.id) }\n}"));
+    assert!((w == ""));
+}
+
+#[test]
+fn a_required_stream_read_bare_in_a_subscribe_head_is_admitted() {
+    let v = admit_src(String::from("event Ord(key: id) { id: Str, n: Int }\nservice Sink { emission fn write(v: Str) -> Int }\ncomponent C requires feed: Stream[Ord], other: Stream[Ord], sink: Sink {\n  let sub = subscribe feed undo sub.close()\n  every o in sub { emit sink.write(o.id) }\n}"));
+    assert!((v == ""));
 }
 
 #[test]

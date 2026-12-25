@@ -1335,6 +1335,8 @@
    "oracle-accept:a parameter named like a deferred extern shadows it",
    "oracle-accept:a provide method named like a module fn beside a local of that name",
    "oracle-accept:a record field named like a callable the test calls",
+   "oracle-accept:a required stream read bare in a merge operand",
+   "oracle-accept:a required stream read bare in a subscribe head",
    "oracle-accept:a test local sharing a callable's name that the test never calls",
    "oracle-accept:issue 1980: a literal key read restored the same way",
    "oracle-accept:issue 1980: a match restoring the value the body read",
