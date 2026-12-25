@@ -13,20 +13,6 @@ pub struct MovSt {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct BoxEdge {
-    owner: String,
-    kind: String,
-    member: String,
-    target: String,
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct BoxedEdges {
-    cases: std::collections::HashMap<String, std::collections::HashMap<String, bool>>,
-    fields: std::collections::HashMap<String, std::collections::HashMap<String, bool>>,
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FnD {
     name: String,
     isEmExtern: bool,
@@ -1322,6 +1308,20 @@ pub struct Sout {
     lines: Vec<String>,
     #[serde(rename = "ctx")]
     ctx_: RsCtx,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BoxEdge {
+    owner: String,
+    kind: String,
+    member: String,
+    target: String,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BoxedEdges {
+    cases: std::collections::HashMap<String, std::collections::HashMap<String, bool>>,
+    fields: std::collections::HashMap<String, std::collections::HashMap<String, bool>>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -2746,167 +2746,6 @@ fn emit_v3_functions(functions: Vec<Value>, fr: std::collections::HashMap<String
     return out;
 }
 
-fn inline_cycle_target(ftype: String, types: Value) -> String {
-    let mut t = ftype;
-    let mut seen = 0i64;
-    while true {
-        let lb = t.revl_index_of("[");
-        if ((!t.revl_ends_with("]")) || (lb <= 0i64)) {
-            if value_has(types.clone(), t.clone()) {
-                return t;
-            }
-            return String::from("");
-        }
-        let head = t.revl_slice(0i64, lb);
-        let inner = t.revl_slice((lb).checked_add(1i64).expect("revl: Int overflow"), (t.revl_length()).checked_sub(1i64).expect("revl: Int overflow"));
-        if (head == "Opt") {
-            t = strip_spaces(inner.clone());
-        } else {
-            if (head == "Result") {
-                for part in split_generic(inner.clone()) {
-                    let target = inline_cycle_target(part.clone(), types.clone());
-                    if (target != "") {
-                        return target;
-                    }
-                }
-                return String::from("");
-            } else {
-                return String::from("");
-            }
-        }
-        seen = (seen).checked_add(1i64).expect("revl: Int overflow");
-        if (seen > 64i64) {
-            return String::from("");
-        }
-    }
-    return String::from("");
-}
-
-fn edge_is_boxed(m: std::collections::HashMap<String, std::collections::HashMap<String, bool>>, owner: String, member: String) -> bool {
-    if (!m.contains_key(&owner)) {
-        return false;
-    }
-    return match m.get(&owner).cloned() {
-    Some(v) => v.contains_key(&member),
-    None => false,
-    _ => unreachable!(),
-};
-}
-
-fn edge_box(m: std::collections::HashMap<String, std::collections::HashMap<String, bool>>, owner: String, member: String) -> std::collections::HashMap<String, std::collections::HashMap<String, bool>> {
-    let mut members = std::collections::HashMap::new();
-    if m.contains_key(&owner) {
-        members = match m.get(&owner).cloned() {
-    Some(v) => v,
-    None => std::collections::HashMap::new(),
-    _ => unreachable!(),
-};
-    }
-    return { let mut c = m.clone(); c.insert(owner.clone(), { let mut c = members.clone(); c.insert(member, true); c }); c };
-}
-
-fn edges_of(adj: std::collections::HashMap<String, Vec<BoxEdge>>, node: String) -> Vec<BoxEdge> {
-    return match adj.get(&node).cloned() {
-    Some(v) => v,
-    None => vec![],
-    _ => unreachable!(),
-};
-}
-
-fn boxed_reaches(start: String, goal: &str, adj: std::collections::HashMap<String, Vec<BoxEdge>>, cases: std::collections::HashMap<String, std::collections::HashMap<String, bool>>, fields: std::collections::HashMap<String, std::collections::HashMap<String, bool>>) -> bool {
-    let mut seen = std::collections::HashMap::new();
-    let mut queue = vec![start];
-    let mut cursor = 0i64;
-    while (cursor < queue.revl_length()) {
-        let node = (queue)[(cursor) as usize].clone();
-        cursor = (cursor).checked_add(1i64).expect("revl: Int overflow");
-        for e in edges_of(adj.clone(), node.clone()) {
-            if (e.kind == "case") {
-                if edge_is_boxed(cases.clone(), node.clone(), e.member.clone()) {
-                    continue;
-                }
-            } else {
-                if edge_is_boxed(fields.clone(), node.clone(), e.member.clone()) {
-                    continue;
-                }
-            }
-            if (e.target == goal) {
-                return true;
-            }
-            if (!seen.contains_key(&e.target)) {
-                seen.insert(e.target.clone(), true);
-                queue.push(e.target.clone());
-            }
-        }
-    }
-    return false;
-}
-
-fn recursive_boxed_edges(types: Value) -> BoxedEdges {
-    let mut adj = std::collections::HashMap::new();
-    let mut enum_edges: Vec<BoxEdge> = vec![];
-    let mut field_edges: Vec<BoxEdge> = vec![];
-    for name in value_keys(types.clone()) {
-        let spec = value_field(types.clone(), name.clone());
-        let kind = value_str(value_field(spec.clone(), String::from("kind")));
-        let mut edges: Vec<BoxEdge> = vec![];
-        if (kind == "record") {
-            let fields = value_field(spec.clone(), String::from("fields"));
-            for field in value_keys(fields.clone()) {
-                let target = inline_cycle_target(value_str(value_field(fields.clone(), field.clone())), types.clone());
-                if (target != "") {
-                    let e = BoxEdge { owner: name.clone(), kind: String::from("field"), member: field.clone(), target: target.clone() };
-                    edges.push(e.clone());
-                    field_edges.push(e.clone());
-                }
-            }
-        } else {
-            if (kind == "variant") {
-                for case in value_list(value_field(spec.clone(), String::from("cases"))) {
-                    let target = inline_cycle_target(value_str(value_field(case.clone(), String::from("payload"))), types.clone());
-                    if (target != "") {
-                        let e = BoxEdge { owner: name.clone(), kind: String::from("case"), member: value_str(value_field(case.clone(), String::from("name"))), target: target.clone() };
-                        edges.push(e.clone());
-                        enum_edges.push(e.clone());
-                    }
-                }
-            }
-        }
-        adj.insert(name.clone(), edges.clone());
-    }
-    let mut cases = std::collections::HashMap::new();
-    let mut fields = std::collections::HashMap::new();
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for e in enum_edges.clone() {
-            if edge_is_boxed(cases.clone(), e.owner.clone(), e.member.clone()) {
-                continue;
-            }
-            if boxed_reaches(e.target.clone(), &e.owner, adj.clone(), cases.clone(), fields.clone()) {
-                cases = edge_box(cases.clone(), e.owner.clone(), e.member.clone());
-                changed = true;
-                break;
-            }
-        }
-        if changed {
-            continue;
-        }
-        for e in field_edges.clone() {
-            if edge_is_boxed(fields.clone(), e.owner.clone(), e.member.clone()) {
-                continue;
-            }
-            if boxed_reaches(e.target.clone(), &e.owner, adj.clone(), cases.clone(), fields.clone()) {
-                fields = edge_box(fields.clone(), e.owner.clone(), e.member.clone());
-                changed = true;
-                break;
-            }
-        }
-    }
-    let result = BoxedEdges { cases: cases.clone(), fields: fields.clone() };
-    return result;
-}
-
 fn record_shape(spec: Value) -> String {
     let fields = value_field(spec.clone(), String::from("fields"));
     let mut parts: Vec<String> = vec![];
@@ -2935,10 +2774,111 @@ fn record_canonicals(types: Value) -> std::collections::HashMap<String, String> 
     return canonical;
 }
 
+fn names_value_word(s: &str) -> bool {
+    let mut i = s.revl_index_of("Value");
+    let mut from = 0i64;
+    while (i >= 0i64) {
+        let at = (from).checked_add(i).expect("revl: Int overflow");
+        let lead = if (at == 0i64) { false } else { is_ident_code({ s.chars().nth(((at).checked_sub(1i64).expect("revl: Int overflow")) as usize).unwrap() as u32 as i64 }) };
+        let trail = if ((at).checked_add(5i64).expect("revl: Int overflow") >= s.revl_length()) { false } else { is_ident_code({ s.chars().nth(((at).checked_add(5i64).expect("revl: Int overflow")) as usize).unwrap() as u32 as i64 }) };
+        if ((!lead) && (!trail)) {
+            return true;
+        }
+        from = (at).checked_add(1i64).expect("revl: Int overflow");
+        i = (s.revl_slice(from, s.revl_length())).revl_index_of("Value");
+    }
+    return false;
+}
+
+fn is_ident_code(c: i64) -> bool {
+    return (((((c >= 48i64) && (c <= 57i64)) || ((c >= 65i64) && (c <= 90i64))) || ((c >= 97i64) && (c <= 122i64))) || (c == 95i64));
+}
+
+fn declaration_surfaces(spec: Value) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let fields = value_field(spec.clone(), String::from("fields"));
+    for f in value_keys(fields.clone()) {
+        out.push(value_str(value_field(fields.clone(), f.clone())));
+    }
+    for case in value_list(value_field(spec.clone(), String::from("cases"))) {
+        let payload = value_field(case.clone(), String::from("payload"));
+        if (!value_is_null(payload.clone())) {
+            out.push(value_str(payload.clone()));
+        }
+    }
+    return out;
+}
+
+fn surface_reaches_carrying(surface: String, carrying: std::collections::HashMap<String, bool>, shadowed: &[String]) -> bool {
+    let t = trim(surface.clone());
+    let mut n = 0i64;
+    while ((n < t.revl_length()) && is_ident_code({ t.chars().nth((n) as usize).unwrap() as u32 as i64 })) {
+        n = (n).checked_add(1i64).expect("revl: Int overflow");
+    }
+    let head = t.revl_slice(0i64, n);
+    if (((head != "") && (shadowed.revl_index_of(&head) < 0i64)) && carrying.contains_key(&head)) {
+        return true;
+    }
+    let rest = trim(t.revl_slice(n, t.revl_length()));
+    if (((head == "") || (!rest.revl_starts_with("["))) || (!rest.revl_ends_with("]"))) {
+        return false;
+    }
+    for arg in split_generic(rest.revl_slice(1i64, (rest.revl_length()).checked_sub(1i64).expect("revl: Int overflow"))) {
+        if surface_reaches_carrying(arg.clone(), carrying.clone(), shadowed) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn value_carrying_types(types: Value, tnames: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, bool> {
+    let mut carrying = std::collections::HashMap::new();
+    for name in value_keys(types.clone()) {
+        let spec = value_field(types.clone(), name.clone());
+        let mut params: Vec<String> = vec![];
+        for p in value_list(value_field(spec.clone(), String::from("params"))) {
+            params.push(value_str(p.clone()));
+        }
+        let scope = with_tparams(tnames.clone(), params.clone());
+        for s in declaration_surfaces(spec.clone()) {
+            if names_value_word(&rust_type_t(Value::new(serde_json::Value::from(s.clone())), scope.clone())) {
+                carrying.insert(name.clone(), true);
+            }
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let mut extra: Vec<String> = vec![];
+        for name in value_keys(types.clone()) {
+            if carrying.contains_key(&name) {
+                continue;
+            }
+            let spec = value_field(types.clone(), name.clone());
+            let mut params: Vec<String> = vec![];
+            for p in value_list(value_field(spec.clone(), String::from("params"))) {
+                params.push(value_str(p.clone()));
+            }
+            for s in declaration_surfaces(spec.clone()) {
+                if surface_reaches_carrying(s.clone(), carrying.clone(), &params) {
+                    extra.push(name.clone());
+                    break;
+                }
+            }
+        }
+        for name in extra.clone() {
+            carrying.insert(name.clone(), true);
+        }
+        changed = (extra.revl_length() > 0i64);
+    }
+    return carrying;
+}
+
 fn emit_v3_types(types: Value, tnames: std::collections::HashMap<String, String>) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     let boxed = recursive_boxed_edges(types.clone());
     let canonicals = record_canonicals(types.clone());
+    let carrying = value_carrying_types(types.clone(), tnames.clone());
     for name in value_keys(types.clone()) {
         let spec = value_field(types.clone(), name.clone());
         let kind = value_str(value_field(spec.clone(), String::from("kind")));
@@ -2954,7 +2894,7 @@ fn emit_v3_types(types: Value, tnames: std::collections::HashMap<String, String>
                 out.push(String::from(""));
                 continue;
             }
-            out.push(String::from("#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]"));
+            out.push(if carrying.contains_key(&name) { String::from("#[derive(Clone, Debug)]") } else { String::from("#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]") });
             out.push(format!("pub struct {} {{", nm));
             let fields = value_field(spec.clone(), String::from("fields"));
             for field in value_keys(fields.clone()) {
@@ -2971,8 +2911,13 @@ fn emit_v3_types(types: Value, tnames: std::collections::HashMap<String, String>
             out.push(String::from("}"));
         } else {
             if (kind == "variant") {
-                out.push(String::from("#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]"));
-                out.push(format!("#[serde(tag = \"$kind\", content = \"$value\")]"));
+                if carrying.contains_key(&name) {
+                    out.push(String::from("#[derive(Clone, Debug)]"));
+                    out.push(String::from("// no serde derive: the variant carries the erased `Value`"));
+                } else {
+                    out.push(String::from("#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]"));
+                    out.push(format!("#[serde(tag = \"$kind\", content = \"$value\")]"));
+                }
                 let params = value_list(value_field(spec.clone(), String::from("params")));
                 let mut raw_params: Vec<String> = vec![];
                 let mut pnames: Vec<String> = vec![];
@@ -38986,7 +38931,169 @@ pub fn rs_sorted_key(names: Vec<String>) -> String {
     return list_sort(names).revl_join(",");
 }
 
+fn inline_cycle_target(ftype: String, types: Value) -> String {
+    let mut t = ftype;
+    let mut seen = 0i64;
+    while true {
+        let lb = t.revl_index_of("[");
+        if ((!t.revl_ends_with("]")) || (lb <= 0i64)) {
+            if value_has(types.clone(), t.clone()) {
+                return t;
+            }
+            return String::from("");
+        }
+        let head = t.revl_slice(0i64, lb);
+        let inner = t.revl_slice((lb).checked_add(1i64).expect("revl: Int overflow"), (t.revl_length()).checked_sub(1i64).expect("revl: Int overflow"));
+        if (head == "Opt") {
+            t = strip_spaces(inner.clone());
+        } else {
+            if (head == "Result") {
+                for part in split_generic(inner.clone()) {
+                    let target = inline_cycle_target(part.clone(), types.clone());
+                    if (target != "") {
+                        return target;
+                    }
+                }
+                return String::from("");
+            } else {
+                return String::from("");
+            }
+        }
+        seen = (seen).checked_add(1i64).expect("revl: Int overflow");
+        if (seen > 64i64) {
+            return String::from("");
+        }
+    }
+    return String::from("");
+}
+
+pub fn edge_is_boxed(m: std::collections::HashMap<String, std::collections::HashMap<String, bool>>, owner: String, member: String) -> bool {
+    if (!m.contains_key(&owner)) {
+        return false;
+    }
+    return match m.get(&owner).cloned() {
+    Some(v) => v.contains_key(&member),
+    None => false,
+    _ => unreachable!(),
+};
+}
+
+fn edge_box(m: std::collections::HashMap<String, std::collections::HashMap<String, bool>>, owner: String, member: String) -> std::collections::HashMap<String, std::collections::HashMap<String, bool>> {
+    let mut members = std::collections::HashMap::new();
+    if m.contains_key(&owner) {
+        members = match m.get(&owner).cloned() {
+    Some(v) => v,
+    None => std::collections::HashMap::new(),
+    _ => unreachable!(),
+};
+    }
+    return { let mut c = m.clone(); c.insert(owner.clone(), { let mut c = members.clone(); c.insert(member, true); c }); c };
+}
+
+fn edges_of(adj: std::collections::HashMap<String, Vec<BoxEdge>>, node: String) -> Vec<BoxEdge> {
+    return match adj.get(&node).cloned() {
+    Some(v) => v,
+    None => vec![],
+    _ => unreachable!(),
+};
+}
+
+fn boxed_reaches(start: String, goal: &str, adj: std::collections::HashMap<String, Vec<BoxEdge>>, cases: std::collections::HashMap<String, std::collections::HashMap<String, bool>>, fields: std::collections::HashMap<String, std::collections::HashMap<String, bool>>) -> bool {
+    let mut seen = std::collections::HashMap::new();
+    let mut queue = vec![start];
+    let mut cursor = 0i64;
+    while (cursor < queue.revl_length()) {
+        let node = (queue)[(cursor) as usize].clone();
+        cursor = (cursor).checked_add(1i64).expect("revl: Int overflow");
+        for e in edges_of(adj.clone(), node.clone()) {
+            if (e.kind == "case") {
+                if edge_is_boxed(cases.clone(), node.clone(), e.member.clone()) {
+                    continue;
+                }
+            } else {
+                if edge_is_boxed(fields.clone(), node.clone(), e.member.clone()) {
+                    continue;
+                }
+            }
+            if (e.target == goal) {
+                return true;
+            }
+            if (!seen.contains_key(&e.target)) {
+                seen.insert(e.target.clone(), true);
+                queue.push(e.target.clone());
+            }
+        }
+    }
+    return false;
+}
+
+pub fn recursive_boxed_edges(types: Value) -> BoxedEdges {
+    let mut adj = std::collections::HashMap::new();
+    let mut enum_edges: Vec<BoxEdge> = vec![];
+    let mut field_edges: Vec<BoxEdge> = vec![];
+    for name in value_keys(types.clone()) {
+        let spec = value_field(types.clone(), name.clone());
+        let kind = value_str(value_field(spec.clone(), String::from("kind")));
+        let mut edges: Vec<BoxEdge> = vec![];
+        if (kind == "record") {
+            let fields = value_field(spec.clone(), String::from("fields"));
+            for field in value_keys(fields.clone()) {
+                let target = inline_cycle_target(value_str(value_field(fields.clone(), field.clone())), types.clone());
+                if (target != "") {
+                    let e = BoxEdge { owner: name.clone(), kind: String::from("field"), member: field.clone(), target: target.clone() };
+                    edges.push(e.clone());
+                    field_edges.push(e.clone());
+                }
+            }
+        } else {
+            if (kind == "variant") {
+                for case in value_list(value_field(spec.clone(), String::from("cases"))) {
+                    let target = inline_cycle_target(value_str(value_field(case.clone(), String::from("payload"))), types.clone());
+                    if (target != "") {
+                        let e = BoxEdge { owner: name.clone(), kind: String::from("case"), member: value_str(value_field(case.clone(), String::from("name"))), target: target.clone() };
+                        edges.push(e.clone());
+                        enum_edges.push(e.clone());
+                    }
+                }
+            }
+        }
+        adj.insert(name.clone(), edges.clone());
+    }
+    let mut cases = std::collections::HashMap::new();
+    let mut fields = std::collections::HashMap::new();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for e in enum_edges.clone() {
+            if edge_is_boxed(cases.clone(), e.owner.clone(), e.member.clone()) {
+                continue;
+            }
+            if boxed_reaches(e.target.clone(), &e.owner, adj.clone(), cases.clone(), fields.clone()) {
+                cases = edge_box(cases.clone(), e.owner.clone(), e.member.clone());
+                changed = true;
+                break;
+            }
+        }
+        if changed {
+            continue;
+        }
+        for e in field_edges.clone() {
+            if edge_is_boxed(fields.clone(), e.owner.clone(), e.member.clone()) {
+                continue;
+            }
+            if boxed_reaches(e.target.clone(), &e.owner, adj.clone(), cases.clone(), fields.clone()) {
+                fields = edge_box(fields.clone(), e.owner.clone(), e.member.clone());
+                changed = true;
+                break;
+            }
+        }
+    }
+    let result = BoxedEdges { cases: cases.clone(), fields: fields.clone() };
+    return result;
+}
+
 pub fn rs_build_type_tables(types: Value) -> RsTypeTables {
+    let boxed = recursive_boxed_edges(types.clone());
     let mut ca = std::collections::HashMap::new();
     let mut cp = std::collections::HashMap::new();
     let mut rbf = std::collections::HashMap::new();
@@ -39009,6 +39116,12 @@ pub fn rs_build_type_tables(types: Value) -> RsTypeTables {
             let fields = value_field(spec.clone(), String::from("fields"));
             for f in value_keys(fields.clone()) {
                 ft.insert(format!("{}.{}", name, f), value_str(value_field(fields.clone(), f.clone())));
+                if edge_is_boxed(boxed.fields.clone(), name.clone(), f.clone()) {
+                    ft.insert(format!("{}#box.{}", name, f), String::from("1"));
+                }
+            }
+            for p in params.clone() {
+                ft.insert(format!("{}#param.{}", name, value_str(p.clone())), String::from("1"));
             }
             let key = rs_sorted_key(value_keys(fields.clone()));
             if rbf.contains_key(&key) {
@@ -40215,14 +40328,49 @@ fn render_record(node: Value, ctx_: RsCtx) -> String {
         names.push(value_str(value_at(f.clone(), 0i64)));
     }
     let tn = record_type_for_fields(ctx_.clone(), names.clone());
+    let raw = map_get(ctx_.rbf.clone(), rs_sorted_key(names.clone()));
     let mut body: Vec<String> = vec![];
     for f in fields {
         let k = value_str(value_at(f.clone(), 0i64));
         let vnode = value_at(f.clone(), 1i64);
         let r = by_value_arg(vnode.clone(), render_expr(vnode.clone(), ctx_.clone()), ctx_.clone());
-        body.push(format!("{}: {}", rs_mangle(k.clone()), r));
+        body.push(format!("{}: {}", rs_mangle(k.clone()), record_field_value(ctx_.clone(), raw.clone(), k.clone(), vnode.clone(), r.clone())));
     }
     return format!("{} {{ {} }}", tn, body.revl_join(", "));
+}
+
+pub fn record_field_value(ctx_: RsCtx, raw: String, field: String, vnode: Value, rendered: String) -> String {
+    let mut r = rendered;
+    let declared = map_get(ctx_.ft.clone(), format!("{}.{}", raw, field));
+    if ((declared != "") && (!ctx_.ft.contains_key(&format!("{}#param.{}", raw, declared)))) {
+        r = coerce_any_arg(vnode.clone(), r.clone(), declared.clone(), ctx_.clone());
+    }
+    if ctx_.ft.contains_key(&format!("{}#box.{}", raw, field)) {
+        r = format!("Box::new({})", r);
+    }
+    return r;
+}
+
+pub fn coerce_any_arg(vnode: Value, rendered: String, declared: String, ctx_: RsCtx) -> String {
+    if is_fn_type(declared.clone()) {
+        return rendered;
+    }
+    let ty = v3_infer_type(vnode.clone(), ctx_.clone());
+    let scalar = (((((ty == "Str") || (ty == "Int")) || (ty == "Int32")) || (ty == "Float")) || (ty == "Bool"));
+    let list = ((ty == "List[Any]") || (ty == "List[Value]"));
+    if ((!scalar) && (!list)) {
+        return rendered;
+    }
+    if (rust_type_t(Value::new(serde_json::Value::from(declared.clone())), ctx_.tn.clone()) != "Value") {
+        return rendered;
+    }
+    if (ty == "Float") {
+        return format!("Value::new(match serde_json::Number::from_f64({}) {{ Some(_n) => serde_json::Value::Number(_n), None => panic!(\"a non-finite Float has no representation in a dynamic value\") }})", rendered);
+    }
+    if list {
+        return format!("Value::new(serde_json::Value::Array(({}).iter().map(|_e| _e.downcast::<serde_json::Value>().map(|_j| (*_j).clone()).unwrap_or(serde_json::Value::Null)).collect::<Vec<serde_json::Value>>()))", rendered);
+    }
+    return format!("Value::new(serde_json::Value::from({}))", rendered);
 }
 
 pub fn render_match(node: Value, ctx_: RsCtx) -> String {
