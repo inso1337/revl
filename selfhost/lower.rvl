@@ -807,6 +807,26 @@ fn at_pub_prefix(ts: List[Token], i: Int) -> Bool {
       || (atw(ts, i + 1, "verified") && atw(ts, i + 2, "fn"))
 }
 
+// The declaration head that follows the `endorse[<origin>]` slots of a
+// top-level `pub` head, or -1 when the token at `i` does not open such a
+// slot. Item 249 Slice C: the reference reads the slot between the `pub`
+// prefix and the head (`pub endorse[…] fn`, parser.py `_endorse_slot`),
+// naming the taint classes the body may declassify; admission issues no
+// verdict for the slot itself, so the walker steps it and resumes at the
+// head. One or more brackets are stepped; an unclosed bracket returns -1 so
+// the caller keeps its refusal rather than stepping into a false admission.
+fn pub_endorse_slots_end(ts: List[Token], i: Int) -> Int {
+  if (!ati(ts, i, "endorse") || !atk(ts, i + 1, "[")) { return 0 - 1 }
+  var j = i
+  while (ati(ts, j, "endorse") && atk(ts, j + 1, "[")) {
+    var k = j + 2
+    while (k < ts.length() && !atk(ts, k, "]")) { k += 1 }
+    if (k >= ts.length()) { return 0 - 1 }
+    j = k + 1
+  }
+  return j
+}
+
 // Every Upper-cased name a `type` declaration mentions — the ADT CONSTRUCTORS a
 // bare call head may legitimately be (`type Step = Final(Str) | NeedTool(T)`
 // makes `Final(...)` and `NeedTool(...)` callable heads in a component body).
@@ -4507,6 +4527,23 @@ fn p_top(ts: List[Token], i: Int, pg: Prog) -> Prog {
     if (vf != "") {
       return p_top(ts, skip_line(ts, i),
                    bad_prog(pg, "expected `fn` after `verified`, found ".concat(vf)))
+    }
+  }
+  // item 249 Slice C: a `pub` head carrying an `endorse[<origin>]` slot
+  // (`pub endorse[…] fn`, the spelling `stdlib/crypto.rvl`'s declassifying
+  // wrappers use). The reference reads the slot between the `pub` prefix and
+  // the head; it carried no verdict here and the head was refused as an
+  // `unexpected declaration`, a false refusal of a form the reference admits.
+  // The slot is stepped and the walk resumes at the head, but only when the
+  // head is one the reference allows after the slot — `fn`, `type`,
+  // `service`, `extern` — so a spelling the reference refuses (a `verified`
+  // after the slot, say) keeps its refusal instead of becoming a false
+  // admission. Every `pub` head without the slot is untouched.
+  if (atw(ts, i, "pub")) {
+    let pe = pub_endorse_slots_end(ts, i + 1)
+    if (pe != 0 - 1 && (atw(ts, pe, "fn") || atw(ts, pe, "type")
+        || atw(ts, pe, "service") || atw(ts, pe, "extern"))) {
+      return p_top(ts, pe, pg)
     }
   }
   if (at_pub_prefix(ts, i)) { return p_top(ts, i + 1, pg) }
