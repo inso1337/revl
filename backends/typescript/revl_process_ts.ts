@@ -24,6 +24,11 @@ import { execFileSync } from 'node:child_process'
 import { constants as osConstants } from 'node:os'
 import { MessageChannel, type MessagePort, Worker, receiveMessageOnPort } from 'node:worker_threads'
 
+/** `os.constants.signals` as a plain record. The @types/node `SignalConstants`
+ * interface carries no index signature, so a string key cannot index it
+ * directly (TS7053); a spread object literal can. */
+const SIGNAL_NUMBERS: Record<string, number> = { ...osConstants.signals }
+
 export interface Proc {
   pid: bigint | number
   start_ms: bigint | number
@@ -456,7 +461,7 @@ export function wait(p: Proc, timeoutMs: bigint | number): Raw {
   if (!got.done) return okFull({ pid: BigInt(pid), done: false })
   if (got.sig) {
     return okFull({ pid: BigInt(pid), done: true, status: 'signaled',
-                    code: BigInt(osConstants.signals[got.sig] ?? 0) })
+                    code: BigInt(SIGNAL_NUMBERS[got.sig] ?? 0) })
   }
   return okFull({ pid: BigInt(pid), done: true, status: 'exited',
                   code: BigInt(got.code ?? 0) })

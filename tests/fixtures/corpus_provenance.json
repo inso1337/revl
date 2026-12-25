@@ -1430,6 +1430,7 @@
    "stdlib/channel.rvl",
    "stdlib/memory.rvl",
    "stdlib/net.rvl",
+   "stdlib/process.rvl",
    "stdlib/result.rvl",
    "stdlib/socket.rvl",
    "stdlib/wire.rvl",
