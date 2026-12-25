@@ -150,7 +150,6 @@
     "kind=instance-get",
     "kind=optcall",
     "kind=optfield",
-    "kind=record_update",
     "kind=spawn",
     "lifecycle=<true>",
     "method=at",
