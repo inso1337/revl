@@ -31451,7 +31451,7 @@ fn safe_name(n: Str, sc: List[Bind], hostSc: List[Str]) -> Str {
 // --------------------------------------------------------------- subscribe
 
 type SubR = { sub: Str, at: Int, ok: Bool }
-type SubQ = { pol: Str, buf: Str, drn: Str, rep: Str, at: Int, ok: Bool }
+type SubQ = { pol: Str, buf: Str, drn: Str, rep: Int, at: Int, ok: Bool }
 
 // One `subscribe` head source, or one fan-in operand: a bare stream name (a
 // bound stream, or a required `Stream[T]`) or a nested `merge`.
@@ -31527,11 +31527,14 @@ fn at_sub_qual(ts: List[Token], i: Int) -> Bool {
 }
 
 // `rep` is the consumer's last-n `replay(<n>)` request (item 130 §4.5), kept as
-// the count's text; the durable `replay(from: …)` cursor form is not read here
-// and refuses. Whether a provider declared enough backlog is the caller's check.
-fn cir_sub_quals(ts: List[Token], k: Int, pol: Str, buf: Str, drn: Str, rep: Str) -> SubQ {
+// the parsed count (0 = none, and n >= 1 is required, so 0 is unambiguous); the
+// durable `replay(from: …)` cursor form is not read here and refuses. Whether a
+// provider declared enough backlog is the caller's check. An Int, not the
+// count's text: the rust emitter moves a Str method receiver, and a field read
+// twice (E0382) must stay a Copy.
+fn cir_sub_quals(ts: List[Token], k: Int, pol: Str, buf: Str, drn: Str, rep: Int) -> SubQ {
   if (!at_sub_qual(ts, k)) { return { pol: pol, buf: buf, drn: drn, rep: rep, at: k, ok: true } }
-  let bad = { pol: "", buf: "", drn: "", rep: "", at: k, ok: false }
+  let bad = { pol: "", buf: "", drn: "", rep: 0, at: k, ok: false }
   let w = tkc(ts, k).text
   if (w == "policy") {
     if (pol != "" || !atk(ts, k + 1, "ident")) { return bad }
@@ -31546,10 +31549,10 @@ fn cir_sub_quals(ts: List[Token], k: Int, pol: Str, buf: Str, drn: Str, rep: Str
     return cir_sub_quals(ts, k + 2, pol, tkc(ts, k + 1).text, drn, rep)
   }
   if (w == "replay") {
-    if (rep != "" || !atk(ts, k + 2, "int") || !atk(ts, k + 3, ")")) { return bad }
+    if (rep != 0 || !atk(ts, k + 2, "int") || !atk(ts, k + 3, ")")) { return bad }
     let n = match tkc(ts, k + 2).text.to_int() { Some(v) => v, None => 0 - 1 }
     if (n < 1) { return bad }
-    return cir_sub_quals(ts, k + 4, pol, buf, drn, n.to_str())
+    return cir_sub_quals(ts, k + 4, pol, buf, drn, n)
   }
   if (drn != "" || !atk(ts, k + 1, "int") || !atk(ts, k + 2, "ident")) { return bad }
   let d = duration_ms_str(tkc(ts, k + 1).text, tkc(ts, k + 2).text)
@@ -32206,19 +32209,18 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (!head.ok) { return cir_fail(ts, i) }
     let stg = cir_sub_stages(ts, head.at, sc, hostSc, cx, "")
     if (!stg.ok) { return cir_fail(ts, i) }
-    let q = cir_sub_quals(ts, stg.at, "", "", "", "")
+    let q = cir_sub_quals(ts, stg.at, "", "", "", 0)
     if (!q.ok) { return cir_fail(ts, i) }
     // a consumer `replay(<n>)` (`_admit_replay`) is admitted only against the
     // provider's own last-n declaration on a bound source, recorded in scope as
     // `replay <safe>` by the source's `let-effect`; a fan-in, a required stream
     // or a request past the declared backlog keeps refusing (fail-closed)
-    if (q.rep != "") {
+    if (q.rep > 0) {
       if (!starts_with(head.sub, "{\"kind\": \"name\", \"id\": ")) { return cir_fail(ts, i) }
       let srcId = head.sub.slice(24, head.sub.length() - 2)
       let decl = tenv_get(sc, "replay ".concat(srcId))
       let dn = match decl.to_int() { Some(v) => v, None => 0 - 1 }
-      let wn = match q.rep.to_int() { Some(v) => v, None => 0 - 1 }
-      if (dn < 1 || wn > dn) { return cir_fail(ts, i) }
+      if (dn < 1 || q.rep > dn) { return cir_fail(ts, i) }
     }
     let pol = q.pol == "" ? "error" : q.pol
     // The `undo` is required by the surface (rule 3.2) and is read
@@ -32240,7 +32242,7 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (q.drn != "") { acq = acq.concat(", \"drain\": ").concat(q.drn) }
     // the admitted request, after `drain` on the acquire node as the reference
     // writes `acquire["replay"]`, and repeated as the step's last key
-    if (q.rep != "") { acq = acq.concat(", \"replay\": {\"count\": ").concat(q.rep).concat("}") }
+    if (q.rep > 0) { acq = acq.concat(", \"replay\": {\"count\": ").concat(q.rep.to_str()).concat("}") }
     acq = acq.concat("}")
     var step = "{\"step\": \"let-effect\", \"subscribe\": true, \"policy\": "
       .concat(jstr(pol)).concat(", \"acquire\": ").concat(acq)
@@ -32249,7 +32251,7 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
       .concat(", \"bind\": ").concat(jstr(safe))
     if (q.buf != "") { step = step.concat(", \"buffer\": ").concat(q.buf) }
     if (q.drn != "") { step = step.concat(", \"drain\": ").concat(q.drn) }
-    if (q.rep != "") { step = step.concat(", \"replay\": {\"count\": ").concat(q.rep).concat("}") }
+    if (q.rep > 0) { step = step.concat(", \"replay\": {\"count\": ").concat(q.rep.to_str()).concat("}") }
     step = step.concat("}")
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, q.at + 6, end, cx, provs, sc2, hostSc.push(name), nacc)
