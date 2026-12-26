@@ -80,9 +80,18 @@ forms, the sorted ``l_<bind>`` payload locals at their payload width, the
 wildcard tail) and ``??`` (``_nullish_expr``, the Opt cell held in the
 depth-indexed scratch).
 
-Still OUT: the demand-pulled
-reader helpers ``indexOf``/``split``/``join``; the checked-division total forms (their per-node
-``cdiv_*`` Int scratch locals); the ``Map`` value type (a named refusal);
+``readers.rvl`` adds the demand-pulled reader helpers: ``indexOf`` over Str
+and over ``List[Str|Int|Int32|Bool]`` (with and without a start index),
+``split``, ``join``, ``to_char``, the single-character ASCII classifiers and Str
+ordering (``$str_cmp``). Each helper is appended only when a body calls it, in
+the reference's fixed order. ``checked_div.rvl`` adds the total division forms
+(``checked_div_trunc``/``_floor``/``_euclid``/``checked_mod``): the per-call
+``cdiv_<n>_a``/``_b`` operand locals and the zero-divisor and ``Int.MIN / -1``
+Err cells.
+
+Still OUT: the ``Map`` value type (a named refusal); ``indexOf`` over a List
+whose element has no equality on this tier, and a total form in a record literal
+field (named refusals, ``emit_wasm_refusals/``);
 components/services; arrow values; ``@wasm`` externs; anonymous records reached
 with no expected type (the ``_anon`` counter path); and in-file ``test``/
 lifecycle-test emission."""
@@ -174,6 +183,14 @@ CORPUS = [
                     # variants (msc_<id> scrutinee locals, l_<bind> payload
                     # locals, nested and wildcard arms, eleven matches so the
                     # msc names sort as text) and `??` over Opt at depth > 0
+    "readers.rvl",  # the demand-pulled reader helpers: indexOf over Str and
+                    # List (Str bytes or the slot pattern, with and without a
+                    # start index), split, join, to_char, the ASCII classifiers
+                    # and Str ordering, each helper appended only on demand
+    "checked_div.rvl",  # the total division forms: cdiv_<n>_a/_b operand
+                    # locals numbered with the arithmetic forms, the zero
+                    # divisor and Int.MIN / -1 Err cells, checked_mod without
+                    # the overflow arm
 ]
 
 
@@ -261,7 +278,7 @@ def test_selfhosted_emitter_output_scaffold(emitted):
     "widening.rvl", "folding.rvl", "variants.rvl", "scratch_names.rvl", "residuals.rvl",
     "shortcircuit.rvl", "helper_named_fns.rvl", "float_scalar.rvl", "float_slots.rvl",
     "float_format.rvl", "../wasm_true_division_port_gap.rvl", "recupdate.rvl",
-    "tagged_reads.rvl",
+    "tagged_reads.rvl", "readers.rvl", "checked_div.rvl",
 ])
 def test_supported_corpus_compiles_as_wasm(emitted, reference, tmp_path, rel):
     compiler = shutil.which("wat2wasm")
@@ -398,16 +415,6 @@ def test_tagged_read_width_refusals_are_named(emitted, reference, name, reason, 
 
 
 @pytest.mark.parametrize("source, reference_token, port_token", [
-    pytest.param('fn f(s: Str) -> Int { return s.indexOf("x") }',
-                 "(func $str_index_of", "<<UNSUPPORTED-BUILTIN:indexOf>>", id="demand-index-of"),
-    pytest.param('fn f(s: Str) -> List[Str] { return s.split(",") }',
-                 "(func $str_split", "<<UNSUPPORTED-BUILTIN:split>>", id="demand-split"),
-    pytest.param('fn f(xs: List[Str]) -> Str { return xs.join(",") }',
-                 "(func $str_join", "<<UNSUPPORTED-BUILTIN:join>>", id="demand-join"),
-    pytest.param("fn f(n: Int) -> Str { return n.to_char() }",
-                 "(func $str_of_code_point", "<<UNSUPPORTED-BUILTIN:to_char>>", id="demand-to-char"),
-    pytest.param("fn f(a: Int, b: Int) -> Result[Int, Str] { return a.checked_div_trunc(b) }",
-                 "cdiv_", "<<UNSUPPORTED-BUILTIN:checked_div_trunc>>", id="checked-division"),
     pytest.param("fn f(n: Int) -> Int { let add = (x: Int) => x + 1; return add(n) }",
                  "$f", "<<UNSUPPORTED-EXPR:arrow>>", id="inline-arrow"),
     # `;; Generated` is the banner both sides write. The port-only text is at
@@ -454,6 +461,444 @@ def test_a_witness_token_both_sides_emit_is_rejected(emitted, reference, tmp_pat
     with pytest.raises(AssertionError, match="text the REFERENCE also emits"):
         assert_boundary_witness(want, got, "$fn.revl_test_probe", "$fn.f")
     assert_boundary_witness(want, got, "$fn.revl_test_probe", None)
+
+
+# One body per demand-pulled helper, with the helpers the reference must NOT
+# pull in beside it: the `_of` and `_from` twins, and the Str and List forms,
+# are separate helpers, so a module calling one carries only that one.
+_READER_HELPERS = ("str_index_of", "str_cmp", "list_index_of_str",
+                   "list_index_of_slot", "str_index_from",
+                   "list_index_from_str", "list_index_from_slot", "str_split",
+                   "str_join", "str_of_code_point", "str_char_class")
+
+
+@pytest.mark.parametrize("source, helper", [
+    ('fn f(s: Str) -> Int { return s.indexOf("x") }', "str_index_of"),
+    ("fn f(a: Str, b: Str) -> Bool { return a < b }", "str_cmp"),
+    ("fn f(xs: List[Str], x: Str) -> Int { return xs.indexOf(x) }", "list_index_of_str"),
+    ("fn f(xs: List[Int32], x: Int32) -> Int { return xs.indexOf(x) }", "list_index_of_slot"),
+    ('fn f(s: Str) -> Int { return s.indexOf("x", 3) }', "str_index_from"),
+    ("fn f(xs: List[Str], x: Str) -> Int { return xs.indexOf(x, 2) }", "list_index_from_str"),
+    ("fn f(xs: List[Bool], x: Bool) -> Int { return xs.indexOf(x, 2) }", "list_index_from_slot"),
+    ('fn f(s: Str) -> List[Str] { return s.split(",") }', "str_split"),
+    ('fn f(xs: List[Str]) -> Str { return xs.join(",") }', "str_join"),
+    ("fn f(n: Int) -> Str { return n.to_char() }", "str_of_code_point"),
+    ("fn f(s: Str) -> Bool { return s.is_space() }", "str_char_class"),
+])
+def test_a_reader_helper_is_pulled_alone(emitted, reference, tmp_path, source, helper):
+    """Each reader helper is demand-pulled on its own: the module that calls one
+    is byte-identical to the reference and defines none of the other ten."""
+    path = tmp_path / "reader.rvl"
+    path.write_text(source)
+    ir = compile_files([str(path)])
+    got = emitted["emit_wasm_src"](ir)
+    assert got == reference.emit(ir)["functions"]
+    defined = [name for name in _READER_HELPERS if f"(func ${name} " in got]
+    assert defined == [helper]
+
+
+@pytest.mark.parametrize("name, reason, marker", [
+    ("index_of_no_equality.rvl",
+     "indexOf is not lowerable on this tier yet for List .* 'List\\[Float\\]'",
+     "<<UNSUPPORTED-BUILTIN:indexOf>>"),
+    ("index_of_no_equality_inferred.rvl",
+     "indexOf is not lowerable on this tier yet for List .* 'List\\[Point\\]'",
+     "<<UNSUPPORTED-BUILTIN:indexOf>>"),
+    ("index_of_needle_width.rvl", "indexOf needle is 'Int32' but the List carries 'Int'",
+     "<<UNSUPPORTED-BUILTIN:indexOf>>"),
+    ("str_ordering_mixed.rvl", "relational operator '<' is only lowerable",
+     "<<UNSUPPORTED-RELATIONAL:Str:Int>>"),
+    ("total_form_record_field.rvl", "unsupported builtin method 'checked_div_trunc'",
+     "<<UNSUPPORTED-BUILTIN-TYPE:checked_div_trunc>>"),
+    ("total_form_inferred_nested.rvl", "unsupported builtin method 'checked_div_trunc'",
+     "<<UNSUPPORTED-BUILTIN-TYPE:checked_div_trunc>>"),
+])
+def test_reader_and_total_division_refusals_are_named(emitted, reference, name, reason, marker):
+    """What the reference REFUSES in the reader and total-form families has no
+    bytes to agree with; the port names each one and pulls in no index helper:
+    `indexOf` over a List whose element has no equality on this tier (lowered,
+    and inferred at a `let`), a needle narrower than the List's element, a Str
+    ordered against a non-Str, and a total form where lowering the value around
+    it infers a type (a record literal field, and the nested sites)."""
+    ir = compile_files([str(ROOT / "tests" / "fixtures" / "emit_wasm_refusals" / name)])
+    with pytest.raises(reference.EmitError, match=reason):
+        reference.emit(ir)
+    got = emitted["emit_wasm_src"](ir)
+    assert marker in got
+    assert "(func $list_index_" not in got and "(func $str_cmp" not in got
+
+
+def _fixture_functions(name):
+    path = ROOT / "tests" / "fixtures" / "emit_wasm_refusals" / name
+    return path.read_text(encoding="utf-8").split("\nfn ")[1:]
+
+
+def _refused_sites(emitted, name, tmp_path):
+    """A refusal fixture with one refused site per function. The reference
+    stops at the first function; the port lowers every one. Yields each
+    function's name, the port's block for it, and the function alone in a
+    document (with the fixture's types), which is what the reference is asked."""
+    path = ROOT / "tests" / "fixtures" / "emit_wasm_refusals" / name
+    source = path.read_text(encoding="utf-8")
+    got = emitted["emit_wasm_src"](compile_files([str(path)]))
+    blocks = {b.split(" ", 1)[0]: b for b in got.split("  (func $fn.")[1:]}
+    head, *functions = source.split("\nfn ")
+    assert sorted(blocks) == sorted(body.split("(", 1)[0] for body in functions)
+    for body in functions:
+        fn_name = body.split("(", 1)[0]
+        alone = tmp_path / f"{fn_name}.rvl"
+        alone.write_text(head + "\nfn " + body, encoding="utf-8")
+        yield fn_name, blocks[fn_name], alone
+
+
+@pytest.mark.parametrize("name, sites", [
+    ("total_form_record_field.rvl", {
+        "direct": "checked_div_trunc", "payload": "checked_div_floor",
+        "nested": "checked_div_euclid", "both_arms": "checked_mod",
+        "scrutinee": "checked_add", "inferred_let": "checked_mod"}),
+    ("total_form_inferred_nested.rvl", {
+        "negated": "checked_div_trunc", "counted": "checked_mod",
+        "indexed": "checked_div_floor", "looped": "checked_div_euclid",
+        "second_item": "checked_mod", "branch": "checked_div_trunc",
+        "list_field": "checked_mod", "update_base": "checked_sub",
+        "bare_some": "checked_mul", "first_arm": "checked_mod"}),
+])
+def test_every_inferred_total_form_site_is_named(emitted, reference, tmp_path, name, sites):
+    """Each function is one refused site: alone in a document the reference
+    refuses it by the method's name, and in the fixture the port names that
+    method in that function's body."""
+    seen = []
+    for fn_name, block, alone in _refused_sites(emitted, name, tmp_path):
+        method = sites[fn_name]
+        assert f"<<UNSUPPORTED-BUILTIN-TYPE:{method}>>" in block, fn_name
+        with pytest.raises(reference.EmitError,
+                           match=f"unsupported builtin method '{method}'"):
+            reference.emit(compile_files([str(alone)]))
+        seen.append(fn_name)
+    assert sorted(seen) == sorted(sites)
+
+
+NOT_LOWERABLE = ".*is not lowerable"
+ANY = "<<UNSUPPORTED-TYPE:Any>>"
+EQUALITY = "equality on this tier is lowerable for Int, Int32, Bool, Float, and Str"
+EMPTY_LIST = "an untyped empty list literal needs an expected List type"
+
+
+@pytest.mark.parametrize("name, sites", [
+    # `_check_type`: a parameter, a result, a `match` result, a list element, a
+    # record field value and a cell payload. The first five functions need
+    # nothing unusual: a local annotated `Result[Int, Str]` and bound to
+    # `Ok(..)` carries the constructor's `Result[Any, Any]`.
+    ("unlowerable_type_sites.rvl", {
+        "assigned_match": ("match result: payload of 'Result\\[Any, Any\\]'" + NOT_LOWERABLE, ANY),
+        "listed": ("list element: payload of 'Result\\[Any, Any\\]'" + NOT_LOWERABLE, ANY),
+        "field_value": ("field 'q': payload of 'Result\\[Any, Any\\]'" + NOT_LOWERABLE, ANY),
+        "updated_field": ("field 'q': payload of 'Result\\[Any, Any\\]'" + NOT_LOWERABLE, ANY),
+        "payload": ("payload of 'Opt\\[Result\\[Any, Any\\]\\]' case 'Some'" + NOT_LOWERABLE, ANY),
+        "any_param": ("parameter x: type 'Any'" + NOT_LOWERABLE, ANY),
+        "any_result": ("return: payload of 'Opt\\[Any\\]'" + NOT_LOWERABLE, ANY),
+        "map_element": ("parameter xs: list element: type 'Map\\[Str, Int\\]'" + NOT_LOWERABLE,
+                        "<<UNSUPPORTED-TYPE:Map[Str, Int]>>"),
+        "fn_field": ("parameter h: field 'run' of 'Hook': a declared function type" + NOT_LOWERABLE,
+                     "<<UNSUPPORTED-fn-type>>"),
+        "fn_param": ("parameter step: a declared function type" + NOT_LOWERABLE,
+                     "<<UNSUPPORTED-fn-type>>"),
+    }),
+    # `_bin_expr`: operand types with no instruction on this tier.
+    ("operand_type_sites.rvl", {
+        "record_equality": (EQUALITY, "<<UNSUPPORTED-EQUALITY:Point:Point>>"),
+        "list_equality": (EQUALITY, "<<UNSUPPORTED-EQUALITY:List[Int]:List[Int]>>"),
+        "opt_equality": (EQUALITY, "<<UNSUPPORTED-EQUALITY:Opt[Int]:"),
+        "variant_inequality": (EQUALITY, "<<UNSUPPORTED-EQUALITY:Shape:Shape>>"),
+        "mixed_width_order": ("relational operator '<' is only lowerable for Int/Int32/Float/Str",
+                              "<<UNSUPPORTED-RELATIONAL:Int:Int32>>"),
+    }),
+    # `_list_type` under `_infer_type`: a literal whose type has to be inferred.
+    ("inferred_literal_sites.rvl", {
+        "empty_field": (EMPTY_LIST, "<<UNSUPPORTED-BUILTIN-TYPE:empty-list>>"),
+        "empty_branch": (EMPTY_LIST, "<<UNSUPPORTED-BUILTIN-TYPE:empty-list>>"),
+        "mixed_items": ("all list elements must have the same type on this tier",
+                        "<<UNSUPPORTED-BUILTIN-TYPE:list-elements>>"),
+        "branch_types": ("if branches must have the same type on this tier",
+                         "<<UNSUPPORTED-BUILTIN-TYPE:if-branches>>"),
+    }),
+    # A call to a function with no result, used as a value. `note` and `take`
+    # are the helpers the sites call, and lower.
+    ("void_value_sites.rvl", {
+        "note": None, "take": None,
+        "bound": ("cannot bind a void expression", "<<UNSUPPORTED-BIND-TYPE:u>>"),
+        "bound_match": ("cannot bind a void expression", "<<UNSUPPORTED-BIND-TYPE:u>>"),
+        "argument": ("void expression used as an argument", "<<UNSUPPORTED-VOID-ARGUMENT:take>>"),
+        "field": ("record field 'x' (is void|has void type)", "<<UNSUPPORTED-VOID-FIELD:x>>"),
+        "updated": ("record field 'x' is void", "<<UNSUPPORTED-VOID-FIELD:x>>"),
+        "element": ("list element is void", "<<UNSUPPORTED-VOID-ELEMENT>>"),
+        "negated": ("void operand in unary expression", "<<UNSUPPORTED-VOID-OPERAND>>"),
+    }),
+    # Issue #4165. `returned_bare` lowers: its own function has no result
+    # either, so the call is kept.
+    ("void_return.rvl", {
+        "note": None, "returned_bare": None,
+        "returned": ("void expression returned from a typed function",
+                     "<<UNSUPPORTED-VOID-RETURN>>"),
+    }),
+    ("void_match_arm.rvl", {
+        "note": None, "count": None, "label": None, "returned": None, "mixed": None,
+        "valued": None,
+        "typed": ("match arm is void but the match result is 'Str'",
+                  "<<UNSUPPORTED-VOID-ARM>>"),
+        "typed_int": ("match arm is void but the match result is 'Int'",
+                      "<<UNSUPPORTED-VOID-ARM>>"),
+    }),
+    ("void_assign.rvl", {
+        "note": None,
+        **{name: ("cannot bind a void expression", "<<UNSUPPORTED-BIND-TYPE:x>>")
+           for name in ("assigned", "assigned_record", "assigned_str", "assigned_list",
+                        "assigned_bool", "assigned_float", "assigned_opt")},
+    }),
+])
+def test_every_refused_site_is_named(emitted, reference, tmp_path, name, sites):
+    """Programs the frontend accepts, the reference refuses, and the port
+    emitted as a module with no marker. Each function is one such site: alone
+    in a document the reference refuses it with the stated reason, and in the
+    fixture the port names it in that function's block."""
+    helpers = "".join(f"\nfn {body}" for body in _fixture_functions(name)
+                      if sites[body.split("(", 1)[0]] is None)
+    seen = []
+    for fn_name, block, alone in _refused_sites(emitted, name, tmp_path):
+        seen.append(fn_name)
+        if sites[fn_name] is None:
+            assert "<<UNSUPPORTED" not in block, fn_name
+            continue
+        reason, marker = sites[fn_name]
+        assert marker in block, fn_name
+        alone.write_text(alone.read_text(encoding="utf-8") + helpers, encoding="utf-8")
+        with pytest.raises(reference.EmitError, match=reason):
+            reference.emit(compile_files([str(alone)]))
+    assert sorted(seen) == sorted(sites)
+
+
+VOID_RETURN = """
+fn guard(n: Int) {
+  let r = 100 % n
+}
+
+fn run(n: Int) {
+  return guard(n)
+}
+
+fn branch(n: Int, b: Bool) {
+  if (b) { return guard(n) }
+}
+"""
+
+
+def test_a_returned_call_with_no_result_is_kept(emitted, reference, tmp_path):
+    """`return g()` in a function with no result (issue #4165): the reference
+    wrote a bare `return` and left the call out, so `run(0)` returned where
+    `guard(0)` traps. Both sides now emit the call, then `return`."""
+    source = tmp_path / "void_return.rvl"
+    source.write_text(VOID_RETURN, encoding="utf-8")
+    ir = compile_files([str(source)])
+    wat = reference.emit(ir)["functions"]
+    assert emitted["emit_wasm_src"](ir) == wat
+    block = wat.split("(func $fn.run ", 1)[1].split("\n\n", 1)[0]
+    assert block.endswith("(local.get $p_n)\n      (call $fn.guard)\n    return)")
+
+
+def test_a_returned_call_with_no_result_runs(reference, tmp_path):
+    """The same module on wasmtime: `run(0)` traps as `guard(0)` does."""
+    if shutil.which("wasmtime") is None:
+        pytest.skip("wasmtime not installed")
+    source = tmp_path / "void_return.rvl"
+    source.write_text(VOID_RETURN, encoding="utf-8")
+    module = tmp_path / "void_return.wat"
+    module.write_text(reference.emit(compile_files([str(source)]))["functions"],
+                      encoding="utf-8")
+
+    def invoke(name, *args):
+        return subprocess.run(
+            ["wasmtime", "--invoke", name, str(module), *map(str, args)],
+            capture_output=True, text=True, timeout=60)
+
+    for name, args in (("guard", (0,)), ("run", (0,)), ("branch", (0, 1))):
+        result = invoke(name, *args)
+        assert result.returncode != 0 and "integer divide by zero" in result.stderr, name
+    for name, args in (("guard", (7,)), ("run", (7,)), ("branch", (0, 0))):
+        result = invoke(name, *args)
+        assert result.returncode == 0, result.stderr
+
+
+VOID_MATCH_HEAD = """
+fn guard(n: Int) { let r = 100 % n }
+
+fn other(n: Int) -> Int { return n + 1 }
+
+fn label(n: Int) -> Str { return "a" }
+
+fn value(n: Int) -> Int { return 100 % n }
+"""
+# Each body runs with `o` = Some(a) or None, and `n` = b. The third item is the
+# calls that trap: a zero reaches `guard` (or `value`) only through that arm.
+VOID_MATCH = {
+    "returned": ("return match o { Some(v) => guard(v), None => guard(n) }",
+                 {("some", 0, 1), ("none", 1, 0)}),
+    "statement": ("match o { Some(v) => guard(v), None => guard(n) }",
+                  {("some", 0, 1), ("none", 1, 0)}),
+    "wildcard": ("return match o { Some(v) => guard(v), _ => guard(n) }",
+                 {("some", 0, 1), ("none", 1, 0)}),
+    "nested": ("return match o { Some(v) => match o { Some(w) => guard(w), None => guard(v) }, "
+               "None => guard(n) }",
+               {("some", 0, 1), ("none", 1, 0)}),
+    "nested_valued": ("match o { Some(v) => match o { Some(w) => value(w), None => 1 }, "
+                      "None => guard(n) }",
+                      {("some", 0, 1), ("none", 1, 0)}),
+    "void_first": ("return match o { Some(v) => guard(v), None => other(n) }",
+                   {("some", 0, 1)}),
+    "int_first": ("return match o { Some(v) => value(v), None => guard(n) }",
+                  {("some", 0, 1), ("none", 1, 0)}),
+    "str_first": ("match o { Some(v) => label(v), None => guard(n) }",
+                  {("none", 1, 0)}),
+    "deep_void": ("match o { Some(v) => other(v), None => match o { Some(w) => label(w), "
+                  "None => guard(n) } }",
+                  {("none", 1, 0)}),
+}
+
+
+def _void_match_ir(tmp_path, name):
+    source = tmp_path / f"{name}.rvl"
+    source.write_text(f"""{VOID_MATCH_HEAD}
+fn site(n: Int, o: Opt[Int]) {{ {VOID_MATCH[name][0]} }}
+
+fn some(a: Int, b: Int) {{ site(b, Some(a)) }}
+
+fn none(a: Int, b: Int) {{ site(b, None) }}
+""", encoding="utf-8")
+    return compile_files([str(source)])
+
+
+@pytest.mark.parametrize("name", sorted(VOID_MATCH))
+def test_a_match_with_a_void_arm_is_byte_identical(emitted, reference, tmp_path, name):
+    """A match nobody reads, with an arm that has no value: both sides emit a
+    chain with no result, and the arm's call stays in the module."""
+    ir = _void_match_ir(tmp_path, name)
+    wat = reference.emit(ir)["functions"]
+    assert emitted["emit_wasm_src"](ir) == wat
+    site = wat.split("(func $fn.site ", 1)[1].split("\n\n", 1)[0]
+    assert "(call $fn.guard)" in site and "(if (result" not in site
+
+
+@pytest.mark.parametrize("name", sorted(VOID_MATCH))
+def test_a_match_with_a_void_arm_runs(emitted, reference, tmp_path, name):
+    """The modules of both sides on wasmtime: the chosen arm runs (a zero traps
+    in it), the other arm does not, and the rest of the module still loads."""
+    if shutil.which("wasmtime") is None:
+        pytest.skip("wasmtime not installed")
+    ir = _void_match_ir(tmp_path, name)
+    traps = VOID_MATCH[name][1]
+    for side, wat in (("reference", reference.emit(ir)["functions"]),
+                      ("selfhost", emitted["emit_wasm_src"](ir))):
+        module = tmp_path / f"{side}.wat"
+        module.write_text(wat, encoding="utf-8")
+
+        def invoke(fn, *args):
+            return subprocess.run(
+                ["wasmtime", "--invoke", fn, str(module), *map(str, args)],
+                capture_output=True, text=True, timeout=60)
+
+        result = invoke("other", 1)
+        assert (result.returncode, result.stdout.strip()) == (0, "2"), result.stderr
+        for call in (("some", 0, 1), ("some", 1, 0), ("none", 1, 0), ("none", 0, 1)):
+            result = invoke(*call)
+            if call in traps:
+                assert result.returncode != 0, call
+                assert "integer divide by zero" in result.stderr, call
+            else:
+                assert result.returncode == 0, (call, result.stderr)
+
+
+def test_a_void_match_as_an_argument_is_named(emitted, reference, tmp_path):
+    """Inline, not a corpus document: the self-host gate already refuses this
+    program for the argument's type, and the reference frontend admits it."""
+    source = tmp_path / "void_argument.rvl"
+    source.write_text(VOID_MATCH_HEAD + """
+fn argument(n: Int, o: Opt[Int]) -> Int {
+  return other(match o { Some(v) => guard(v), None => guard(n) })
+}
+""", encoding="utf-8")
+    ir = compile_files([str(source)])
+    with pytest.raises(reference.EmitError,
+                       match="match arm is void but the match result is 'Int'"):
+        reference.emit(ir)
+    block = emitted["emit_wasm_src"](ir).split("(func $fn.argument ", 1)[1]
+    assert "<<UNSUPPORTED-VOID-ARM>>" in block
+
+
+def test_a_for_over_a_call_with_no_result_is_named(emitted, reference):
+    """`for (x of g())` with a result-less `g`: the reference refuses it, and
+    the port walked the missing value as a list. It names the site and emits
+    no loop."""
+    ir = compile_files([str(ROOT / "tests" / "fixtures" / "emit_wasm_refusals"
+                            / "for_over_void.rvl")])
+    with pytest.raises(reference.EmitError, match="iterates a List, got None"):
+        reference.emit(ir)
+    got = emitted["emit_wasm_src"](ir)
+    assert "<<UNSUPPORTED-FOR-ITERABLE>>" in got and "(loop" not in got
+
+
+def test_a_nested_list_literal_is_inferred_once_a_level(emitted, reference, tmp_path):
+    """An untyped list literal's type is inferred from its items. Inferring
+    the first item twice doubled the work at every level of nesting."""
+    depth = 12
+    path = tmp_path / "nested.rvl"
+    path.write_text("fn f(n: Int) -> Int {\n  let xs = " + "[" * depth + "n" + "]" * depth
+                    + "\n  return xs.length()\n}\n", encoding="utf-8")
+    ir = compile_files([str(path)])
+    infer, calls = emitted["infer_val_ty"], []
+
+    def counted(*args):
+        calls.append(1)
+        return infer(*args)
+
+    emitted["infer_val_ty"] = counted
+    try:
+        got = emitted["emit_wasm_src"](ir)
+    finally:
+        emitted["infer_val_ty"] = infer
+    assert got == reference.emit(ir)["functions"]
+    assert len(calls) <= 3 * depth
+
+
+def test_a_document_with_nothing_to_lower_is_named(emitted, reference):
+    """A service declaration and no component: the reference refuses the
+    document; the port answered with an empty module."""
+    ir = compile_files([str(ROOT / "tests" / "fixtures" / "emit_wasm_refusals"
+                            / "no_components.rvl")])
+    with pytest.raises(reference.EmitError, match="IR document has no components"):
+        reference.emit(ir)
+    assert emitted["emit_wasm_src"](ir) == "<<UNSUPPORTED-EMPTY-DOCUMENT>>\n"
+
+
+def test_a_field_read_on_a_result_is_named(emitted, reference):
+    """The frontend accepts `r.n` on a `Result`; the reference refuses it and
+    the port emitted a slot read. It is named now."""
+    ir = compile_files([str(ROOT / "tests" / "fixtures" / "emit_wasm_refusals"
+                            / "field_read_on_result.rvl")])
+    with pytest.raises(reference.EmitError,
+                       match="field access on non-record type 'Result\\[Int, Str\\]'"):
+        reference.emit(ir)
+    assert "<<UNSUPPORTED-FIELD:Result[Int, Str].n>>" in emitted["emit_wasm_src"](ir)
+
+
+def test_an_inferred_total_division_is_named(emitted, reference, tmp_path):
+    """A total division form at a site where the reference would have to infer
+    its type is refused there, as the arithmetic forms are; the port names it."""
+    path = tmp_path / "inferred.rvl"
+    path.write_text("fn f(a: Int, b: Int) -> Int { let r = a.checked_div_trunc(b); return 1 }")
+    ir = compile_files([str(path)])
+    with pytest.raises(reference.EmitError,
+                       match="unsupported builtin method 'checked_div_trunc'"):
+        reference.emit(ir)
+    assert "<<UNSUPPORTED-BUILTIN-TYPE:checked_div_trunc>>" in emitted["emit_wasm_src"](ir)
 
 
 FN_NAMED_MEMORY = ROOT / "tests" / "fixtures" / "emit_wasm_refusals" / "fn_named_memory.rvl"
