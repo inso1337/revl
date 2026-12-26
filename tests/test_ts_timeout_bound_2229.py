@@ -36,6 +36,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from revl import proc_group as PG  # noqa: E402
 from revl import test as T  # noqa: E402
 from revl.compiler import compile_files  # noqa: E402
 
@@ -341,6 +342,7 @@ def test_windows_bound_stops_tree_without_killpg(monkeypatch):
             return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(T, "subprocess", _Sub)
+    monkeypatch.setattr(PG, "subprocess", _Sub)
     _World.hits_the_bound = True
     with pytest.raises(subprocess.TimeoutExpired):
         T._ts_foreground(["vitest"], ROOT, 30)
@@ -362,6 +364,7 @@ def _windows_world(monkeypatch, run, alive=True):
 
     _Sub.run = staticmethod(run)
     monkeypatch.setattr(T, "subprocess", _Sub)
+    monkeypatch.setattr(PG, "subprocess", _Sub)
     _World.hits_the_bound = True
 
 

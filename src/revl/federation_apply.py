@@ -50,7 +50,6 @@ from __future__ import annotations
 
 import json
 import os
-import signal
 import subprocess
 import sys
 import tempfile
@@ -60,6 +59,7 @@ from typing import Any, Iterator, Mapping, Optional, Sequence
 
 from . import deploy
 from .errors import RevlError
+from .proc_group import group_spawn_kwargs, signal_group
 
 #: Why a plan is refused before any participant moves.
 REFUSE_PLAN = "federation-plan"
@@ -470,16 +470,14 @@ def _stop_group(process) -> None:
     The probe is started as the leader of its own session, so its group id is
     its pid. A group that is already empty is not an error.
     """
-    if os.name == "posix":
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-        return
-    try:  # pragma: no cover - no process groups to kill there
-        process.kill()
-    except OSError:  # pragma: no cover
+    try:
+        signal_group(process, force=True)
+    except (ProcessLookupError, PermissionError):
         pass
+    except OSError:
+        # Windows: taskkill could not end the tree; end the leader itself.
+        if process.poll() is None:
+            process.kill()
 
 
 def _run_probe(argv: Sequence[str], cwd: str, timeout: float) -> dict:
@@ -498,7 +496,7 @@ def _run_probe(argv: Sequence[str], cwd: str, timeout: float) -> dict:
         try:
             process = subprocess.Popen(  # noqa: S603 (argv list, no shell)
                 list(argv), cwd=cwd, stdin=subprocess.DEVNULL,
-                stdout=out, stderr=err, start_new_session=True)
+                stdout=out, stderr=err, **group_spawn_kwargs())
         except FileNotFoundError as error:
             return {"ok": False, "exit": None,
                     "reason": f"the probe could not be started: {error}"}

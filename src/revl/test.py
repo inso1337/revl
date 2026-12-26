@@ -39,6 +39,7 @@ import types
 from pathlib import Path
 
 from ._paths import backends_root, stdlib_root
+from .proc_group import group_spawn_kwargs, signal_group
 from .refusal import refusals
 from .runner_signals import RunnerStopped, stop_on_signal
 
@@ -776,7 +777,7 @@ def _ts_foreground(argv: list, cwd: Path, timeout: int,
             process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE, text=True,
                                        encoding="utf-8", errors="surrogateescape",
-                                       env=env, **_ts_group_spawn_kwargs())
+                                       env=env, **group_spawn_kwargs())
             stdout, stderr = process.communicate(timeout=timeout)
         except BaseException:
             # Any exit from the wait (the bound, a signal, ...) must take the
@@ -795,37 +796,6 @@ def _ts_foreground(argv: list, cwd: Path, timeout: int,
     return _captured(list(argv), process.returncode, stdout, stderr)
 
 
-def _ts_group_spawn_kwargs() -> dict:
-    """Popen kwargs that make the child the root of a group that can be stopped.
-
-    POSIX: its own session, so its pid is the group id. Windows has no
-    sessions or `os.killpg`: a new process group instead, and the tree is
-    ended with `taskkill /T` (see `_ts_signal_group`).
-    """
-    if hasattr(os, "killpg"):
-        return {"start_new_session": True}
-    return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
-
-
-def _ts_signal_group(process: subprocess.Popen, force: bool) -> None:
-    """End the child's process tree: SIGTERM or SIGKILL to the POSIX group,
-    `taskkill /T` (plus `/F` when forced) to the tree on Windows. Raises
-    OSError when it cannot signal; the caller falls back to the child alone."""
-    if hasattr(os, "killpg"):
-        os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
-        return
-    command = ["taskkill", "/T", "/PID", str(process.pid)]
-    if force:
-        command.insert(1, "/F")
-    done = subprocess.run(command, stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL, check=False, text=True,
-                          encoding="utf-8", errors="surrogateescape")
-    if force and done.returncode != 0:
-        # e.g. access denied: let the caller end the leader directly so the
-        # final `communicate()` cannot block on a child taskkill left alive.
-        raise OSError(f"taskkill /F /T exited {done.returncode}")
-
-
 def _ts_stop_group(process: subprocess.Popen, grace: int) -> None:
     """SIGTERM the child's group, then SIGKILL whatever is left after `grace`.
 
@@ -836,7 +806,7 @@ def _ts_stop_group(process: subprocess.Popen, grace: int) -> None:
     bound waits out the grace before the forced step.
     """
     try:
-        _ts_signal_group(process, force=False)
+        signal_group(process, force=False)
     except OSError:
         process.terminate()
     try:
@@ -844,7 +814,7 @@ def _ts_stop_group(process: subprocess.Popen, grace: int) -> None:
     except subprocess.TimeoutExpired:
         pass
     try:
-        _ts_signal_group(process, force=True)
+        signal_group(process, force=True)
     except OSError:
         if process.poll() is None:
             process.kill()
