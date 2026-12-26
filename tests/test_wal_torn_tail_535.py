@@ -199,3 +199,30 @@ def test_recover_over_a_torn_tail_does_not_raise_mid_file_corruption(tmp_path):
     recovery.recover(path, world=_RealWorld())  # a second pass reads the sealed file with no raise
     loaded = wal_core.read_wal(path)
     assert loaded["torn"] is False
+
+
+def test_a_complete_but_unterminated_final_record_is_torn_not_live(tmp_path):
+    """Issue #4439: the reader and the sealer disagreed on what "torn" means.
+    `read_wal` parsed a complete-but-unterminated final JSON record as live
+    (torn=False), while `seal_torn_tail` truncated it — so a spent replay-fence
+    was read as live, then destroyed by the next append's seal, and its inverse
+    double-fired on the next recovery. The reader now treats ANY unterminated
+    final line as torn, matching the sealer (fail-closed)."""
+    path = tmp_path / "unterminated.wal"
+    # A complete, valid JSON record with NO trailing newline — the exact
+    # mid-write a kill -9 between the JSON bytes and the newline byte leaves.
+    fence = json.dumps({"record": "replay-fence", "seq": 5})  # no "\n"
+    path.write_text(_header_line() + fence, encoding="utf-8")
+
+    loaded = wal_core.read_wal(str(path))
+    # The record is NOT acted upon: it is classified torn, exactly as the
+    # sealer will treat it. On the base tree this was torn=False and the fence
+    # was in `records` — the disagreement that caused the double-fire.
+    assert loaded["torn"] is True
+    assert all(r.get("record") != "replay-fence" for r in loaded["records"])
+
+    # And the sealer agrees: it truncates the unterminated tail.
+    wal_core.seal_torn_tail(str(path))
+    reloaded = wal_core.read_wal(str(path))
+    assert reloaded["torn"] is False
+    assert all(r.get("record") != "replay-fence" for r in reloaded["records"])

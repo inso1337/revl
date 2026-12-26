@@ -583,6 +583,14 @@ def read_wal(path: str) -> dict:
                     "mid-file corruption, not a crash-torn trailing line; refusing "
                     "to read past it would silently drop committed records."
                 ) from None
+            # Issue #4439: a final line without a trailing newline is torn even
+            # when it parses as complete JSON. The sealer truncates everything
+            # after the last newline, so the reader must agree — otherwise a
+            # spent replay-fence record is read as live, then destroyed by the
+            # next append's seal, and its inverse double-fires on recovery.
+            if index == last_content and not raw_byte_line.endswith(b"\n"):
+                torn = True
+                continue
             kind = entry.get("record")
             if kind == "placement-index":
                 names = ", ".join(p.get("wal", "?")
