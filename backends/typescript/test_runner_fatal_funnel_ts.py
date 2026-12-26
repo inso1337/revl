@@ -244,10 +244,12 @@ def _first_offset(pattern: str, code: str, what: str) -> int:
 
 
 # The sites a boot has to get through, each of which can raise. Nothing may run
-# before the funnel that is not the funnel's own definition.
+# before the funnel that is not the funnel's own definition. The spec read and
+# parse both sit inside readSpec — parseWire, where JSON.parse used to round an
+# integer literal past 2^53 — and readSpec is called after the registrations.
 _FALLIBLE_SITES = [
-    (r"fs\.readFileSync\(process\.argv\[2\]", "spec read"),
-    (r"JSON\.parse\(", "spec parse"),
+    (r"fs\.readFileSync\(", "spec read"),
+    (r"parseWire\(", "spec parse"),
     (r"await import\(", "emitted-module import"),
     (r"await sha256File\(", "ref pin check"),
     (r"new Context\(", "context construction"),
