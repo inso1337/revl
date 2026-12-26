@@ -55,6 +55,7 @@ def _repo(tmp_path: Path) -> tuple[Path, str, str]:
         base_files[f"tests/test_file_{i}.py"] = f"VALUE_{i} = 1\n"
     base_files["tests/test_deleted.py"] = "VALUE = 1\n"
     base = _commit(repo, base_files, "base")
+    (repo / "tests" / "test_deleted.py").unlink()  # actually delete it
     head_files = {"calc.py": "VALUE = 2\n"}
     for i in range(5):
         head_files[f"tests/test_file_{i}.py"] = f"VALUE_{i} = 2\n"
