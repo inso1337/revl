@@ -49,6 +49,7 @@ and G3 as it always has.
 | `label` | IDENTITY. Declared, stable, scoped to the declaring document's origin. |
 | `claims` | the CONTRACT: the `(key, realm)` pairs the row provides. Checked against the component header. |
 | `component` | PROVENANCE. Never identity. |
+| `only` | LOAD FILTER. Names the one component to load from the file; siblings stay out. |
 | `config` | data, checked against the component's declared `config` types. |
 | `requires` | what the row consumes, read from the header. |
 | `granted` | the reach allowlist a confined row may compose against. |
@@ -129,6 +130,32 @@ unchanged over the compiled result; this check exists only to name rows rather
 than components, which is what an operator can act on. The resolver is not on
 the trusted path, so a bug in it can only refuse something admissible, never
 admit something the linker would refuse.
+
+## `only`: load one component from a file, not its siblings
+
+A row's `from` file loads EVERY component it declares by default. `only
+ComponentName` opts out of that: the named component loads and its siblings
+stay out of the composition entirely.
+
+```revl
+composition Demo {
+  use "services.rvl"
+  row @http from "notes.rvl" provides notes_api only NotesHttp
+  row @db  from "sqlite.rvl" provides store
+}
+```
+
+This is the shape that lets one file name a single component from another
+without pulling in the components that sit beside it (issue #2703 follow-up).
+`notes.rvl` holds both `MemoryStore` (provides `store`) and `NotesHttp`
+(requires `store`); without `only`, composing it with a sqlite driver collides
+on `store` (G2). With `only NotesHttp`, the memory provider stays out and the
+sqlite driver provides `store` alone.
+
+`only` also disambiguates: it names the component the row places, the way
+`component <Name>` does. Writing both is refused unless they agree. A row
+without `only` loads every component in its file, exactly as before — the
+clause is opt-in.
 
 ## Config
 

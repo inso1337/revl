@@ -597,9 +597,11 @@ origin (`.` for the project, otherwise the truc key the document is vendored
 under), so a row is `.::@db` in full. `provides ...` is an ASSERTION checked
 against the component's header, which is why the document cannot lie about the
 wiring; `component <Name>` disambiguates a file holding several components and
-is provenance, never identity. `config { ... }` supplies constants for the
-component's own typed `config` block and is checked against those types.
-`granted { ... }` names what a confined row may compose against.
+is provenance, never identity. `only <Name>` loads JUST the named component
+from the file, leaving its siblings out of the composition (issue #2703
+follow-up). `config { ... }` supplies constants for the component's own typed
+`config` block and is checked against those types. `granted { ... }` names what
+a confined row may compose against.
 
 Resolution is header-only: it reads each row's component header and lowers no
 body. Everything the row table decides is a REFUSAL rather than a silent

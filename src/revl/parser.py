@@ -1081,6 +1081,12 @@ class RowDecl:
     # without lowering the body; the operator-facing bound is naturally written
     # on the field the operator configures. `None` == no bound declared.
     reach: list[tuple[str, str, int]] | None = None
+    # Issue #2703 follow-up: `only ComponentName` — load ONLY the named
+    # component from this row's source file, not its siblings. `None` == the
+    # clause was not written (the file's every component loads, as before).
+    # This is the opt-in that lets one file name a single component from
+    # another without pulling in the components that sit beside it.
+    only: str | None = None
 
 
 @dataclass
@@ -5941,6 +5947,7 @@ class Parser:
         granted: list[tuple[str, int]] | None = None
         open_fields: list[tuple[str, int]] | None = None
         reach: list[tuple[str, str, int]] | None = None
+        only: str | None = None
         while True:
             if self.at("kw", "component"):
                 cline = self.next().line
@@ -5996,10 +6003,15 @@ class Parser:
                     if self.at(","):
                         self.next()
                 self.expect("}")
+            elif self.at("ident", "only"):
+                oline = self.next().line
+                if only is not None:
+                    raise self.err(oline, f"duplicate `only` clause on row `@{label}`")
+                only = self.expect("ident", what="a component name").value
             else:
                 break
         return RowDecl(label, path, claims, line, component, config, granted,
-                       open=open_fields, reach=reach)
+                       open=open_fields, reach=reach, only=only)
 
     # -- item 426 S2: layers, addresses and the four operations -------------
 

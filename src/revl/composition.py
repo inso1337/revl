@@ -194,12 +194,12 @@ class Row:
     __slots__ = ("label", "origin", "source", "component", "claims",
                  "extra_claims", "requires", "config", "granted", "line",
                  "provenance", "remote", "seam", "open", "reach", "place",
-                 "host", "services", "config_uses")
+                 "host", "services", "config_uses", "only")
 
     def __init__(self, label, origin, source, component, claims, extra_claims,
                  requires, config, granted, line, provenance=None, remote=None,
                  seam=None, open=None, reach=None, place=None, host=None,
-                 services=None, config_uses=None):
+                 services=None, config_uses=None, only=None):
         self.label = label
         self.origin = origin
         self.source = source
@@ -255,6 +255,10 @@ class Row:
         # key. Not in the IR: `requires` already lists the keys, and the
         # service is the component header's own fact.
         self.services = dict(services or {})  # dict[str, str]
+        # Issue #2703 follow-up: `only ComponentName` — load ONLY this
+        # component from the row's source file, not its siblings. `None` ==
+        # the clause was not written (every component in the file loads).
+        self.only = only              # str | None
 
     @property
     def qualified(self) -> str:
@@ -296,6 +300,8 @@ class Row:
             out["place"] = dict(self.place)
         if self.host is not None:
             out["host"] = dict(self.host)
+        if self.only is not None:
+            out["only"] = self.only
         return out
 
 
@@ -426,14 +432,28 @@ def _relative(path: str, root: str) -> str:
 
 def _pick_component(row: RowDecl, headers: list[_Header], doc: str,
                     rel: str) -> _Header:
-    if row.component is not None:
-        for header in headers:
-            if header.name == row.component:
-                return header
-        known = ", ".join(f"`{h.name}`" for h in headers) or "<none>"
+    # issue #2703 follow-up: `only ComponentName` disambiguates AND filters —
+    # it names the one component to load from the file, so it serves as the
+    # `component` clause does. If both are written they must agree.
+    pick = row.only if row.only is not None else row.component
+    if row.only is not None and row.component is not None \
+            and row.only != row.component:
         raise RevlError(
             doc, row.line,
-            f"row `@{row.label}` names component `{row.component}`, which "
+            f"row `@{row.label}` writes `component {row.component}` and "
+            f"`only {row.only}`; they must name the same component",
+            hint="`only` both picks the component and filters its siblings, "
+                 "so it replaces the `component` clause — write one or the "
+                 "other, not both")
+    if pick is not None:
+        for header in headers:
+            if header.name == pick:
+                return header
+        known = ", ".join(f"`{h.name}`" for h in headers) or "<none>"
+        clause = "only" if row.only is not None else "component"
+        raise RevlError(
+            doc, row.line,
+            f"row `@{row.label}` names component `{pick}` (`{clause}`), which "
             f"`{rel}` does not declare",
             hint=f"components in `{rel}`: {known}")
     if not headers:
@@ -448,8 +468,9 @@ def _pick_component(row: RowDecl, headers: list[_Header], doc: str,
             doc, row.line,
             f"row `@{row.label}` reads `{rel}`, which declares "
             f"{len(headers)} components",
-            hint=f"disambiguate with a `component <Name>` clause ({known}); "
-                 "the name is provenance, never the row's identity (426 §1.5)")
+            hint=f"disambiguate with a `component <Name>` or `only <Name>` "
+                 f"clause ({known}); the name is provenance, never the row's "
+                 "identity (426 §1.5)")
     return headers[0]
 
 
@@ -1117,6 +1138,7 @@ def _resolve_row(row: RowDecl, origin: str, doc: str, base: str,
         reach=reach,
         services={key: svc for key, (svc, _line) in header.requires.items()},
         config_uses=header.config_uses,
+        only=row.only,
     ), header
 
 
@@ -2991,6 +3013,20 @@ def _granted_requires(row: Row) -> frozenset[tuple[str, str]]:
                      if key in row.services)
 
 
+def _component_filter(table: RowTable, root: str) -> dict[str, frozenset[str]] | None:
+    """The `component_filter` map `compile_files` takes (issue #2703 follow-up):
+    for every row that wrote an `only ComponentName` clause, map its source
+    file's absolute path to the set of component names to load, so the compiler
+    loads ONLY those components from the file and not their siblings. Two rows
+    of one file each keep their own `only` name — the set is the union. `None`
+    when no row wrote the clause — the historical behaviour."""
+    out: dict[str, set[str]] = {}
+    for row in table.rows:
+        if row.only is not None:
+            out.setdefault(_at(root, row.source), set()).add(row.only)
+    return {path: frozenset(names) for path, names in out.items()} or None
+
+
 def _admit_full(table: RowTable, root: str, **kwargs) -> dict:
     """Compile every row a table names — whole-composition admission.
 
@@ -3021,6 +3057,7 @@ def _admit_full(table: RowTable, root: str, **kwargs) -> dict:
     sources = dict(kwargs.pop("sources", None) or {})
     for rel, text in table.sources.items():
         sources[os.path.join(root, rel)] = text
+    kwargs["component_filter"] = _component_filter(table, root)
     document = compile_files([_at(root, p) for p in table.paths()],
                              sources=sources or None, **kwargs)
     return _carry_rows(document, table)
@@ -3153,13 +3190,18 @@ def admit_composition(path: str, root: str | None = None,
     profiles = kwargs.pop("profiles", None)
     if profiles is None and confine:
         profiles = _row_profiles(final, root, trust_host_code)
+    # issue #2703 follow-up: the `only` clause on any row of the folded table
+    # filters the components its file contributes.
+    component_filter = _component_filter(final, root)
     # The incremental compile checks component and service names as the full
     # compile does: one check, over every file of the resulting composition.
     whole = {**extra, **{_at(root, p): t for p, t in final.sources.items()}}
     merge_roots([_at(root, p) for p in final.paths()], whole or None,
-                profiles=profiles, **{**kwargs, "report": None})
+                profiles=profiles, component_filter=component_filter,
+                **{**kwargs, "report": None})
     document = compile_files(
         [_at(root, p) for p in paths],
         manifest=base_doc, replacing=replacing,
-        sources=extra or None, profiles=profiles, **kwargs)
+        sources=extra or None, profiles=profiles,
+        component_filter=component_filter, **kwargs)
     return _carry_rows(document, final)

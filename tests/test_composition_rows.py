@@ -830,3 +830,170 @@ def test_composition_use_a_local_file_named_like_a_stdlib_path_wins(tmp_path):
     doc.write_text('composition Web {\n  use "stdlib/wire.rvl"\n}\n')
     table = resolve_file(str(doc), str(tmp_path))
     assert table.uses == ["stdlib/wire.rvl"]
+
+
+# --------------------------------------- issue #2703 follow-up: `only` clause
+
+TWO_COMPONENTS = """
+use "services.rvl" { }
+
+component First provides db: Database {
+  provide db { fn query(sql) = [] fn execute(sql) = 1 }
+}
+
+component Second provides cache: Cache {
+  provide cache { fn get(key) = None fn put(key, value) { } }
+}
+"""
+
+
+def test_only_clause_parses(tmp_path):
+    """`only ComponentName` is a contextual keyword on a row."""
+    prog = Parser(
+        'composition Demo {\n'
+        '  row @a from "two.rvl" provides db only First\n'
+        '}\n', "base.rvl").parse()
+    row = prog.compositions[0].rows[0]
+    assert row.only == "First"
+    assert row.component is None
+
+
+def test_only_clause_duplicate_is_refused(tmp_path):
+    with pytest.raises(RevlError) as excinfo:
+        Parser(
+            'composition Demo {\n'
+            '  row @a from "two.rvl" provides db only First only Second\n'
+            '}\n', "base.rvl").parse()
+    assert "duplicate `only` clause" in str(excinfo.value)
+
+
+def test_only_and_component_must_agree(tmp_path):
+    """`only` replaces `component` as the disambiguator; writing both with
+    different names is a refusal."""
+    doc = _project(tmp_path, """
+composition Demo {
+  row @a from "two.rvl" provides db component First only Second
+}
+""", two=TWO_COMPONENTS)
+    with pytest.raises(RevlError) as excinfo:
+        resolve_file(str(doc), str(tmp_path))
+    assert "must name the same component" in str(excinfo.value)
+
+
+def test_only_disambiguates_and_filters(tmp_path):
+    """`only First` picks First out of a two-component file AND filters Second
+    out of the compile, so no G2 collision on the sibling's keys."""
+    doc = _project(tmp_path, """
+composition Demo {
+  use "services.rvl"
+  row @a from "two.rvl" provides db only First
+}
+""", two=TWO_COMPONENTS)
+    document = compile_composition(str(doc), str(tmp_path))
+    names = {c["name"] for c in document["components"]}
+    assert names == {"First"}, f"expected only First, got {names}"
+
+
+def test_only_row_ir_carries_the_clause(tmp_path):
+    doc = _project(tmp_path, """
+composition Demo {
+  use "services.rvl"
+  row @a from "two.rvl" provides db only First
+}
+""", two=TWO_COMPONENTS)
+    table = resolve_file(str(doc), str(tmp_path))
+    row = table.rows[0]
+    assert row.only == "First"
+    assert row.component == "First"  # `only` also disambiguates
+    assert row.to_ir()["only"] == "First"
+
+
+def test_row_without_only_loads_all_components(tmp_path):
+    """The default is unchanged: a row with no `only` loads every component
+    in its file."""
+    doc = _project(tmp_path, """
+composition Demo {
+  use "services.rvl"
+  row @a from "two.rvl" provides db component First
+  row @b from "two.rvl" provides cache component Second
+}
+""", two=TWO_COMPONENTS)
+    document = compile_composition(str(doc), str(tmp_path))
+    names = {c["name"] for c in document["components"]}
+    assert names == {"First", "Second"}
+
+
+def test_only_unknown_component_is_a_refusal(tmp_path):
+    doc = _project(tmp_path, """
+composition Demo {
+  row @a from "two.rvl" provides db only Nope
+}
+""", two=TWO_COMPONENTS)
+    with pytest.raises(RevlError) as excinfo:
+        resolve_file(str(doc), str(tmp_path))
+    message = str(excinfo.value)
+    assert "`Nope`" in message
+    assert "`First`" in message and "`Second`" in message
+
+
+def test_two_rows_one_file_each_with_only_load_both(tmp_path):
+    """Two rows of one file, each with `only` naming a different component:
+    both named components load, the filter is the union."""
+    doc = _project(tmp_path, """
+composition Demo {
+  use "services.rvl"
+  row @a from "two.rvl" provides db only First
+  row @b from "two.rvl" provides cache only Second
+}
+""", two=TWO_COMPONENTS)
+    document = compile_composition(str(doc), str(tmp_path))
+    names = {c["name"] for c in document["components"]}
+    assert names == {"First", "Second"}
+
+
+def test_only_avoids_g2_collision_with_sibling(tmp_path):
+    """The ticket's scenario: file A holds a provider AND a consumer; file B
+    holds a second provider for the same key. Without `only`, composing both
+    files loads A's provider too and G2 refuses. With `only` naming just the
+    consumer, A's provider stays out and the composition admits."""
+    store_a = """
+use "services.rvl" { }
+component MemoryStore provides store: Database {
+  provide store { fn query(sql) = [] fn execute(sql) = 1 }
+}
+component HttpApp requires store: Database provides api: Cache {
+  provide api { fn get(key) = None fn put(key, value) { } }
+}
+"""
+    store_b = """
+use "services.rvl" { }
+component SqliteStore provides store: Database {
+  provide store { fn query(sql) = [] fn execute(sql) = 2 }
+}
+"""
+    # Without `only`: row @app loads BOTH components of a.rvl, so MemoryStore
+    # and SqliteStore collide on `store` at link time (G2).
+    doc = _project(tmp_path, """
+composition Demo {
+  use "services.rvl"
+  row @app from "a.rvl" provides api component HttpApp
+  row @sql from "b.rvl" provides store component SqliteStore
+}
+""", a=store_a, b=store_b)
+    with pytest.raises(RevlError) as excinfo:
+        compile_composition(str(doc), str(tmp_path))
+    assert "store" in str(excinfo.value)
+
+    # With `only HttpApp` on the first row: MemoryStore stays out, no collision.
+    sub = tmp_path / "with_only"
+    sub.mkdir()
+    doc2 = _project(sub, """
+composition Demo {
+  use "services.rvl"
+  row @http from "a.rvl" provides api only HttpApp
+  row @sql from "b.rvl" provides store component SqliteStore
+}
+""", a=store_a, b=store_b)
+    document = compile_composition(str(doc2), str(sub))
+    names = {c["name"] for c in document["components"]}
+    assert names == {"HttpApp", "SqliteStore"}

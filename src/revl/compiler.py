@@ -1529,7 +1529,8 @@ def compile_files(paths: list[str], manifest: dict | None = None,
                   report: dict | None = None,
                   *, disk_relative_use: bool = True,
                   closed_world: bool = False,
-                  cache_dir: str | None = None) -> dict:
+                  cache_dir: str | None = None,
+                  component_filter: dict[str, frozenset[str]] | None = None) -> dict:
     """Compile a composition: all services and components across the files
     are checked and linked together (the composition manifest, DESIGN §4).
 
@@ -1612,6 +1613,12 @@ def compile_files(paths: list[str], manifest: dict | None = None,
     the ones a compile without it gives. `None`, the default, reads and writes
     nothing. With a `report`, `report["unit_cache"]` lists the files whose
     unit this compile rebuilt and reused.
+
+    `component_filter` (issue #2703 follow-up) maps an absolute root path to
+    the set of component names to load from that file. A root whose abspath is
+    a key loads ONLY those components, not its siblings; a root not in the map
+    loads every component it declares, as before. `None`, the default, is
+    byte-identical to the pre-filter compiler.
     """
     if closed_world:
         held = {os.path.abspath(k) for k in (sources or {})}
@@ -1627,7 +1634,8 @@ def compile_files(paths: list[str], manifest: dict | None = None,
         def once(**kwargs) -> dict:
             return _compile_files(paths, manifest, replacing,
                                   closed_world=closed_world,
-                                  cache_dir=cache_dir, **kwargs)
+                                  cache_dir=cache_dir,
+                                  component_filter=component_filter, **kwargs)
 
         return rule.compile_files(once, paths, sources, profile, profiles,
                                   operator_sources, report,
@@ -1636,7 +1644,8 @@ def compile_files(paths: list[str], manifest: dict | None = None,
     return _compile_files(paths, manifest, replacing, sources, profile,
                           profiles, operator_sources, report,
                           disk_relative_use=disk_relative_use,
-                          closed_world=closed_world, cache_dir=cache_dir)
+                          closed_world=closed_world, cache_dir=cache_dir,
+                          component_filter=component_filter)
 
 
 def declaration_key(module: _LoadedModule, kind: str, index: int) -> tuple[str, str, int]:
@@ -1645,10 +1654,17 @@ def declaration_key(module: _LoadedModule, kind: str, index: int) -> tuple[str, 
 
 def merge_roots(paths, sources=None, profile=None, profiles=None,
                 operator_sources=None, report=None, disk_relative_use=True,
-                closed_world=False, cache_dir=None) -> tuple:
+                closed_world=False, cache_dir=None,
+                component_filter: dict[str, frozenset[str]] | None = None) -> tuple:
     """Load the root modules and merge what they declare, refusing a component
     or a service that two of them declare. `admit_composition` calls this over
-    the whole resulting composition before it compiles a layer's delta."""
+    the whole resulting composition before it compiles a layer's delta.
+
+    `component_filter` (issue #2703 follow-up) maps an absolute root path to
+    the set of component names to load from that file. A root whose abspath is
+    a key contributes ONLY those components to the merged program; a root not
+    in the map contributes every component it declares. `None` is the
+    historical behaviour."""
     # item 426 S4: the per-root profile map, keyed by abspath: a root's entry in
     # `profiles` (under either spelling), else the single `profile` default.
     per_root_profiles: dict[str, AdmissionProfile | None] = {}
@@ -1696,12 +1712,19 @@ def merge_roots(paths, sources=None, profile=None, profiles=None,
 
     # Components and services from the root modules are the composition.
     # Components are never imported; services are pub by default.
+    # issue #2703 follow-up: a root whose abspath is in `component_filter`
+    # contributes ONLY the named component, not its siblings.
+    filter_by_path = {os.path.abspath(k): v
+                      for k, v in (component_filter or {}).items()}
     for module in root_modules:
         for index, svc in enumerate(module.program.services):
             declare("service", svc.name, module, svc.line)
             merged.services.append(svc)
             emitted_keys.add(declaration_key(module, "service", index))
+        only_names = filter_by_path.get(os.path.abspath(module.path))
         for index, comp in enumerate(module.program.components):
+            if only_names is not None and comp.name not in only_names:
+                continue
             declare("component", comp.name, module, comp.line)
             merged.components.append(comp)
             emitted_keys.add(declaration_key(module, "component", index))
@@ -1751,11 +1774,13 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
                    report: dict | None = None,
                    *, disk_relative_use: bool = True,
                    closed_world: bool = False,
-                   cache_dir: str | None = None) -> dict:
+                   cache_dir: str | None = None,
+                   component_filter: dict[str, frozenset[str]] | None = None) -> dict:
     """One compile, exactly as the caller asked: `compile_files` above."""
     merged, loader, root_modules, per_root_profiles, declared, emitted_keys = \
         merge_roots(paths, sources, profile, profiles, operator_sources, report,
-                    disk_relative_use, closed_world, cache_dir)
+                    disk_relative_use, closed_world, cache_dir,
+                    component_filter)
     seen_services, seen_components = declared["service"], declared["component"]
 
     # Pure declarations emitted into the IR: every root module plus the
