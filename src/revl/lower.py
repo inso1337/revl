@@ -5772,6 +5772,15 @@ def _lower_externs(program: Program, filename: str, types: dict,
                 _duplicate_symbol_message("extern", decl.name,
                                           first_file, decl_file))
         seen[decl.name] = decl_file
+        # issue #4662: extern fn declarations must refuse duplicate parameter
+        # names, matching the plain-fn check in _lower_fns. Without this, the
+        # py emitter writes `def g(x, x):` — a SyntaxError at import time.
+        _extern_param_names: set[str] = set()
+        for _p in decl.params:
+            if _p.name in _extern_param_names:
+                raise RevlError(decl_file, _p.line,
+                                f"duplicate parameter `{_p.name}` in extern {decl.name}")
+            _extern_param_names.add(_p.name)
         if decl.classification == "acquire" and decl.undo is None:
             raise RevlError(
                 filename, decl.line,
