@@ -7642,6 +7642,18 @@ class _V3Ctx:
             f"cannot infer Rust struct type for record destructuring {names!r}"
         )
 
+    def record_fields_for(self, type_name: str) -> dict:
+        """The declared fields of the record whose EMITTED name is `type_name`
+        (the spelling `record_type_for_names` returns), or {} when no declared
+        record answers to it. Maps the mangled ident back to the raw type name
+        the way `field_is_boxed` does, so a destructuring pattern can tell
+        which fields it leaves out (issue #4270)."""
+        for raw, spec in self.types.items():
+            if (spec.get("kind") == "record"
+                    and _ident(raw, "type name") == type_name):
+                return spec.get("fields") or {}
+        return {}
+
     def constructor(self, name: str, args: list[str]) -> str:
         adt = self.case_adt.get(name)
         if adt is not None:
@@ -8928,9 +8940,23 @@ def _v3_let_pattern(node: dict, ctx: _V3Ctx, out: list[str], indent: int) -> Non
         # The destructured value's type, when known, is target-type context for
         # a subset that several records admit (item 268).
         expected = _v3_infer_type(node.get("value"), ctx)
-        type_name = ctx.record_type_for_names(node.get("names") or [], expected)
-        fields = ", ".join(names)
-        out.append(f"{pad}{keyword} {type_name} {{ {fields} }} = {value};")
+        raw_names = node.get("names") or []
+        type_name = ctx.record_type_for_names(raw_names, expected)
+        # issue #4270: a pattern naming a proper subset of the record's fields
+        # needs `..` for the rest (rust E0027 otherwise), and a `var` pattern
+        # attaches `mut` to each binding — `let mut R { a, b } = r` is refused
+        # ("`mut` must be attached to each individual binding"). A pattern
+        # naming every field, not mutable, emits exactly as before; an
+        # unresolvable record type keeps the old spelling (no `..` guessed).
+        declared = ctx.record_fields_for(type_name)
+        omitted = [f for f in declared if f not in raw_names]
+        if node.get("mutable"):
+            fields = ", ".join(f"mut {n}" for n in names)
+        else:
+            fields = ", ".join(names)
+        if omitted:
+            fields += ", .."
+        out.append(f"{pad}let {type_name} {{ {fields} }} = {value};")
     elif pattern == "list":
         tmp = f"_revl_list_{indent}_{len(out)}"
         out.append(f"{pad}let {tmp} = {value};")
