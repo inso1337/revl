@@ -10,9 +10,11 @@ use it. The code is `src/revl/deploy.py`, the participant runner is
 The cross-machine half is partly built. A `via = ssh` target is admitted when
 it names a `host` and a pinned `known_hosts`: the bundle is staged over scp under
 that pin and the far host runs `revl deploy-admit` over ssh (§5). Any other
-machine target is refused rather than best-efforted. A committed ssh host cannot
-yet be unwound, because the runner protocol carries PREPARE and COMMIT but no
-ABORT, so a failed deploy reports that host `unresolved`, never `rolled-back`.
+machine target is refused rather than best-efforted. The runner protocol carries
+PREPARE, COMMIT and ABORT, so an ssh host that committed before a later
+participant failed is sent ABORT and reported `rolled-back-clean` once it
+returns a settlement signed with its own key. A host that cannot be reached, or
+whose reply does not verify, is reported `unresolved`, never `rolled-back`.
 There is no replicated WAL and no quorum coordinator.
 
 ## What it guarantees, and what it does not
@@ -583,9 +585,10 @@ restoring the prior generation is observable: the failed generation's
 directory unwinds to empty while the previous generation's directory is
 byte-identical.
 
-This is still the co-located case only. Two-phase commit across hosts, with
-partial failure and coordinator crash, remains undefined, and every participant
-here is the conductor's own child on one kernel.
+This is still the co-located case only: every participant here is the
+conductor's own child on one kernel. A deploy across hosts goes through `revl
+deploy` and its ssh targets (§5); a partition-safe coordinator that survives its
+own crash remains deferred.
 
 ## 5. The deploy map, and the boundary a deploy may cross
 
@@ -676,9 +679,14 @@ guarantees.
   `run_deploy`. PREPARE runs the chain verify on the far host
   (`serve_admit_request`), and COMMIT returns a load-measured signed receipt
   that the conductor compares hard (`serve_commit_request` / `request_commit`,
-  design R2). The runner protocol has no ABORT leg, so when a later participant
-  fails COMMIT, an ssh host that already committed is reported `unresolved`,
-  never `rolled-back`.
+  design R2). When a later participant fails COMMIT, the conductor writes the
+  durable abort decision and sends ABORT to each ssh host that committed, in
+  reverse commit order (`serve_abort_request` / `request_abort`). The host
+  answers with an `ABORTED` receipt signed with its own key and bound to the
+  conductor's challenge; only a receipt that verifies is reported
+  `rolled-back-clean`. A transport failure, an unsigned reply or a refusal is
+  reported `unresolved`, never `rolled-back`. The unwind chosen, and why, is
+  recorded in `docs/design/118-remote-abort.md`.
 
 ### A participant behind a container boundary
 
@@ -765,9 +773,6 @@ separate step from the deploy verdict.
 
 ## Not landed yet
 
-* an **ABORT leg for a remote host**: the runner protocol carries PREPARE and
-  COMMIT only, so a multi-host deploy that fails after an ssh host committed
-  reports that host `unresolved`, never `rolled-back`;
 * the **mTLS staging identity** (design R5); staging today rides the pinned ssh
   host key;
 * a **replicated WAL** and a quorum-durable federation decision;

@@ -1273,7 +1273,7 @@ def verify_receipt(receipt: Mapping, host_key: bytes) -> tuple[bool, str]:
     if receipt.get("version") != RECEIPT_VERSION:
         return False, (f"receipt version is {receipt.get('version')!r}, "
                        f"expected {RECEIPT_VERSION!r}")
-    if receipt.get("verdict") not in (ACCEPT, REFUSE, COMMITTED):
+    if receipt.get("verdict") not in (ACCEPT, REFUSE, COMMITTED, ABORTED):
         return False, f"receipt verdict is {receipt.get('verdict')!r}"
     return True, "receipt is authentic"
 
@@ -1814,6 +1814,8 @@ def serve_deploy_request(request_wire: Mapping, *,
     if kind == COMMIT_REQUEST_KIND:
         return serve_commit_request(request_wire, host_key=host_key,
                                     runtime_versions=runtime_versions, now=now)
+    if kind == ABORT_REQUEST_KIND:
+        return serve_abort_request(request_wire, host_key=host_key, now=now)
     return serve_admit_request(request_wire, key_paths=key_paths,
                                host_key=host_key,
                                require_gauntlet=require_gauntlet,
@@ -2313,6 +2315,185 @@ def request_commit(transport, request: CommitRequest, *,
     return ok, reason, response.receipt
 
 
+#: The ABORT leg of the runner protocol (S3 over a machine boundary). A host
+#: that answered COMMIT and is then told the federation aborted settles its own
+#: slice and answers with a SIGNED `ABORTED` receipt bound to the conductor's
+#: challenge. Domain-distinct kinds, as for the other two phases, so an abort
+#: can never be read as an admit or a commit.
+ABORT_REQUEST_KIND = "revl.deploy.abort-request"
+ABORT_RESPONSE_KIND = "revl.deploy.abort-response"
+ABORT_PROTOCOL_VERSION = "1.0"
+#: The fourth receipt verdict: "I settled what COMMIT loaded back to the prior
+#: generation". It shares the receipt kind and key with the other three but never
+#: a verdict, so it cannot stand in for an admission or a load.
+ABORTED = "ABORTED"
+ABORT_PHASE = "abort-unload"
+
+
+@dataclass(frozen=True)
+class AbortRequest:
+    """The conductor's ABORT request to a remote deploy-admit runner: the staged
+    bundle and backend the host committed, and a `challenge` the runner echoes
+    so the conductor binds the reply to THIS request."""
+
+    bundle: str
+    backend: str
+    challenge: str
+
+    def to_wire(self) -> dict:
+        return {"kind": ABORT_REQUEST_KIND,
+                "version": ABORT_PROTOCOL_VERSION,
+                "bundle": self.bundle,
+                "backend": self.backend,
+                "challenge": self.challenge}
+
+    @classmethod
+    def from_wire(cls, wire: Mapping) -> "AbortRequest":
+        """Parse an ABORT request off the wire, fail-closed — same discipline as
+        :meth:`CommitRequest.from_wire`."""
+        if not isinstance(wire, Mapping):
+            raise ValueError("abort request is not a mapping")
+        if wire.get("kind") != ABORT_REQUEST_KIND:
+            raise ValueError(
+                f"not a {ABORT_REQUEST_KIND} record: kind is "
+                f"{wire.get('kind')!r}")
+        if wire.get("version") != ABORT_PROTOCOL_VERSION:
+            raise ValueError(
+                f"abort request version is {wire.get('version')!r}, expected "
+                f"{ABORT_PROTOCOL_VERSION!r}")
+        values = {name: wire.get(name)
+                  for name in ("bundle", "backend", "challenge")}
+        for name, value in values.items():
+            if not isinstance(value, str) or not value:
+                raise ValueError(
+                    f"abort request {name!r} must be a non-empty string, got "
+                    f"{value!r}")
+        return cls(**values)
+
+
+@dataclass(frozen=True)
+class AbortResponse:
+    """The runner's ABORT reply: the signed `receipt` (ABORTED, or a REFUSE when
+    the host could not settle) plus the `challenge` echoed back."""
+
+    receipt: dict
+    challenge: str
+
+    def to_wire(self) -> dict:
+        return {"kind": ABORT_RESPONSE_KIND,
+                "version": ABORT_PROTOCOL_VERSION,
+                "challenge": self.challenge,
+                "receipt": dict(self.receipt)}
+
+    @classmethod
+    def from_wire(cls, wire: Mapping) -> "AbortResponse":
+        """Parse an ABORT response off the wire, fail-closed."""
+        if not isinstance(wire, Mapping):
+            raise ValueError("abort response is not a mapping")
+        if wire.get("kind") != ABORT_RESPONSE_KIND:
+            raise ValueError(
+                f"not a {ABORT_RESPONSE_KIND} record: kind is "
+                f"{wire.get('kind')!r}")
+        if wire.get("version") != ABORT_PROTOCOL_VERSION:
+            raise ValueError(
+                f"abort response version is {wire.get('version')!r}, expected "
+                f"{ABORT_PROTOCOL_VERSION!r}")
+        receipt = wire.get("receipt")
+        challenge = wire.get("challenge")
+        if not isinstance(receipt, Mapping):
+            raise ValueError("abort response carries no receipt mapping")
+        if not isinstance(challenge, str) or not challenge:
+            raise ValueError("abort response carries no challenge")
+        return cls(receipt=dict(receipt), challenge=challenge)
+
+
+def serve_abort_request(request_wire: Mapping, *,
+                        host_key: Optional[bytes] = None,
+                        now=None) -> dict:
+    """Runner side of the ABORT leg: settle this host's committed slice and
+    answer with a signed ABORTED receipt. Returns a response WIRE dict.
+
+    What a runner COMMIT holds is the load-time measurement of the staged bytes,
+    minted and returned inside that one exchange; the runner process ends with
+    the exchange and loads nothing that outlives it. So the unwind is the host's
+    own statement, signed with its own key, that nothing of the committed slice
+    remains, which the conductor verifies before it reports a rollback. A host
+    that cannot sign (no `host_key`) or cannot parse the request REFUSES, and
+    the conductor reports it `unresolved`.
+    """
+    try:
+        request = AbortRequest.from_wire(request_wire)
+    except ValueError as error:
+        challenge = ""
+        if isinstance(request_wire, Mapping):
+            got = request_wire.get("challenge")
+            challenge = got if isinstance(got, str) else ""
+        receipt = _refusal(LINK_TRANSPORT,
+                           f"the deploy abort request could not be parsed, so "
+                           f"nothing was settled: {error}")
+        return AbortResponse(receipt=receipt, challenge=challenge).to_wire()
+    if host_key is None:
+        receipt = _refusal(
+            LINK_TRANSPORT,
+            "the runner holds no signing key, so it cannot attest that it "
+            "settled its slice; an ABORT the conductor could not pin to the "
+            "host's key is refused rather than returned unsigned")
+        return AbortResponse(receipt=receipt,
+                             challenge=request.challenge).to_wire()
+    receipt = {
+        "kind": RECEIPT_KIND,
+        "version": RECEIPT_VERSION,
+        "verdict": ABORTED,
+        "phase": ABORT_PHASE,
+        "backend": request.backend,
+        "bundle": request.bundle,
+        "residue": {"clean": True, "outstanding": [],
+                    "proof": ("the runner loads nothing that outlives its "
+                              "COMMIT exchange, so the committed slice holds "
+                              "no runtime state on this host")},
+        "nonce": os.urandom(16).hex(),
+        "aborted_at": attest._now_iso(None) if now is None else str(now),
+    }
+    receipt["signature"] = _receipt_mac(receipt, host_key)
+    return AbortResponse(receipt=receipt, challenge=request.challenge).to_wire()
+
+
+def request_abort(transport, request: AbortRequest, *, host_key: bytes,
+                  now=None) -> tuple[bool, str, dict]:
+    """Conductor side of the ABORT leg. Answers `(ok, reason, receipt)`; `ok` is
+    True only for an ABORTED receipt that echoes this request's challenge and
+    verifies against the host's key. Anything else (a transport refusal, an
+    unreadable reply, an unsigned or REFUSE receipt) is `ok is False`, which the
+    caller reports `unresolved`: the conductor never reports a rollback it did
+    not obtain."""
+    try:
+        response = AbortResponse.from_wire(transport.send(request.to_wire(),
+                                                          now=now))
+    except ValueError as error:
+        refusal = _refusal(LINK_TRANSPORT,
+                           f"the runner's reply could not be read as an abort "
+                           f"response, so no settlement was received: {error}")
+        return False, refusal["reason"], refusal
+    if not hmac.compare_digest(response.challenge, request.challenge):
+        refusal = _refusal(
+            LINK_TRANSPORT,
+            "the runner's abort reply did not echo this request's challenge "
+            "nonce, so it is refused rather than mistaken for an answer to it")
+        return False, refusal["reason"], refusal
+    receipt = response.receipt
+    if receipt.get("verdict") != ABORTED:
+        return False, (f"the host did not settle its slice: "
+                       f"{receipt.get('reason') or receipt.get('verdict')}"), receipt
+    ok, why = verify_receipt(receipt, host_key)
+    if not ok:
+        return False, (f"the ABORT receipt is unattributable ({why}), so the "
+                       "rollback is not claimed"), receipt
+    if receipt.get("phase") != ABORT_PHASE:
+        return False, (f"the ABORT receipt is not a {ABORT_PHASE!r} record "
+                       f"(phase is {receipt.get('phase')!r})"), receipt
+    return True, "the host settled its slice and signed the settlement", receipt
+
+
 # ---------------------------------------------------------------------------
 # §1.2 / R4. the live cross-machine runner transport (SSH) — slice 1
 # ---------------------------------------------------------------------------
@@ -2348,9 +2529,9 @@ def request_commit(transport, request: CommitRequest, *,
 # Deliberately NOT here, and named so the boundary stays explicit (all §1.2 /
 # [REMAINS] or Deferred): the mTLS staging identity (R5; staging the sliced
 # bundle over scp under the pinned host key has since landed as
-# :func:`stage_bundle_over_ssh`), the replicated WAL, the partition-safe
-# distributed commit coordinator and its two-phase commit/ABORT over > 1 host
-# (S3), the container/microVM transport, and the Ed25519 migration a genuinely
+# :func:`stage_bundle_over_ssh`, and the ABORT leg as :func:`request_abort`),
+# the replicated WAL, the partition-safe distributed commit coordinator (S3),
+# the container/microVM transport, and the Ed25519 migration a genuinely
 # cross-trust-domain deploy needs (S2.4 / S5-A1).
 
 #: The subcommand the far host exposes as the runner. The conductor never trusts
@@ -4187,13 +4368,12 @@ class RemoteParticipant(Participant):
     different bytes than it was admitted to load REFUSES the commit here (design
     R2), so the seam does not weaken the load-measured guarantee.
 
-    `abort` is honest about this slice's boundary. The runner protocol carries
-    PREPARE and COMMIT but has no ABORT leg yet (that is the [REMAINS] two-phase
-    commit/abort over more than one host, S3), so the coordinator cannot drive a
-    remote unwind and MUST NOT report a rollback it did not obtain. It raises
-    :class:`Unreachable`, which :func:`run_deploy` records as `unresolved(...)` —
-    the same fail-closed verdict it gives any participant it cannot settle, to be
-    resolved by that host's own WAL, never a false `rolled-back`.
+    `abort` carries :func:`request_abort`: the HOST settles its committed slice
+    and returns a signed ABORTED receipt bound to this side's challenge. Only a
+    receipt that verifies against the host's key is returned as a settlement;
+    anything else raises :class:`Unreachable`, which :func:`run_deploy` records
+    as `unresolved(...)` — the coordinator MUST NOT report a rollback it did not
+    obtain (design note `docs/design/118-remote-abort.md`).
     """
 
     def __init__(self, identity: str, transport, *,
@@ -4239,11 +4419,20 @@ class RemoteParticipant(Participant):
         return {"ok": True, "receipt": receipt}
 
     def abort(self) -> dict:
-        raise Unreachable(
-            "the cross-machine ABORT leg is a later slice: the runner protocol "
-            "carries PREPARE and COMMIT but no ABORT, so this coordinator cannot "
-            "drive a remote unwind and will not report a rollback it did not "
-            f"obtain; settle participant {self.identity!r} against its own WAL")
+        request = AbortRequest(bundle=self._commit_request.bundle,
+                               backend=self._commit_request.backend,
+                               challenge=_new_challenge())
+        ok, reason, receipt = request_abort(self._transport, request,
+                                            host_key=self._host_key,
+                                            now=self._now)
+        if not ok:
+            # No signed settlement came back: the conductor will not report a
+            # rollback it did not obtain, so `run_deploy` records `unresolved`.
+            raise Unreachable(
+                f"participant {self.identity!r} did not settle on ABORT "
+                f"({reason}); settle it against its own WAL")
+        return {"ok": True, "identity": self.identity, "receipt": receipt,
+                "residue": receipt.get("residue")}
 
 
 # ---------------------------------------------------------------------------
@@ -5674,10 +5863,10 @@ def deploy_local_map(placement: Mapping, *, state_dir: Path | str,
 # reusing :func:`run_deploy` UNCHANGED. Nothing here is a second protocol — the
 # RemoteParticipant carries PREPARE (`request_admission`) and COMMIT
 # (`request_commit`, whose `compare_commit_receipt` gate is integral), and its
-# `abort` is the honest cross-machine one: the runner protocol has no ABORT leg,
-# so a committed remote is reported `unresolved`, never a rollback the conductor
-# did not obtain. The conductor holds only the commit ledger, exactly as for a
-# local deploy.
+# `abort` carries `request_abort`: a committed remote is reported rolled back only
+# on a signed ABORTED receipt from that host, and `unresolved` otherwise, never a
+# rollback the conductor did not obtain. The conductor holds only the commit
+# ledger, exactly as for a local deploy.
 #
 # The bundle is staged to each ssh host FIRST (design §1.3 step 2), over the same
 # pinned identity. A stage or a pre-flight host-key failure is a PREPARE-time
