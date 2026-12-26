@@ -279,10 +279,7 @@ def _export(repo: Path, sha: str, dest: Path, side: str) -> None:
     data = _git_archive(repo, sha, side)
     try:
         with tarfile.open(fileobj=io.BytesIO(data)) as archive:
-            if hasattr(tarfile, "data_filter"):
-                archive.extractall(dest, filter="data")
-            else:
-                archive.extractall(dest)
+            archive.extractall(dest, filter="data")
     except (tarfile.TarError, OSError) as exc:
         raise Refused(f"the {side} export cannot be unpacked: {exc}") from None
 
