@@ -116,7 +116,11 @@ def _run_query(args, ir: dict) -> int:
         result = handler(ir, args.target)
 
     if args.json:
-        print(json.dumps(result, indent=2))
+        # issue #2858: the shared answer envelope; a miss is a registered
+        # refusal, not a shape a script has to recognise by its message
+        from .answer import cli_envelope  # noqa: PLC0415
+        print(json.dumps(cli_envelope("revl query", result,
+                                      refusal_code="UNKNOWN_TARGET"), indent=2))
     else:
         print(render(result))
     return 0 if result.get("ok") else 1
