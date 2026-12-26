@@ -92,14 +92,15 @@ participant behind a container boundary
 speaking the same stdio control channel — because the protocol in §3 never held
 an inverse, it does not care what kind of boundary the other end is behind.
 
-Deliberately NOT here, and named so the boundary is explicit: a replicated WAL,
-a quorum coordinator, and the Ed25519 upgrade to `attest.py`. The last one is a
-HARD prerequisite for a cross-trust-domain deploy (§2.4/§5-A1): a symmetric HMAC
-verifier is also a forger, so "signer untrusted" would be a fiction. The default
-attestation is HMAC, which is honest while signer and host are one trust domain
-(the single-host case), and :func:`admit` REFUSES outright when a
-:class:`TrustStore` declares itself `cross_domain` under a symmetric algorithm,
-rather than pretending.
+Deliberately NOT here, and named so the boundary is explicit: a replicated WAL
+and a quorum coordinator. A cross-trust-domain deploy (§2.4/§5-A1) needs an
+asymmetric signature, because a symmetric HMAC verifier is also a forger and
+"signer untrusted" would be a fiction. The default attestation is HMAC, which is
+honest while signer and host are one trust domain (the single-host case); a
+cross-domain signer signs with an ECDSA key pair (`ecdsa-p256-sha256`, the
+`peer_identity` primitive) and the receiver pins only its public key. :func:`admit`
+REFUSES outright when a :class:`TrustStore` declares itself `cross_domain` but
+pins a shared secret for the signer, rather than pretending.
 """
 
 from __future__ import annotations
@@ -142,6 +143,10 @@ RUNTIME_MANIFEST = "runtime-manifest.json"
 POLICY_NAME = "policy.json"
 LOCK_NAME = "components.lock"
 GAUNTLET_NAME = "gauntlet.json"
+#: the fault-sweep dossier (`fault.sweep_dossier`'s shape, `registry`'s
+#: evidence filename). Bound by hash like `gauntlet.json`, and its counts are
+#: read on receive so a bound sweep that did not pass is refused.
+FAULT_SWEEP_NAME = "fault-sweep.json"
 ATTESTATION_NAME = "attestation.json"
 #: item 306's per-backend conformance certs, staged as `conformance/<backend>.json`.
 CONFORMANCE_ROOT = "conformance"
@@ -151,6 +156,7 @@ CONFORMANCE_ROOT = "conformance"
 FACET_POLICY = "policy"
 FACET_LOCK = "lock"
 FACET_GAUNTLET = "gauntlet"
+FACET_FAULT_SWEEP = "fault-sweep"
 
 #: The one item-31 gauntlet verdict that is evidence of admissibility, and the
 #: dossier member naming the composition the dossier was graded over. Both are
@@ -293,7 +299,8 @@ def chain_bindings(bundle_dir: Path | str, *,
     bindings: dict[str, str] = {}
     for facet, name in ((FACET_POLICY, POLICY_NAME),
                         (FACET_LOCK, LOCK_NAME),
-                        (FACET_GAUNTLET, GAUNTLET_NAME)):
+                        (FACET_GAUNTLET, GAUNTLET_NAME),
+                        (FACET_FAULT_SWEEP, FAULT_SWEEP_NAME)):
         path = root / name
         if path.is_file():
             bindings[facet] = _file_digest(path)
@@ -514,6 +521,144 @@ def _load_key(path: Path | str) -> bytes:
     return attest.load_key(str(path))
 
 
+def _fault_sweep_problem(path: Path) -> str:
+    """Why a bound fault-sweep dossier (`fault.sweep_dossier`'s shape) is not
+    evidence of a passing sweep, or `""` when it is. Fail closed: a dossier
+    that will not parse, carries no counts, or whose counts disagree with its
+    status or with each other is refused, never read as a pass."""
+    try:
+        dossier = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as error:
+        return (f"the chain binds `{FACET_FAULT_SWEEP}` but the staged "
+                f"{FAULT_SWEEP_NAME} cannot be read as JSON ({error}); "
+                "unreadable evidence is refused, never read as a pass")
+    if not isinstance(dossier, dict):
+        return (f"the staged {FAULT_SWEEP_NAME} is not a fault-sweep dossier "
+                f"(it is a {type(dossier).__name__}, not an object)")
+    counts = dossier.get("counts")
+    if not isinstance(counts, dict):
+        return (f"the staged {FAULT_SWEEP_NAME} carries no `counts`, so there "
+                "is nothing to check the sweep against")
+    values = {}
+    for member in ("steps", "passed", "failed"):
+        value = counts.get(member)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            return (f"the staged {FAULT_SWEEP_NAME} has no usable "
+                    f"counts.{member} ({value!r})")
+        values[member] = value
+    if values["passed"] + values["failed"] != values["steps"]:
+        return (f"the staged {FAULT_SWEEP_NAME} counts do not add up: "
+                f"{values['passed']} passed + {values['failed']} failed is not "
+                f"{values['steps']} steps")
+    if values["failed"] or dossier.get("status") != "passed":
+        return (f"the staged {FAULT_SWEEP_NAME} records a sweep that did not "
+                f"pass (status {dossier.get('status')!r}, "
+                f"{values['failed']} of {values['steps']} steps failed): an "
+                "honest signature over failing evidence does not make it a pass")
+    return ""
+
+
+#: The deploy backend whose staged artifact is a set of wasm modules, read back
+#: on receive for their ACTUAL import section.
+WASM_BACKEND = "wasm"
+
+
+def staged_wasm_imports(backend_dir: Path) -> dict:
+    """`{module name: sorted capability tokens}` the staged wasm modules
+    actually import, read from the bytes in hand: a `.wat` module's import
+    section via `least_authority.wasm_import_capabilities`, a binary `.wasm`
+    one via `wasm_confinement.component_imports`. Structural seams (the WAL
+    channel, the job pump, spawn/config/dispose) are not capabilities and are
+    not listed. Raises `RevlError` on a module that cannot be read."""
+    from .least_authority import wasm_import_capabilities  # noqa: PLC0415
+
+    found: dict = {}
+    for path in sorted(Path(backend_dir).rglob("*")):
+        if not path.is_file():
+            continue
+        if path.suffix == ".wat":
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as error:
+                raise RevlError(str(path), 0,
+                                f"cannot read the staged wasm module: {error}"
+                                ) from error
+            caps = wasm_import_capabilities(text)
+        elif path.suffix == ".wasm":
+            from .wasm_confinement import component_imports  # noqa: PLC0415
+
+            caps = set()
+            for imp in component_imports(path.read_bytes()):
+                module = imp.module
+                if module.startswith("coeffect:") and module != "coeffect:revl:wal":
+                    caps.add(module[len("coeffect:"):].rsplit("/", 1)[-1])
+                elif module.startswith("route:"):
+                    caps.add(module[len("route:"):].rsplit("/", 1)[-1])
+        else:
+            continue
+        name = path.name.split(".", 1)[0]
+        found[name] = sorted(set(found.get(name, ())) | set(caps))
+    return found
+
+
+def _wasm_import_problem(backend_dir: Path, ir: Mapping,
+                         ceiling: Optional[frozenset]) -> str:
+    """Why the staged wasm modules' ACTUAL imports are not admissible, or `""`.
+
+    Each module's imported capabilities must be inside what the
+    signature-bound IR declares for that component (its `requires` keys plus
+    its G8 reach), and inside this receiver's capability ceiling when it has
+    one. Fail closed: an unreadable module refuses."""
+    from .audit_diff import audit_report  # noqa: PLC0415
+    from .policy import UNBOUNDED, component_reach  # noqa: PLC0415
+
+    try:
+        actual = staged_wasm_imports(backend_dir)
+    except Exception as error:  # noqa: BLE001 - any unreadable module refuses
+        return (f"the staged emitted/{WASM_BACKEND}/ modules cannot be read "
+                f"back for their import section, so the imports cannot be "
+                f"checked: {error}")
+    try:
+        audit = audit_report(dict(ir))
+    except Exception as error:  # noqa: BLE001
+        return ("this receiver cannot derive the declared capabilities of the "
+                f"staged composition, so it cannot check its imports: {error}")
+    components = {c.get("name"): c for c in ir.get("components") or []}
+    for name, caps in sorted(actual.items()):
+        if not caps:
+            continue
+        component = components.get(name)
+        declared: set = set()
+        if component is not None:
+            declared.update((component.get("requires") or {}).keys())
+            declared.update(r.token for r in component_reach(audit, name))
+        if UNBOUNDED not in declared:
+            undeclared = sorted(set(caps) - declared)
+            if undeclared:
+                return (f"the staged wasm module `{name}` imports "
+                        f"{', '.join(undeclared)}, which the signature-bound "
+                        f"{IR_DOCUMENT} does not declare for it (declared: "
+                        f"{', '.join(sorted(declared)) or 'none'}); the actual "
+                        "import section is read from the bytes in hand, not "
+                        "taken from the emitter's word")
+        if ceiling is not None:
+            over = sorted(set(caps) - set(ceiling))
+            if over:
+                return (f"the staged wasm module `{name}` imports "
+                        f"{', '.join(over)}, outside this receiver's ceiling "
+                        f"({', '.join(sorted(ceiling)) or 'none'})")
+    return ""
+
+
+def _is_public_key(key) -> bool:
+    """Is `key` a pinned ECDSA public key (`peer_identity.PublicIdentity`)
+    rather than a shared HMAC secret? Decided by the TYPE of what this
+    receiver pinned, never by anything an attestation says about itself."""
+    from .peer_identity import PublicIdentity  # noqa: PLC0415 - cycle via attest
+
+    return isinstance(key, PublicIdentity)
+
+
 def _receipt_mac(body: Mapping, host_key: bytes) -> str:
     """The receipt MAC: domain-tagged HMAC-SHA256 over the canonical body bytes
     (`body` is the receipt with its `signature` member removed).
@@ -705,20 +850,23 @@ def admit(bundle_dir: Path | str, *, trust: TrustStore,
     # member the decider of the trust-domain question: relabel it `ed25519` and
     # the refusal evaporated, while `verify_attestation` went on MAC-ing with
     # the symmetric key regardless. The algorithm this build can verify is a
-    # property of THIS code, so it is read from this code: every attestation
-    # `attest.verify_attestation` accepts is HMAC (it now refuses any other
-    # `sign_alg`), and a symmetric verifier is a forger, so a declared
-    # cross-domain deploy is refused outright.
-    if trust.cross_domain:
+    # property of THIS code and of the key THIS receiver pins, so it is read
+    # from those: a cross-domain receiver is admitted only when the key it pins
+    # for this signer is a PUBLIC key. Then `attest.verify_attestation` checks
+    # ECDSA and nothing else (an ECDSA record re-labelled `hmac-sha256` is
+    # refused), and this receiver cannot forge what it verifies. A shared
+    # secret pinned for a cross-domain signer is refused outright, because a
+    # symmetric verifier is a forger.
+    key = trust.key_for(kid)
+    if trust.cross_domain and key is not None and not _is_public_key(key):
         return _refusal(
             LINK_SIGNER,
             "this receiver declares the signer a different trust domain, but "
-            f"every attestation this build verifies is the symmetric "
-            f"{attest.SIGN_ALG!r}. A verifier that holds the secret is also a "
-            "forger, so `signer untrusted` would be a fiction. Refusing until "
-            "the asymmetric (Ed25519) upgrade lands "
-            "(docs/design/118-revl-deploy.md §2.4).")
-    key = trust.key_for(kid)
+            f"it pins a shared {attest.SIGN_ALG!r} secret for key_id {kid!r}. "
+            "A verifier that holds the secret is also a forger, so `signer "
+            "untrusted` would be a fiction. Pin the signer's public key "
+            f"({attest.SIGN_ALG_ECDSA!r}) instead "
+            "(docs/design/118-revl-deploy.md §2.4).", key_id=kid)
     if key is None:
         known = ", ".join(sorted(trust.keys)) or "(none)"
         revoked = " (REVOKED on this receiver)" if kid in trust.revoked else ""
@@ -816,7 +964,8 @@ def admit(bundle_dir: Path | str, *, trust: TrustStore,
     # (f) every other bound facet, re-hashed from the staged file.
     for facet_name, filename in ((FACET_POLICY, POLICY_NAME),
                                  (FACET_LOCK, LOCK_NAME),
-                                 (FACET_GAUNTLET, GAUNTLET_NAME)):
+                                 (FACET_GAUNTLET, GAUNTLET_NAME),
+                                 (FACET_FAULT_SWEEP, FAULT_SWEEP_NAME)):
         if facet_name not in bindings:
             continue
         path = root / filename
@@ -914,6 +1063,15 @@ def admit(bundle_dir: Path | str, *, trust: TrustStore,
             f"chain binds no `{FACET_GAUNTLET}` facet; absent evidence is "
             "refused, never counted as evidence that passed")
 
+    # (f3) the fault-sweep COUNTS. (f) above proved the staged dossier is the
+    # signed one; this reads what it says, so a bound sweep that failed a step,
+    # or whose counts do not add up, is refused rather than carried along under
+    # an honest signature.
+    if FACET_FAULT_SWEEP in bindings:
+        problem = _fault_sweep_problem(root / FAULT_SWEEP_NAME)
+        if problem:
+            return _refusal(FACET_FAULT_SWEEP, problem)
+
     # (g) capability ceiling: a deploy may not widen authority (§2.2, G1/G9).
     #
     # Measured off `ir/ir.json`, the AUTHORITY, and never off `policy.json`,
@@ -971,6 +1129,17 @@ def admit(bundle_dir: Path | str, *, trust: TrustStore,
                     f"the staged {POLICY_NAME} does not project the staged "
                     f"composition: it records {shown}, the {IR_DOCUMENT} this "
                     f"receiver admitted reaches {sorted(wanted)}")
+
+    # (g2) the ACTUAL wasm imports. The emitter asserts at emit time that a
+    # component's host imports are inside its declared capabilities, but that
+    # is the sender's bookkeeping. Here the receiver reads the import section
+    # of the staged modules it will execute and requires every capability they
+    # import to be one the signature-bound IR declares for that component, and
+    # inside this receiver's own ceiling.
+    if trust.backend == WASM_BACKEND:
+        problem = _wasm_import_problem(backend_dir, ir, trust.capability_ceiling)
+        if problem:
+            return _refusal(LINK_CAPABILITY, problem)
 
     # (h) freshness: a signature proves authenticity, never current validity.
     #

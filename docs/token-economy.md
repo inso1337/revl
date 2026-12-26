@@ -84,6 +84,38 @@ There are three measured halves to the spend:
 
 ---
 
+### Answer profiles: `agent` and `full`
+
+`revl_check` (authoring) and the five `revl_query_*` verbs (query) answer in
+one of two profiles, chosen by the call's `profile` argument
+(`src/revl/mcp/answer_profile.py`, pinned by `tests/test_mcp_answer_profile.py`):
+
+- **`agent`**, the default for MCP clients: a documented subset of the full
+  answer. It keeps `ok`, `verdict`, `refusal`, `next`, `repairId`, every id and
+  name, and each diagnostic's code, file, line, `hint` and `fix`. It drops prose
+  the caller can ask for (a query's `question`, `precisionNote`, `assumptions`,
+  `guarantee`, the drift roll-up `existingCallSites`, named in `omitted`; a
+  check's guarantee sentences and its passing self-check rows, counted by
+  `summary`). It cuts `message` and `plain` to 240 characters, marked `…`. It
+  pages the verb's one list (`holes`, `sites`, `cascade`, `keys`,
+  `reachedComponents`, `callSites`) at `limit` items (default 20, at most 200),
+  with `total` and, while items remain, `nextCursor`: send it back as `cursor`
+  with the same arguments. The answer carries `profile: "agent"`.
+- **`full`**: the verb's payload unchanged, the shape the CLI prints. It is
+  never paged and carries no marker.
+
+A bad `profile`, `limit` or `cursor` is a `usage` refusal before the verb runs.
+`tools/profile_ab.py` replays the shape A/B corpus through both profiles and
+commits the per-answer received tokens to `bench/results/profile-ab.md`
+(reproduced by `tests/test_profile_ab.py`): across 216 answers on 136 briefs,
+the agent profile receives **29.6% fewer** tokens (median 779 to 444), is larger
+on no answer and loses no fact the next loop step acts on. The profile adds no
+argument by default, so it leaves emitted tokens, and with them tokens-to-green
+(mean 149, median 130), unchanged. `tools/shape_ab.py` holds its replay at
+`full`, so that table keeps measuring answer shape alone.
+
+---
+
 ## 2. One intent, one call — `revl_ship`
 
 The audit's **finding #3** measures the ship-a-component loop. An agent that has

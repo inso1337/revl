@@ -1732,8 +1732,6 @@ ACCEPTED_PROG_EXPR = [
     ("type S = A(Int) | B(Str)", "A(x)"),
     ("type S = A(Int) | B(Str)", "B(s)"),
     ("", "q(1)"),
-    ("", "x(1)"),
-    ("", "s(1)"),
     ("type S = A(Int) | B", "q(A(1))"),
     ("type List = { x: Int }", "List"),
     # a template is a Str once its operands check (issue #2478)
@@ -1857,6 +1855,32 @@ def test_case_arity_is_a_known_silent_admit(infer_prog, prog_expr):
         f"{prog!r} / {expr!r}: recorded as "
         f"{CASE_ARITY_SILENT_ADMITS[prog_expr]!r}, self-host now {got!r}. If "
         f"it now refuses, move the entry to REJECTED_PROG_EXPR.")
+
+
+# A call whose callee's type is definitely not a function (the companion
+# refusal in typecheck._infer_ast that closes "a line starting with ( is
+# parsed as a call on the previous line's value"): the reference refuses it, and
+# `selfhost/checker.rvl`'s call arm is the documented Var-callee subset that
+# looks a callee up only in the ADT case table, so it still types the call as
+# the frontier. Each entry records the self-host's answer, so the difference
+# is NAMED rather than passing for agreement. The day the self-host refuses
+# too, the test fails on that entry and the entry moves to REJECTED_PROG_EXPR.
+NON_FUNCTION_CALLEE_SILENT_ADMITS: dict[tuple[str, str], str] = {
+    ("", "x(1)"): "?",
+    ("", "s(1)"): "?",
+}
+
+
+@pytest.mark.parametrize("prog_expr", sorted(NON_FUNCTION_CALLEE_SILENT_ADMITS))
+def test_non_function_callee_is_a_known_silent_admit(infer_prog, prog_expr):
+    prog, expr = prog_expr
+    assert _ref_prog_infer(prog, expr) == "refuse", \
+        f"corpus bug: reference accepts {prog!r} / {expr!r}"
+    got = infer_prog(prog, expr)
+    assert got == NON_FUNCTION_CALLEE_SILENT_ADMITS[prog_expr], (
+        f"{prog!r} / {expr!r}: recorded as "
+        f"{NON_FUNCTION_CALLEE_SILENT_ADMITS[prog_expr]!r}, self-host now "
+        f"{got!r}. If it now refuses, move the entry to REJECTED_PROG_EXPR.")
 
 
 # ---------------------------------------------------------------- fuzz

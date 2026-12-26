@@ -1,0 +1,88 @@
+// A Map's keys are hidden once a receiver declares the Map `Secret`, wherever the
+// Map came from: a reply, a field of a reply, or this process. Component K is the
+// receiver, in the process of C. A `//!` line is a text that no output and no log
+// of the run holds. Run by tests/test_placement_async_forward.py.
+//=py ops.reply_int(1) => ERROR LookupError: no row <redacted:secret>
+//=py ops.within_int(2) => ERROR LookupError: no row <redacted:secret>
+//=py ops.field_int(3) => ERROR LookupError: no row <redacted:secret>
+//! 411111111[123]
+//=py ops.reply_int32(1) => ERROR LookupError: no row <redacted:secret>
+//=py ops.within_int32(2) => ERROR LookupError: no row <redacted:secret>
+//=py ops.field_int32(3) => ERROR LookupError: no row <redacted:secret>
+//! 198765432[123]
+//=py ops.reply_float(1) => ERROR LookupError: no row <redacted:secret>
+//=py ops.within_float(2) => ERROR LookupError: no row <redacted:secret>
+//=py ops.field_float(3) => ERROR LookupError: no row <redacted:secret>
+//! 4.5e[+]?30|1987650|41111.625
+type Row_int = { rows: Map[Int, Str] }
+extern emission[open.read] fn made_int(k: Int) -> Map[Int, Str] = @py { return {4111111110 + k: "v"} }
+extern emission[open.read] fn made_row_int(k: Int) -> Row_int = @py { return {"rows": {4111111110 + k: "v"}} }
+extern emission[db.write] fn quote_int(m: Secret[Map[Int, Str]]) -> Int = @py {
+  raise LookupError(f"no row {next(iter(m))}")
+}
+type Row_int32 = { rows: Map[Int32, Str] }
+extern emission[open.read] fn made_int32(k: Int) -> Map[Int32, Str] = @py { return {1987654320 + k: "v"} }
+extern emission[open.read] fn made_row_int32(k: Int) -> Row_int32 = @py { return {"rows": {1987654320 + k: "v"}} }
+extern emission[db.write] fn quote_int32(m: Secret[Map[Int32, Str]]) -> Int = @py {
+  raise LookupError(f"no row {next(iter(m))}")
+}
+type Row_float = { rows: Map[Float, Str] }
+extern emission[open.read] fn made_float(k: Int) -> Map[Float, Str] = @py { return {[4.5e+30, 1987650.0, 41111.625][k - 1]: "v"} }
+extern emission[open.read] fn made_row_float(k: Int) -> Row_float = @py { return {"rows": {[4.5e+30, 1987650.0, 41111.625][k - 1]: "v"}} }
+extern emission[db.write] fn quote_float(m: Secret[Map[Float, Str]]) -> Int = @py {
+  raise LookupError(f"no row {next(iter(m))}")
+}
+service S {
+  emission[open.read] fn get_int(k: Int) -> Map[Int, Str]
+  emission[open.read] fn get_row_int(k: Int) -> Row_int
+  emission[open.read] fn get_int32(k: Int) -> Map[Int32, Str]
+  emission[open.read] fn get_row_int32(k: Int) -> Row_int32
+  emission[open.read] fn get_float(k: Int) -> Map[Float, Str]
+  emission[open.read] fn get_row_float(k: Int) -> Row_float
+}
+service Keep {
+  emission[db.write] fn hold_int(m: Secret[Map[Int, Str]]) -> Int
+  emission[db.write] fn hold_int32(m: Secret[Map[Int32, Str]]) -> Int
+  emission[db.write] fn hold_float(m: Secret[Map[Float, Str]]) -> Int
+}
+service Ops {
+  emission[s, keep, open.read] fn reply_int(k: Int) -> Int
+  emission[s, keep, open.read] fn within_int(k: Int) -> Int
+  emission[s, keep, open.read] fn field_int(k: Int) -> Int
+  emission[s, keep, open.read] fn reply_int32(k: Int) -> Int
+  emission[s, keep, open.read] fn within_int32(k: Int) -> Int
+  emission[s, keep, open.read] fn field_int32(k: Int) -> Int
+  emission[s, keep, open.read] fn reply_float(k: Int) -> Int
+  emission[s, keep, open.read] fn within_float(k: Int) -> Int
+  emission[s, keep, open.read] fn field_float(k: Int) -> Int
+}
+component P provides s: S {
+  provide s {
+    fn get_int(k) { let got = emit made_int(k) return got }
+    fn get_row_int(k) { let got = emit made_row_int(k) return got }
+    fn get_int32(k) { let got = emit made_int32(k) return got }
+    fn get_row_int32(k) { let got = emit made_row_int32(k) return got }
+    fn get_float(k) { let got = emit made_float(k) return got }
+    fn get_row_float(k) { let got = emit made_row_float(k) return got }
+  }
+}
+component K provides keep: Keep {
+  provide keep {
+    fn hold_int(m) { emit quote_int(m) return 1 }
+    fn hold_int32(m) { emit quote_int32(m) return 1 }
+    fn hold_float(m) { emit quote_float(m) return 1 }
+  }
+}
+component C requires s: S, keep: Keep provides ops: Ops {
+  provide ops {
+    fn reply_int(k) { let got = emit s.get_int(k) emit keep.hold_int(got) return 1 }
+    fn within_int(k) { let got = emit made_int(k) emit keep.hold_int(got) return 1 }
+    fn field_int(k) { let got = emit s.get_row_int(k) emit keep.hold_int(got.rows) return 1 }
+    fn reply_int32(k) { let got = emit s.get_int32(k) emit keep.hold_int32(got) return 1 }
+    fn within_int32(k) { let got = emit made_int32(k) emit keep.hold_int32(got) return 1 }
+    fn field_int32(k) { let got = emit s.get_row_int32(k) emit keep.hold_int32(got.rows) return 1 }
+    fn reply_float(k) { let got = emit s.get_float(k) emit keep.hold_float(got) return 1 }
+    fn within_float(k) { let got = emit made_float(k) emit keep.hold_float(got) return 1 }
+    fn field_float(k) { let got = emit s.get_row_float(k) emit keep.hold_float(got.rows) return 1 }
+  }
+}

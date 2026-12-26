@@ -1813,6 +1813,12 @@ class ExternDecl:
     # extern is unaffected; the validation and the refusals that carry it live
     # in `revl.taint` with the rest of the retention admission surface.
     derivation: "Derivation | None" = None
+    # the host packages an extern's bodies need, spelled `packages ["name", "name==1.2"]`
+    # after the return type. A tuple of `(name, version_spec_or_None)` pairs, empty
+    # unless written, so every existing extern's IR stays byte-identical. Checked by
+    # `revl doctor` and before boot: a missing package refuses the run, naming the
+    # package and the extern, before anything activates.
+    packages: tuple = ()
 
 
 @dataclass
@@ -3930,6 +3936,13 @@ class Parser:
         reaches: tuple[str, ...] | None = None
         if self.at("ident", "reaches"):
             reaches = self._reaches_clause("an extern")
+        # the declared host packages, `packages ["name", "name>=1.2"]`, after
+        # `reaches` and before the trailing clauses. `packages` is a CONTEXTUAL
+        # identifier read only in this slot, so the lexer's KEYWORDS set needs no
+        # sync and an extern without the clause is byte-identical.
+        packages: tuple = ()
+        if self.at("ident", "packages"):
+            packages = self._packages_clause(name)
         # item 310: the `cache` trailing clause, after the return type and before
         # the teardown clauses (design §Surface: "before `=` or `undo`"). Grammar-
         # legal but admission-refused for externs until the interior-crossing slice
@@ -4065,7 +4078,43 @@ class Parser:
                           idempotent=idempotent,
                           idempotency_key=idempotency_key, cache=cache,
                           validated=validated, retry=retry_budget,
-                          derivation=derivation)
+                          derivation=derivation, packages=packages)
+
+    def _packages_clause(self, owner: str) -> tuple:
+        """`packages ["name", "name>=1.2"]`: the host packages a declaration's
+        bodies import. Each entry is a string literal holding a distribution
+        name and an optional version specifier; the result is a tuple of
+        `(name, spec_or_None)` pairs. A duplicate name is refused, as is an
+        empty or malformed entry."""
+        import re  # noqa: PLC0415
+        self.expect("ident", value="packages")
+        self.expect("[", what="`[` after `packages`")
+        entries: list = []
+        seen: set = set()
+        while not self.at("]"):
+            tok = self.expect("string", what='a package string such as "numpy>=1.26"')
+            raw = tok.value.strip()
+            m = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._-]*)\s*((?:[<>=!~]=?|===)\s*\S.*)?", raw)
+            if m is None:
+                raise self.err(
+                    tok.line,
+                    f"malformed package {tok.value!r} in `packages [...]` of `{owner}`",
+                    hint='write a distribution name with an optional version '
+                         'specifier, such as "faster-whisper" or "numpy>=1.26"')
+            pname = m.group(1)
+            key = re.sub(r"[-_.]+", "-", pname).lower()
+            if key in seen:
+                raise self.err(
+                    tok.line,
+                    f"duplicate package `{pname}` in `packages [...]` of `{owner}`",
+                    hint="name each package once")
+            seen.add(key)
+            spec = m.group(2)
+            entries.append((pname, spec.replace(" ", "") if spec else None))
+            if self.at(","):
+                self.next()
+        self.expect("]")
+        return tuple(entries)
 
     def _retry_budget(self) -> int:
         """The positive integer literal after a `retry` modifier (item 257 §5.2).
@@ -9559,6 +9608,8 @@ class Parser:
                 self.next()
                 name = self._record_key_name()
                 if self.at("("):
+                    if self._newline_call_paren():
+                        raise self._newline_call_paren_error()
                     self.next()
                     args = []
                     while not self.at(")"):
@@ -9573,6 +9624,8 @@ class Parser:
             elif self.at("("):
                 if optional:
                     raise self._optional_chain_error()
+                if self._newline_call_paren():
+                    raise self._newline_call_paren_error()
                 self.next()
                 args = []
                 while not self.at(")"):
@@ -9611,6 +9664,31 @@ class Parser:
             else:
                 break
         return node
+
+    def _newline_call_paren(self) -> bool:
+        """Whether the postfix `(` at the cursor starts on a later line than
+        the token before it. Read as a call, it would silently rebind the
+        previous line (`let y = 1` followed by `(xs.push(1))` bound `y` to a
+        call whose callee is the literal `1`), so the ambiguity is refused:
+        the writer joins the lines or starts the line as its own statement.
+        A grouping `(` is a primary parsed in `_primary`, so a parenthesised
+        operand that begins a line (a binary-operator continuation, a call
+        argument spanning lines) never reaches here. The `-> bool` annotation
+        is load-bearing: the grammar derivation reads a bool-annotated method
+        as lookahead that consumes nothing (source_grammar._is_predicate), so
+        the `(` guard the enclosing `self.at("(")` proved still covers the
+        `self.next()` below."""
+        return self.peek().line > self.toks[self.pos - 1].line
+
+    def _newline_call_paren_error(self) -> RevlError:
+        return self.err(
+            self.peek().line,
+            "a `(` at the start of a line is not a call on the "
+            "previous line's value",
+            hint="join the lines so the `(` follows the value it "
+                 "calls, or start the line as its own statement "
+                 "(for example with a `let`)",
+        )
 
     def _optional_chain_error(self) -> RevlError:
         tok = self.peek()
