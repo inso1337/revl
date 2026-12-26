@@ -1,11 +1,9 @@
-"""The issue-#2844 doc/comment reference checker: it resolves the spellings
-this tree uses, it names a moved anchor and a missing file rather than a clean
-run, and its ledger suppresses only what it records, with a reason.
-
-The fixtures are tiny trees. One test also runs the scan over the real tree
-against the committed ledger, because that is the contract the advisory
-pre-PR step relies on; it is the only test that reads the whole tree.
-"""
+"""The issue-#2844 doc/comment reference checker: resolves the spellings this
+tree uses, names a moved anchor and a missing file rather than a clean run,
+and its ledger suppresses only what it records, with a reason. The fixtures
+are tiny trees; one test runs the scan over the real tree against the
+committed ledger (the contract the advisory pre-PR step relies on); it is
+the only test reading the whole tree."""
 
 import json
 import subprocess
@@ -29,8 +27,7 @@ def _tree(tmp_path):
 
 
 def _ref(path, line):
-    """A `path:line` spelling, assembled so this test's own source does not
-    contain one the real-tree scan would have to ledger."""
+    """A `path:line` spelling, assembled so this test's own source does not contain one the real-tree scan would ledger."""
     return f"{path}:{line}"
 
 

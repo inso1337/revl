@@ -129,9 +129,7 @@ def test_generation_is_idempotent(docs):
     assert docgen.block_doc_status(once) == once
 
 
-# --------------------------------------------------------------------------- #
-# Direction two: membership and prose style DO move it.                        #
-# --------------------------------------------------------------------------- #
+# Direction two: membership and prose style DO move it.
 def test_adding_a_doc_moves_the_block(docs):
     before = render()
     docs("gamma.md", "a new doc.\n")
@@ -174,6 +172,11 @@ def test_doc_files_honours_the_exclusion_list(docs):
     docs("v2.0-roadmap.md", "the reasoning of record.\n")
     docs("gamma.md", "a doc.\n")
     assert docgen.doc_files() == ["alpha.md", "beta.md", "gamma.md"]
+
+
+def test_closures_carries_no_em_dash():
+    """#2418 slice: docs/closures.md has no U+2014 left."""
+    assert "\u2014" not in (REPO / "docs" / "closures.md").read_text(encoding="utf-8")
 
 
 def test_the_roadmap_stays_excluded():
