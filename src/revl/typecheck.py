@@ -2766,6 +2766,9 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
             )
         if filename and it and thead in ("List", "Str") and it != "Int":
             raise mismatch(filename, line, "index", "Int", it)
+        if (filename and it and thead == "Map" and targs
+                and not compatible(targs[0], it, types)):
+            raise mismatch(filename, line, "index", targs[0], it)
         if thead == "List":
             return targs[0] if targs else None
         if thead == "Map":
@@ -4474,6 +4477,9 @@ def _infer_ir(node, tenv: dict, types: dict, services: dict,
         # (stratum 3) no longer accepts `xs[s]` where a bare `fn` refuses it.
         if filename and it and thead in ("List", "Str") and it != "Int":
             raise mismatch(filename, line, "index", "Int", it)
+        if (filename and it and thead == "Map" and targs
+                and not compatible(targs[0], it, types)):
+            raise mismatch(filename, line, "index", targs[0], it)
         if thead == "List":
             return targs[0] if targs else None
         if thead == "Map":
