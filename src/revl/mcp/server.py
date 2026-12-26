@@ -1857,8 +1857,11 @@ def _tool_call(arguments: dict) -> dict:
         # operator never saw the ticket at all over this verb.
         raise
     except Exception as exc:  # the callee raised — that is a result, not a crash
+        # issue #2845: a runtime refusal that knows its repair (a declared
+        # ceiling, say) hands it to the payload beside the diagnosis.
         return _session_error(f"{type(exc).__name__}: {exc}", raised=True,
-                              trace=SESSION.state().get("trace", []))
+                              trace=SESSION.state().get("trace", []),
+                              **_repair_field(getattr(exc, "repair", None)))
 
 
 def _tool_act(arguments: dict) -> dict:
@@ -1886,7 +1889,8 @@ def _tool_act(arguments: dict) -> dict:
     except Exception as exc:  # the callee raised: a result, not a crash
         return _session_error(f"{type(exc).__name__}: {exc}", raised=True,
                               outcome="raised",
-                              trace=SESSION.state().get("trace", []))
+                              trace=SESSION.state().get("trace", []),
+                              **_repair_field(getattr(exc, "repair", None)))
 
 
 def _tool_counterfactual(arguments: dict) -> dict:

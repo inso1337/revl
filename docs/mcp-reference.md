@@ -218,6 +218,9 @@ Repairs today:
 | any other definite type mismatch | `target` the position, no `edit`, `known: false` |
 | `STATE_UNDISCLOSED` on a changed live template | `target` the template name, `edit` re-declare it with the text gen N runs, or quiesce the live instances with `revl_unload` |
 | `STATE_UNDISCLOSED` on an incompatible `handoff` accept type | `target` the handoff key, `edit` declare an accept type that holds the running export, or drop the handoff so the successor starts cold |
+| `CeilingExceeded` from `revl_call` or `revl_act` (a declared `calls`, `size` or `time` ceiling) | `target` the ceiling and its capability, `edit` raise the declared limit to the observed spend, or spend at most the limit per activation |
+| `CeilingCapsMissing` from `revl_call` or `revl_act` | `target` the emitted crossing, `command` re-emit the program with this checkout's emitter |
+| `CeilingUnmetered` from `revl_call` or `revl_act` | `target` the crossing outside an activation, no `edit` or `command`, `known: false` |
 
 **Verbs that need the cordis-py runtime.** Every verb under "Drive a live
 session" and the record/replay and halt verbs act on a live composition, and

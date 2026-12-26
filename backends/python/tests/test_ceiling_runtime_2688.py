@@ -317,6 +317,48 @@ def test_calls_within_budget_runs_every_crossing():
     assert calls == ["a", "b", "c"]
 
 
+def test_a_ceiling_refusal_carries_its_repair():
+    """Issue #2845: the refusal names the ceiling it crossed and the minimal
+    edit, raise the limit to the observed spend or spend less per activation,
+    beside the unchanged message."""
+    error, _calls = _run("net(calls=3)", "\n".join(
+        f'  emit call("{name}")' for name in "abcd"))
+    assert isinstance(error, runtime_mod.CeilingExceeded)
+    repair = error.repair
+    assert repair["target"] == (
+        "the `calls` ceiling of `net(calls=3)` in component `C`")
+    assert "from 3 to at least 4" in repair["edit"]
+    assert "at most 3 crossings" in repair["edit"]
+    assert "spent 4 against 3" in repair["reason"]
+    assert "command" not in repair and repair.get("known", True) is True
+    assert str(error) == ("declared calls ceiling 3 on `net(calls=3)` "
+                          "exceeded: observed 4 in component 'C'")
+
+
+@pytest.mark.parametrize("kind, unit", [("size", "payload bytes"),
+                                        ("time", "milliseconds")])
+def test_every_ceiling_kind_names_its_unit_in_the_repair(kind, unit):
+    """The other two kinds construct the same repair shape, in their unit."""
+    error = runtime_mod.CeilingExceeded(f"net({kind}=4)", kind, 4, 9)
+    assert error.repair["target"] == f"the `{kind}` ceiling of `net({kind}=4)`"
+    assert f"at most 4 {unit}" in error.repair["edit"]
+    assert "spent 9 against 4" in error.repair["reason"]
+
+
+def test_an_unmetered_refusal_says_no_repair_is_known():
+    """Issue #2845: a crossing outside any activation has no minimal edit, so
+    the refusal carries `repair` with `known: false` instead of omitting it."""
+    root = Context()
+    with pytest.raises(runtime_mod.CeilingUnmetered) as caught:
+        runtime_mod.extern_emit(root, "call", lambda x: 0, ("a",),
+                                caps=("net(calls=1)",))
+    repair = caught.value.repair
+    assert repair["known"] is False
+    assert "edit" not in repair and "command" not in repair
+    assert "net(calls=1)" in repair["target"]
+    assert "per activation" in repair["reason"]
+
+
 # ---------------------------------------------------------------------------
 # size - the canonical payload bytes, accumulated per activation
 # ---------------------------------------------------------------------------

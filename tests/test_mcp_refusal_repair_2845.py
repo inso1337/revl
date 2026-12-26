@@ -277,3 +277,54 @@ def test_the_old_fields_are_unchanged(_fresh_server_session):
         "fix": "make the types agree at the call site, or change the declaration",
     }]
     assert set(refused) >= {"ok", "diagnostics", "selfCheck", "repair"}
+
+
+class _CeilingRefusal(RuntimeError):
+    """A stand-in for the runtime's `CeilingExceeded`: a callee refusal that
+    carries its own structured repair, as the py runtime's ceiling faults do."""
+
+    def __init__(self):
+        self.repair = {"target": "the `calls` ceiling of `net(calls=1)`",
+                       "edit": "raise the declared `calls` ceiling",
+                       "reason": "a declared calls ceiling bounds one activation"}
+        super().__init__("declared calls ceiling 1 on `net(calls=1)` exceeded")
+
+
+@pytest.mark.parametrize("tool", ["_tool_call", "_tool_act"])
+def test_a_runtime_refusal_hands_its_repair_to_the_payload(
+        _fresh_server_session, monkeypatch, tool):
+    """A callee that raises a refusal carrying `repair` (a declared ceiling)
+    reaches the caller with that repair beside the unchanged diagnosis, on the
+    call verb and the act verb alike."""
+    server = _fresh_server_session
+
+    def refuse(*_args, **_kwargs):
+        raise _CeilingRefusal()
+
+    monkeypatch.setattr(server.SESSION, "call", refuse)
+    monkeypatch.setattr(server.SESSION, "act", refuse)
+    monkeypatch.setattr(server.SESSION, "state", lambda: {"trace": []})
+
+    refused = getattr(server, tool)({"key": "ops", "method": "twice"})
+
+    assert refused["ok"] is False
+    assert refused["repair"]["target"] == "the `calls` ceiling of `net(calls=1)`"
+    assert "_CeilingRefusal: declared calls ceiling 1" in \
+        refused["diagnostics"][0]["message"]
+
+
+def test_a_runtime_refusal_without_a_repair_adds_no_field(
+        _fresh_server_session, monkeypatch):
+    """A callee fault that knows no repair keeps the payload it had before."""
+    server = _fresh_server_session
+
+    def boom(*_args, **_kwargs):
+        raise ValueError("host body failed")
+
+    monkeypatch.setattr(server.SESSION, "call", boom)
+    monkeypatch.setattr(server.SESSION, "state", lambda: {"trace": []})
+
+    refused = server._tool_call({"key": "ops", "method": "twice"})
+
+    assert refused["ok"] is False
+    assert "repair" not in refused
