@@ -96,7 +96,7 @@ use "./emit_go.rvl" { emit_go_src }
 use "./emit_java.rvl" { emit_java_src }
 use "./emit_wasm.rvl" { emit_wasm_src }
 use "../stdlib/json.rvl" { json_parse }
-use "../stdlib/value.rvl" { value_field, value_has, value_keys, value_list, value_str }
+use "../stdlib/value.rvl" { value_field, value_has, value_keys, value_list, value_str, value_int }
 use "../stdlib/str.rvl" { str_newline, str_tab }
 
 // The tiers whose self-host emitter is byte-exact against its reference on this
@@ -213,6 +213,104 @@ fn unlowered_refusal(ir: Any) -> Str {
     }
   }
   return ""
+}
+
+// Issue #4214. A document that still has a typed hole must be REFUSED, not
+// emitted: the reference's `compile_to` runs `refuse_admission` (src/revl/
+// holes.py) on the IR before any emitter runs, and every reference backend
+// carries the same walk as a backstop, because a hole type-checks but has no
+// implementation — emitting it hands a foreign compiler source revl knew was
+// unfinished. The self-host emitted `<<UNSUPPORTED-EXPR:hole>>`, target source
+// no host compiler can load. This ports `collect` and the T3 diagnostic: the
+// EMITTABLE sections only (components, functions, tests, externs — the
+// compiler's own `holes` report is not IR and is never mistaken for a hole in
+// the program), an ITERATIVE pre-order with children pushed reversed so they
+// pop in order (recursion met the host stack on a deep expression, reference
+// issue #3399), and the stable sort by (file, line) the reference applies
+// before rendering. The wire is the reference's own `code|message`, the shape
+// every REFUSED wire carries. The producer stamps `"<string>"` on every hole
+// node's `file` key (lower.rvl::hole_json — an environment artifact no emitter
+// read until this walk did), so the message renders the DRIVER's document
+// name, which is the name the reference stamps on the same hole.
+fn holes_collect(ir: Any) -> List[Any] {
+  var stack: List[Any] = [value_field(ir, "externs"), value_field(ir, "tests"),
+                          value_field(ir, "functions"), value_field(ir, "components")]
+  var found: List[Any] = []
+  while (stack.length() > 0) {
+    let node = stack[stack.length() - 1]
+    stack = stack.slice(0, stack.length() - 1)
+    if (value_str(value_field(node, "kind")) == "hole") { found = found.push(node) }
+    let items = value_list(node)
+    var i = items.length()
+    while (i > 0) {
+      i -= 1
+      stack = stack.push(items[i])
+    }
+    let ks = value_keys(node)
+    i = ks.length()
+    while (i > 0) {
+      i -= 1
+      stack = stack.push(value_field(node, ks[i]))
+    }
+  }
+  return found
+}
+
+// The reference's sort key is (str(file), line or 0). Every hole in one
+// driver IR belongs to the one document being compiled — the linked sections
+// (externs, services, types) carry no expressions — so the file half is
+// constant and the line half decides; `value_int` answers 0 on a missing
+// line, which is the reference's `or 0`.
+fn hole_before(a: Any, b: Any) -> Bool {
+  return value_int(value_field(a, "line")) < value_int(value_field(b, "line"))
+}
+
+// Stable insertion sort, so holes sharing a (file, line) key keep the walk
+// order, as python's `sorted` keeps theirs.
+fn holes_sort(found: List[Any]) -> List[Any] {
+  var out: List[Any] = []
+  var fi = 0
+  while (fi < found.length()) {
+    let h = found[fi]
+    var next: List[Any] = []
+    var placed = false
+    var oi = 0
+    while (oi < out.length()) {
+      let o = out[oi]
+      if (!placed && hole_before(h, o)) {
+        next = next.push(h)
+        placed = true
+      }
+      next = next.push(o)
+      oi += 1
+    }
+    if (!placed) { next = next.push(h) }
+    out = next
+    fi += 1
+  }
+  return out
+}
+
+fn holes_refusal(ir: Any, doc: Str) -> Str {
+  let found = holes_sort(holes_collect(ir))
+  let n = found.length()
+  if (n == 0) { return "" }
+  var shown = ""
+  var i = 0
+  while (i < n && i < 3) {
+    let h = found[i]
+    let piece = doc.concat(":")
+      .concat(value_int(value_field(h, "line")).to_str())
+      .concat(" (`").concat(value_str(value_field(h, "type"))).concat("`)")
+    shown = shown == "" ? piece : shown.concat(", ").concat(piece)
+    i += 1
+  }
+  if (n > 3) {
+    shown = shown.concat(", and ").concat((n - 3).to_str()).concat(" more")
+  }
+  let plural = n > 1 ? "s" : ""
+  return "T3|admission refused: this candidate still has ".concat(n.to_str())
+    .concat(" typed hole").concat(plural).concat(" — ").concat(shown)
 }
 
 fn dropped_shape_refusal(out: Str, tier: Str) -> Str {
@@ -3262,6 +3360,8 @@ pub fn compile_to_at(source: Str, tier: Str, path: Str) -> Str {
   let calls = tc_admit_imports(named, path, own)
   if (calls != "") { return "REFUSED|".concat(calls) }
   let ir = json_parse(typed.ir)
+  let holed = holes_refusal(ir, doc)
+  if (holed != "") { return "REFUSED|".concat(holed) }
   let unlowered = unlowered_refusal(ir)
   if (unlowered != "") { return "REFUSED|".concat(unlowered) }
   let out = emit_ir(ir, tier)
@@ -3330,6 +3430,8 @@ pub fn compile_to_into(source: Str, tier: Str, manifest: Str) -> Str {
   let verdict = admit_ambient(source, manifest)
   if (verdict != "") { return "REFUSED|".concat(verdict) }
   let ir = json_parse(lower_to_ir(source))
+  let holed = holes_refusal(ir, "<string>")
+  if (holed != "") { return "REFUSED|".concat(holed) }
   let unlowered = unlowered_refusal(ir)
   if (unlowered != "") { return "REFUSED|".concat(unlowered) }
   let out = emit_ir(ir, tier)
