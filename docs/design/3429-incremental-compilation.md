@@ -228,6 +228,14 @@ is beyond what this ticket (a design, a first opt-in slice, figures) can
 carry as one focused change, so it needs its own scoped effort: an issue, a
 named first slice and an owner.
 
-Pending: a human decision on how the redesign is carried, or on closing this
-ticket with the parse-layer cache (`src/revl/unit_cache.py`,
-`tests/test_compiled_units_3429.py`) and this note as the record.
+The follow-up question - how the redesign is carried, or whether this ticket
+closes with the parse-layer cache and this note - was answered "Scope the
+redesign as its own effort". That answer also states it was produced
+automatically by the profile's answer setting, which chose the worker's
+recommended option. Acting on it starts no code: the redesign stays out of
+this ticket, and this ticket's record is this note together with the
+parse-layer cache already on main (`src/revl/unit_cache.py`,
+`tests/test_compiled_units_3429.py`). What remains is a human action this
+worker cannot perform - its GitHub writes go through the harness only: open
+the redesign's own tracking issue with a named owner and a named first
+slice; sections 4 and 5 above are the starting point.
