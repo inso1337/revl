@@ -2075,6 +2075,12 @@ def build_parser() -> argparse.ArgumentParser:
                           "imports (docs/boundary-policy.md)")
     run.add_argument("--watch", action="store_true",
                      help="watch the sources and recompile on change; a rejected edit is refused, the run keeps going")
+    run.add_argument("--quiet-trace", action="store_true",
+                     help="leave the host trace (the `host` channel) out of "
+                          "stdout so a long-running program's log holds its own "
+                          "output (issue #4025); one printed host line is bounded "
+                          "at 300 characters with its original length shown; "
+                          "refused with --placement or a non-py --backend")
     run.add_argument("--record", action="store_true",
                      help="record the effect accumulator so the REPL can step "
                           "backwards over it (`:timeline`, `:back k`) — see docs/replay.md")
