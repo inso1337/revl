@@ -234,6 +234,81 @@ def test_a_v1_attestation_does_not_verify_as_a_v2_one():
 
 
 # ---------------------------------------------------------------------------
+# the asymmetric sign_alg: a verifier that holds only the public key
+# ---------------------------------------------------------------------------
+
+
+def _ecdsa_identity(seed=b"attest-ecdsa-signer"):
+    from revl.peer_identity import identity_from_seed
+
+    return identity_from_seed("ci", seed)
+
+
+def _ecdsa_att(identity=None) -> dict:
+    verdict = _gate()
+    return attest.make_attestation(verdict.ir, identity or _ecdsa_identity(),
+                                   verdict=verdict, now=NOW)
+
+
+def test_the_asymmetric_alg_is_the_peer_identity_one():
+    from revl import peer_identity
+
+    assert attest.SIGN_ALG_ECDSA == peer_identity.SIGN_ALG
+    assert set(attest.SIGN_ALGS) == {attest.SIGN_ALG, attest.SIGN_ALG_ECDSA}
+
+
+def test_an_ecdsa_attestation_verifies_with_the_public_key_alone():
+    identity = _ecdsa_identity()
+    att = _ecdsa_att(identity)
+    assert att["sign_alg"] == attest.SIGN_ALG_ECDSA
+    assert att["key_id"] == identity.key_id
+    verdict = _gate()
+    ok, reason = attest.verify_attestation(att, identity.public(), ir=verdict.ir)
+    assert ok, reason
+    # deterministic (RFC 6979): the same inputs sign to the same bytes
+    assert _ecdsa_att(identity) == att
+
+
+def test_an_ecdsa_attestation_under_another_public_key_is_refused():
+    att = _ecdsa_att()
+    other = _ecdsa_identity(b"someone-else").public()
+    ok, _reason = attest.verify_attestation(att, other)
+    assert ok is False
+
+
+def test_an_ecdsa_attestation_relabelled_hmac_is_refused():
+    """The downgrade: the same record re-labelled `hmac-sha256`. Relabelled
+    alone it is refused; re-MACed with the only key material a public-key
+    verifier holds (the public key bytes) it is refused too, because a
+    public-key verifier checks ECDSA and nothing else."""
+    identity = _ecdsa_identity()
+    att = _ecdsa_att(identity)
+    relabelled = {**att, "sign_alg": attest.SIGN_ALG}
+    ok, reason = attest.verify_attestation(relabelled, identity.public())
+    assert ok is False
+    assert "sign_alg" in reason
+
+    body = {k: v for k, v in relabelled.items() if k != attest.SIGNATURE_FIELD}
+    remac = {**body, attest.SIGNATURE_FIELD:
+             attest._sign(body, identity.public_key)}
+    ok, _reason = attest.verify_attestation(remac, identity.public())
+    assert ok is False
+
+
+def test_an_ecdsa_attestation_under_a_shared_secret_verifier_is_refused():
+    ok, reason = attest.verify_attestation(_ecdsa_att(), KEY)
+    assert ok is False
+
+
+def test_an_edited_ecdsa_attestation_is_refused():
+    identity = _ecdsa_identity()
+    att = {**_ecdsa_att(identity), "signer": "mallory"}
+    ok, reason = attest.verify_attestation(att, identity.public())
+    assert ok is False
+    assert "signature mismatch" in reason
+
+
+# ---------------------------------------------------------------------------
 # F9. domain separation between the receipt MAC and the attestation MAC
 # ---------------------------------------------------------------------------
 

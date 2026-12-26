@@ -1,0 +1,80 @@
+// How a py process reads a value off a seam. `//= <type> <- <wire> => <value>`:
+// the wire text, decoded as the type (`_`: none is declared), prints as the
+// value, or is refused by that text. Run by tests/test_seam_authority_hardening.py.
+//= Float <- 3 => 3.0
+//= Float <- -0 => -0.0
+//= Float <- -0.0 => -0.0
+//= List[Float] <- [-0, 1, 2.5, 100000000000000000000] => [-0.0, 1.0, 2.5, 1e+20]
+//= List[Float] <- [NaN, Infinity, -Infinity] => [nan, inf, -inf]
+//= List[Float] <- [10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000, -10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000] => [inf, -inf]
+//= List[Int] <- [9223372036854775807, -9223372036854775808, -0, 3.0] => [9223372036854775807, -9223372036854775808, 0, 3]
+//= List[Int32] <- [2147483647, 7.0] => [2147483647, 7]
+//= List[Opt[Opt[Float]]] <- [null, 4] => [None, 4.0]
+//= Map[Int, Float] <- {"3": 1, "-4": 2} => {3: 1.0, -4: 2.0}
+//= Map[Int32, Str] <- {"3": "v"} => {3: 'v'}
+//= Map[Float, Int] <- {"3": 1, "2.5": 1, "1e+20": 1, "NaN": 1} => {3.0: 1, 2.5: 1, 1e+20: 1, nan: 1}
+//= Map[Bool, Int] <- {"true": 1, "false": 2} => {True: 1, False: 2}
+//= Map[Str, Int] <- {"3": 1} => {'3': 1}
+//= Map[Int, Map[Int, Float]] <- {"3": {"4": 5}} => {3: {4: 5.0}}
+// In a declared Map, `$kind` is a key like another:
+//= Map[Str, Float] <- {"$kind": 1} => {'$kind': 1.0}
+// A key that does not spell its type stays text:
+//= Map[Int, Int] <- {"03": 1, "+3": 1, "-0": 1, " 3": 1, "1_0": 1, "x": 1} => {'03': 1, '+3': 1, '-0': 1, ' 3': 1, '1_0': 1, 'x': 1}
+//= Map[Int, Int] <- {"9223372036854775808": 1} => {'9223372036854775808': 1}
+//= Map[Int32, Int] <- {"2147483648": 1} => {'2147483648': 1}
+//= Map[Float, Int] <- {"inf": 1, "1_0": 1} => {'inf': 1, '1_0': 1}
+// Records, variants, Result, generics and qualifiers, at any depth:
+//= Rate <- {"at": 1, "by": {"2": 3}, "acc": {"$kind": "Pro", "$value": 4}, "more": 5} => {'at': 1.0, 'by': {2: 3.0}, 'acc': Pro(4), 'more': 5}
+//= Deep <- {"$kind": "Many", "$value": {"1": [{"$kind": "Sta"}]}} => Many({1: [Sta()]})
+//= Result[Map[Int, Float], Str] <- {"$kind": "Ok", "$value": {"1": 2}} => Ok({1: 2.0})
+//= Result[Str, Opt[Float]] <- {"$kind": "Err", "$value": 2} => Err(2.0)
+//= Tree <- {"v": 1, "kids": [{"v": 2, "kids": []}]} => {'v': 1.0, 'kids': [{'v': 2.0, 'kids': []}]}
+//= Nest[Float] <- {"v": 1, "next": {"v": [2], "next": {"v": [[3]], "next": null}}} => {'v': 1.0, 'next': {'v': [2.0], 'next': {'v': [[3.0]], 'next': None}}}
+//= Pair[Pair[Int, Float], Map[Int, Float]] <- {"a": {"a": 1, "b": 1}, "b": {"1": 1}} => {'a': {'a': 1, 'b': 1.0}, 'b': {1: 1.0}}
+//= Box[List[Float]] <- {"$kind": "Full", "$value": [1]} => Full([1.0])
+// A type that doubles at each level costs no more than the value holds:
+//= Grow[Float] <- {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": {"next": null}}}}}}}}}}}}}}}}}}}}}}}}}}}}}} => {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': {'next': None}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}
+//= Kept <- {"o": 1, "s": {"2": {"$kind": "Sta"}}} => {'o': 1.0, 's': {2: Sta()}}
+// A type of the document with a built-in's name goes first, then the built-in:
+//= List[Unit] <- [{"a": 1}, null] => [{'a': 1.0}, None]
+//= List[Bytes] <- [{"$kind": "Whole", "$value": 1}, 1] => [Whole(1.0), 1]
+// What no type describes, and what does not fit, decodes as it did untyped:
+//= _ <- [3, -0, 3.0, {"3": {"$kind": "Pro", "$value": 1}}] => [3, 0, 3.0, {'3': Pro(1)}]
+//= Any <- [3, {"3": 1}] => [3, {'3': 1}]
+//= (Int) -> List[Float] <- [3] => [3]
+//= Map[Int, Float] <- [3] => [3]
+//= List[Float] <- {"3": 1} => {'3': 1}
+//= List[Float] <- [true, "3", null, [1]] => [True, '3', None, [1]]
+//= List[Int] <- [3.5, 1e30] => [3.5, 1e+30]
+//= Int32 <- 4000000000.0 => 4000000000.0
+//= Rate <- {"$kind": "Sta"} => Sta()
+//= Acc <- {"$kind": "Ok", "$value": 1} => Ok(1)
+// A tag names a declared case. Any other name of the module is refused, by a
+// text that holds the expected cases and the place, and nothing received:
+//= _ <- {"$kind": "privileged", "$value": "odd"} => refused: expected a declared ADT/Result case
+//= _ <- {"$kind": "Rate", "$value": "odd"} => refused: expected a declared ADT/Result case
+//= _ <- {"$kind": "__builtins__", "$value": "odd"} => refused: expected a declared ADT/Result case
+//= _ <- {"$kind": ["Pro"], "$value": "odd"} => refused: expected a declared ADT/Result case
+//= Acc <- {"$kind": "privileged", "$value": "odd"} => refused: expected one of Pro(Int), Sta
+//= Acc <- {"$kind": "Rate"} => refused: expected one of Pro(Int), Sta
+//= Acc <- {"$kind": 7} => refused: expected one of Pro(Int), Sta
+//= Acc <- {"$kind": null} => refused: expected one of Pro(Int), Sta
+//= Acc <- {"$kind": "Pro"} => refused: expected one of Pro(Int), Sta
+//= Acc <- {"$kind": "Sta", "$value": "odd"} => refused: expected one of Pro(Int), Sta
+//= Result[Int, Str] <- {"$kind": "odd"} => refused: expected one of Ok(Int), Err(Str)
+//= Map[Int, List[Acc]] <- {"5": [{"$kind": "odd"}]} => refused: a map value: a list item: expected one of Pro(Int), Sta
+//= Deep <- {"$kind": "Wrap", "$value": {"acc": {"$kind": "odd"}}} => refused: Wrap: acc: expected one of Pro(Int), Sta
+//= Rate <- {"odd": {"$kind": "odd"}} => refused: an undeclared field: expected a declared ADT/Result case
+type Acc = Pro(Int) | Sta
+type Deep = Wrap(Rate) | Many(Map[Int, List[Acc]])
+type Rate = { at: Float, by: Map[Int32, Float], acc: Acc }
+type Tree = { v: Float, kids: List[Tree] }
+type Nest[T] = { v: T, next: Opt[Nest[List[T]]] }
+type Pair[A, B] = { a: A, b: B }
+type Grow[T] = { v: Opt[T], next: Opt[Grow[Pair[T, T]]] }
+type Box[T] = Full(T) | Void
+type Kept = { o: Untrusted[Opt[Float]], s: Secret[Map[Int, Acc]] }
+type Unit = { a: Float }
+type Bytes = Whole(Float) | Part
+fn privileged(x: Str) -> Str { return "ran" }
+fn result(k: Int) -> Result[Int, Str] { return Ok(k) }

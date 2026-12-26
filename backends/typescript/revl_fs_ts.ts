@@ -277,9 +277,20 @@ export const PATH_FAMILIES: Record<string, readonly string[]> = {
  * existed the only way to reach it from a user-origin body was to guess a
  * relative specifier into the install tree. Widening this list is still a
  * deliberate edit: a read helper is a new way to LOOK at the filesystem through
- * the jail. Peer of py `READ_HELPERS`. */
+ * the jail. Peer of py `READ_HELPERS`.
+ *
+ * `sameFileIdentity` and `pathRelation` are the one deliberate exception to
+ * "through the jail": they answer a question ABOUT the boundary rather than
+ * inside it — whether two spellings name the same file on disk — so they take
+ * ARBITRARY paths and never consult the workspace root. That is what
+ * `stdlib/fs.rvl`'s `same_file`/`relation` need: an operator grant is checked
+ * against the application's own state directory, the user's home and the
+ * filesystem root, all outside any session workspace. They observe identity
+ * only (`dev:ino` along each resolved ancestry), never content, and every
+ * failure is a named `FsOpError` — never a guessed answer. */
 export const READ_HELPERS: readonly string[] = ['lexistsConfined', 'isDirConfined',
-  'readPinnedConfined', 'readBytesConfined', 'readTextConfined']
+  'readPinnedConfined', 'readBytesConfined', 'readTextConfined',
+  'sameFileIdentity', 'pathRelation']
 
 /** Which positional arguments of a `syscall-time` entry point are PATHS (and so
  * must have come from a family 1-3 guard). The rest are handles or data. Peer
@@ -1926,6 +1937,125 @@ function rawIsDirConfined(real: string): boolean {
   }
 }
 
+// ---------------------------------------------------------------------------
+// disk-identity queries: same file / containment, decided by (dev, ino)
+// ---------------------------------------------------------------------------
+// `same_file`/`relation` on `stdlib/fs.rvl` answer "do these two spellings
+// name the same thing on disk?" A lexical comparison of resolved strings misses
+// the cases an operator grant actually meets: a symlink, `/var` against
+// `/private/var`, `..` through a link, a case-only difference on a
+// case-insensitive volume, a bind mount, a hard link. So the answer is walked
+// from file identity instead: strict-realpath each spelling (every existing
+// component resolved, so links and `..`-through-a-link are canonicalized), then
+// stat each prefix of the result from the filesystem root down and compare
+// the `dev:ino` chains. A case-only difference on a case-insensitive volume
+// stats to the same inode; a bind mount and a hard link share the leaf's
+// inode; a symlink spelling collapses in realpath. What cannot be decided is
+// refused with a named `FsOpError` — a dangling link, a missing path, an
+// unreadable component — and never answered `Disjoint`. Peer of py
+// `_identity_chain`/`same_file_identity`/`path_relation`.
+//
+// These two are READ helpers in the enumeration (so an entry point may call them
+// and they are total), but they are NOT confined to the workspace root: the
+// grant check compares a candidate directory against paths outside any session
+// jail (the application's state directory, the home directory, the filesystem
+// root). They observe identity only, never content, and their refusals name
+// the caller's own spelling, never a resolved target.
+
+/** The `dev:ino` of `p` as one comparable string. A READ. */
+function identityOf(p: string, spelled: string): string {
+  try {
+    const st = fs.statSync(p)
+    return `${st.dev}:${st.ino}`
+  } catch (e) {
+    // the message carries the code only: node's own message embeds the resolved
+    // path, and a refusal names the caller's spelling, never the resolved one
+    throw new FsOpError(
+      errnoCode(e),
+      `a component of the resolved path cannot be stat'ed (${errnoCode(e)})`,
+      sanitized(spelled))
+  }
+}
+
+/** The `dev:ino` of every component of `spelled`'s strict realpath, from the
+ * filesystem root down to the leaf. Throws `FsOpError` (ENOENT for a missing
+ * path or a dangling link, ELOOP for a link loop, EACCES for an unreadable
+ * component, EINVAL for a NUL) naming the caller's spelling. Peer of py
+ * `_identity_chain`. */
+function identityChain(spelled: string): string[] {
+  refuseUnusablePath(spelled)
+  const abs = path.resolve(spelled)
+  let real: string
+  try {
+    real = fs.realpathSync.native(abs)
+  } catch (e) {
+    const code = errnoCode(e)
+    if (code === 'ENOENT') {
+      let dangling = false
+      try {
+        dangling = fs.lstatSync(abs).isSymbolicLink()
+      } catch {
+        dangling = false
+      }
+      if (dangling) {
+        // the message carries no path: node's own message embeds the
+        // resolved realpath, and a refusal names the caller's spelling only
+        throw new FsOpError(
+          'ENOENT',
+          'dangling symlink: its target does not exist (ENOENT)',
+          sanitized(spelled))
+      }
+    }
+    throw new FsOpError(code, `path cannot be resolved (${code})`,
+      sanitized(spelled))
+  }
+  // the realpath'd spelling has no symlink components left, so stat'ing each
+  // prefix follows nothing new; a component that vanished or was swapped
+  // mid-walk is the lost race this observation honestly cannot close, and it
+  // throws rather than answering.
+  const ids: string[] = []
+  let cur = path.parse(real).root
+  ids.push(identityOf(cur, spelled))
+  for (const part of pathComponents(real)) {
+    if (part === '') continue
+    cur = path.join(cur, part)
+    ids.push(identityOf(cur, spelled))
+  }
+  return ids
+}
+
+/** Do `a` and `b` name the same file on disk, whatever the spelling? A READ:
+ * the leaf `dev:ino` of each strict-realpath'd chain, compared. True for a
+ * symlinked spelling, `/var` against `/private/var`, a case-only difference on
+ * a case-insensitive volume, a bind mount and a hard link — every case a
+ * lexical string comparison misses. Total through `makeTotal`; a missing or
+ * dangling path is a named `FsOpError`, never a `false`. */
+function rawSameFileIdentity(a: string, b: string): boolean {
+  const chainA = identityChain(a)
+  const chainB = identityChain(b)
+  return chainA[chainA.length - 1] === chainB[chainB.length - 1]
+}
+
+/** How `a` and `b` relate on disk: 'same', 'contains' (`a` is an ancestor
+ * directory of `b`), 'within' (`b` is an ancestor directory of `a') or
+ * 'disjoint'. Decided by identity along each path's resolved ancestry, so it
+ * holds for every spelling that names the same files. 'disjoint' is answered
+ * only when both chains were fully walked and share no prefix beyond the common
+ * ancestors; any failure throws instead. Total through `makeTotal`. */
+function rawPathRelation(a: string, b: string): string {
+  const chainA = identityChain(a)
+  const chainB = identityChain(b)
+  if (chainA[chainA.length - 1] === chainB[chainB.length - 1]) return 'same'
+  let common = 0
+  for (let i = 0; i < Math.min(chainA.length, chainB.length); i++) {
+    if (chainA[i] !== chainB[i]) break
+    common++
+  }
+  if (common === chainA.length) return 'contains'
+  if (common === chainB.length) return 'within'
+  return 'disjoint'
+}
+
 /** An asset digest is a sha256 written as 64 lowercase hex characters, the
  * spelling `src/revl/hostref.py` pins into the handle at compile time. Peer of
  * py `_SHA256_HEX`. */
@@ -2122,6 +2252,8 @@ const RAW: Record<string, (...a: never[]) => unknown> = {
   readPinnedConfined: rawReadPinnedConfined as (...a: never[]) => unknown,
   readBytesConfined: rawReadBytesConfined as (...a: never[]) => unknown,
   readTextConfined: rawReadTextConfined as (...a: never[]) => unknown,
+  sameFileIdentity: rawSameFileIdentity as (...a: never[]) => unknown,
+  pathRelation: rawPathRelation as (...a: never[]) => unknown,
 }
 
 const GUARD: Record<string, (...a: never[]) => unknown> = {}
@@ -2194,6 +2326,11 @@ export const readBytesConfined =
 /** read helper, see `rawReadTextConfined`. */
 export const readTextConfined =
   GUARD.readTextConfined as typeof rawReadTextConfined
+/** identity read helper, see `rawSameFileIdentity`. */
+export const sameFileIdentity =
+  GUARD.sameFileIdentity as typeof rawSameFileIdentity
+/** identity read helper, see `rawPathRelation`. */
+export const pathRelation = GUARD.pathRelation as typeof rawPathRelation
 
 // -------------------------------------------------------- per-extern entry points
 // item 410 stage 5: the entry points a `stdlib/fs.rvl` `= @ts ref` thunk imports
@@ -2544,6 +2681,50 @@ export function fsReadText(p: string): FsResult<string> {
   try {
     const target = resolveWithin(p)
     return { kind: 'Ok', value: readTextConfined(target) }
+  } catch (e) {
+    if (e instanceof FsOpError) return { kind: 'Err', value: e.asError() }
+    throw e
+  }
+}
+
+/** The ts spelling of `stdlib/fs.rvl`'s `PathRelation` variant: the emitted
+ * runtime carries a variant as `{ kind: CaseName, value? }`. */
+export type PathRelation =
+  | { kind: 'Same' } | { kind: 'Contains' } | { kind: 'Within' } | { kind: 'Disjoint' }
+
+/** Do `a` and `b` name the same file on disk, whatever the spelling? The ts body
+ * of `stdlib/fs.rvl`'s `same_file`.
+ *
+ * Deliberately NOT confined to the workspace root: the operator-grant check it
+ * serves compares a candidate directory against the application's own state
+ * directory, the user's home and the filesystem root, all outside any session
+ * jail. It observes identity only (the leaf `dev:ino` of each strict-realpath'd
+ * ancestry), never content, and refuses a dangling link, a missing path or an
+ * unresolvable name with a named `FsError` naming the caller's own spelling —
+ * never with a guessed `false`. Peer of py `same_file_identity`. */
+export function fsSameFile(a: string, b: string): FsResult<boolean> {
+  try {
+    return { kind: 'Ok', value: sameFileIdentity(a, b) }
+  } catch (e) {
+    if (e instanceof FsOpError) return { kind: 'Err', value: e.asError() }
+    throw e
+  }
+}
+
+/** How `a` and `b` relate on disk: `Same`, `Contains` (`a` is an ancestor
+ * directory of `b`), `Within` or `Disjoint`. The ts body of `stdlib/fs.rvl`'s
+ * `relation`. Same unconfined, identity-only shape as `fsSameFile`: `Disjoint`
+ * is answered only when both ancestries were fully walked, any failure is a
+ * named `FsError` instead. Peer of py `path_relation`. */
+export function fsRelation(a: string, b: string): FsResult<PathRelation> {
+  try {
+    const rel = pathRelation(a, b)
+    const value: PathRelation =
+      rel === 'same' ? { kind: 'Same' }
+      : rel === 'contains' ? { kind: 'Contains' }
+      : rel === 'within' ? { kind: 'Within' }
+      : { kind: 'Disjoint' }
+    return { kind: 'Ok', value }
   } catch (e) {
     if (e instanceof FsOpError) return { kind: 'Err', value: e.asError() }
     throw e

@@ -259,6 +259,20 @@ def _add_emit_target_options(emit_cmd) -> None:
                                "(docs/ts-runtime-contract.md, issue #3531)")
 
 
+def _add_audit_files_and_profile(audit) -> None:
+    """`revl audit FILES` and its `--profile` check (the deterministic
+    profile, docs/design/deterministic-profile.md). Without `--profile` the
+    audit is unchanged."""
+    audit.add_argument("files", nargs="+")
+    audit.add_argument(
+        "--profile", choices=["deterministic"], default=None,
+        help="check the files against an audit profile: `deterministic` "
+             "lists every time, network, filesystem, randomness or opaque "
+             "host source reachable from each component and every loop or "
+             "recursion without a certified bound, and exits nonzero when "
+             "any ambient source is reachable")
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Assemble the full `revl` subcommand parser."""
     parser = _Parser(prog="revl")
@@ -411,6 +425,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="skip the per-tier compile+boot smoke test (report only)")
     doctor.add_argument("--smoke-timeout", type=int, default=None, metavar="SECONDS",
                         help="per-tier smoke-test timeout (default: 90)")
+    doctor.add_argument("files", nargs="*", default=[], metavar="FILE",
+                        help="program files whose externs' declared host packages "
+                             "(`packages [...]`) are checked against this interpreter")
 
     scaffold = sub.add_parser(
         "scaffold",
@@ -523,7 +540,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="overrides", help="the invocation overlay (see `revl composition`)")
 
     audit = sub.add_parser("audit", help="composition manifest + G8 boundary surface")
-    audit.add_argument("files", nargs="+")
+    _add_audit_files_and_profile(audit)
     audit.add_argument("--json", action="store_true", help="machine-readable output")
     audit.add_argument(
         "--wal", metavar="FILE", default=None,
