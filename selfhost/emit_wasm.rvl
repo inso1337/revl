@@ -843,13 +843,26 @@ fn is_tagged(rectypes: Any, ty: Str) -> Bool { return tagged_layout(rectypes, ty
 // annotated local is the case a frontend-valid program reaches: the local
 // takes the constructor's own type (`Result[Any, Any]`), not the annotation.
 fn type_refusal(rectypes: Any, ty: Str) -> Str {
+  return type_refusal_seen(rectypes, ty, [])
+}
+
+// `type_refusal` with the reference's cycle guard (issue #4660): a recursive
+// variant payload (`type Tree = Leaf | Node(Tree)`, mutually recursive
+// variants too) recursed here until the host stack overflowed, exactly as the
+// reference's `_check_type` did before it raised a named refusal. This port's
+// convention for a construct it does not carry is the marker that names it,
+// so the guard answers `<<UNSUPPORTED-TYPE:...>>` for the recursive type
+// instead of crashing; the reference raises `EmitError` at the same shape.
+fn type_refusal_seen(rectypes: Any, ty: Str, seen: List[Str]) -> Str {
+  if (list_contains(seen, ty)) { return `<<UNSUPPORTED-TYPE:${ty}>>` }
+  let longer = seen.push(ty)
   var bad = `<<UNSUPPORTED-TYPE:${ty}>>`
   if (ty == "" || ty == "Unit" || ty == "Int" || ty == "Int32" || ty == "Bool" || ty == "Str" || ty == "Bytes" || ty == "Float") {
     bad = ""
   } else if (ty.startsWith("(")) {
     bad = "<<UNSUPPORTED-fn-type>>"
   } else if (is_list_type(ty)) {
-    bad = type_refusal(rectypes, list_elem(ty))
+    bad = type_refusal_seen(rectypes, list_elem(ty), longer)
   } else if (is_record_type(rectypes, ty)) {
     bad = ""
     let fields = value_field(value_field(rectypes, ty), "fields")
@@ -859,7 +872,7 @@ fn type_refusal(rectypes: Any, ty: Str) -> Str {
   } else if (is_tagged(rectypes, ty)) {
     bad = ""
     for (c of tagged_layout(rectypes, ty)) {
-      bad = bad == "" ? type_refusal(rectypes, c.payload) : bad
+      bad = bad == "" ? type_refusal_seen(rectypes, c.payload, longer) : bad
     }
   }
   return bad
