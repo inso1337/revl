@@ -153,6 +153,15 @@ pub type Bearer = { token: Opt[Str] }
 // door to it (checker-enforced: `typecheck.PRINCIPAL`).
 service Auth {
   fn validate(b: Bearer) -> Result[Principal, ApiError]
+
+  // The subject of a principal this service minted, as a `Str` (issue #2951).
+  // A service that scopes data to an owner compares it with the stored owner.
+  // It only READS: its result is a `Str`, never a `Principal`, so it cannot
+  // construct, alter or widen one, and `validate` stays the sole producer. It
+  // is an operation of the service rather than a free function so that a
+  // program reaches it by COMPOSING `Auth`, which the untrusted-author profile
+  // admits, instead of by naming host code, which that profile refuses.
+  fn subject(who: Principal) -> Str
 }
 
 // The single host body behind the crossing. On py it is the HS256 JWT validator
@@ -363,6 +372,19 @@ extern pure fn host_validate(b: Bearer) -> Result[Principal, ApiError] = @py {
     return Ok({"subject": claims["sub"]})
 }
 
+// The host body behind `Auth.subject`: it reports the subject `host_validate`
+// recorded in a principal it minted. It builds nothing and its result is a
+// `Str`, so it cannot produce a `Principal`. A value that is not a principal
+// with a non-blank subject cannot come from revl source (only `Auth.validate`
+// makes one); if one arrives anyway it raises, so a malformed value never reads
+// as the owner "" of a row.
+extern pure fn host_subject(who: Principal) -> Str = @py {
+    subject = who.get("subject") if isinstance(who, dict) else None
+    if not isinstance(subject, str) or not subject.strip():
+        raise ValueError("Auth.subject: not a principal with a subject")
+    return subject
+}
+
 // ---------------------------------------------------------------- provider
 
 // The py-tier provider. Compose it as a root module alongside the app; on the ts
@@ -370,5 +392,6 @@ extern pure fn host_validate(b: Bearer) -> Result[Principal, ApiError] = @py {
 component AuthProvider provides auth: Auth {
   provide auth {
     fn validate(b) = host_validate(b)
+    fn subject(who) = host_subject(who)
   }
 }

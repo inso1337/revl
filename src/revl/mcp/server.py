@@ -64,6 +64,7 @@ layout and resolve unchanged.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import secrets
@@ -99,6 +100,7 @@ from . import leases as _leases
 from . import operator as _operator
 from ..errors import RevlError
 from .. import answer as _answer
+from . import answer_profile as _answer_profile
 from . import gauntlet as _gauntlet
 from . import quarantine as _quarantine
 from . import quorum as _quorum
@@ -1095,6 +1097,10 @@ def _compile_candidate(source, files, manifest, modules, replacing, profile,
             return compile_source(source, "<candidate>.rvl", manifest=manifest,
                                   replacing=replacing, modules=merged or None,
                                   profile=prof, report=into)
+        if files and prof is None and not in_memory:
+            # one ship compiles each distinct argument set once
+            return _ship_compile_files(files, manifest, replacing, into,
+                                       profile=prof)
         if files:
             return compile_files(list(files), manifest=manifest,
                                  replacing=replacing, profile=prof,
@@ -1112,6 +1118,74 @@ def _compile_candidate(source, files, manifest, modules, replacing, profile,
         return _compile_once(_bound_only(None), providers, report)
     return _compile_once(_bound_only(profile), providers, report)
 
+
+# The compiles one `revl_ship` call has made, keyed by their arguments, or
+# `None` outside a ship. Only an unprofiled files-only compile with no
+# in-memory text is shared, and only while every file it read, and the way
+# each `use` resolved, is still what it was: a changed input is compiled
+# again, never mixed with the earlier result.
+_SHIP_COMPILES: contextvars.ContextVar = contextvars.ContextVar(
+    "revl_ship_compiles", default=None)
+
+def _ship_compile_key(files, manifest, replacing) -> str:
+    return json.dumps([list(files), manifest, list(replacing)],
+                      sort_keys=True, default=repr)
+
+def _module_inputs_current(inputs: dict) -> bool:
+    """Whether every module a compile read is still on disk as it read it, at
+    the same real path, and each of its `use`s would resolve to the same file."""
+    from ..compiler import _default_search_path  # noqa: PLC0415 - same package
+
+    for path, text in inputs["raw_texts"].items():
+        try:
+            with open(path, encoding="utf-8", newline="") as handle:
+                if handle.read() != text:
+                    return False
+        except (OSError, UnicodeDecodeError):
+            return False
+        if os.path.realpath(path) != inputs["realpaths"].get(path):
+            return False
+    search_path = _default_search_path()
+    for importer, written, resolved, real, _origin in inputs["resolutions"]:
+        now = os.path.join(os.path.dirname(importer), written)
+        if not os.path.exists(now):
+            now = next((os.path.join(base, written) for base in search_path
+                        if os.path.exists(os.path.join(base, written))), None)
+        if now != resolved or now is None or os.path.realpath(now) != real:
+            return False
+    return True
+
+def _ship_compile_files(files, manifest, replacing, report,
+                        profile: AdmissionProfile | None = None) -> dict:
+    """`compile_files` for an unprofiled files-only candidate, shared across
+    the stages of one ship (`_SHIP_COMPILES`). A profiled compile is never
+    shared."""
+    memo = _SHIP_COMPILES.get()
+    if memo is None or profile is not None:
+        return compile_files(list(files), manifest=manifest,
+                             replacing=replacing, profile=profile,
+                             report=report)
+    key = _ship_compile_key(files, manifest, replacing)
+    entry = memo.get(key)
+    if entry is not None and _module_inputs_current(entry[1]["module_inputs"]):
+        document, seen = deepcopy(entry)
+    else:
+        memo.pop(key, None)
+        seen = {"record_module_inputs": True}
+        document = compile_files(list(files), manifest=manifest,
+                                 replacing=replacing, profile=profile,
+                                 report=seen)
+        inputs = seen.get("module_inputs")
+        if (inputs is not None and seen.get("host_file_reads") == []
+                and inputs["raw_texts"].keys() == (seen.get("disk_reads") or {}).keys()
+                and all(path == real for path, real in inputs["realpaths"].items())):
+            memo[key] = deepcopy((document, seen))
+    if report is not None:
+        if not report.get("record_module_inputs"):
+            seen.pop("record_module_inputs", None)
+            seen.pop("module_inputs", None)
+        report.update(seen)
+    return document
 
 def _bound_only(profile: AdmissionProfile | None) -> AdmissionProfile | None:
     """`profile` carrying the operator's realm bindings (issue #1728). A
@@ -1857,8 +1931,11 @@ def _tool_call(arguments: dict) -> dict:
         # operator never saw the ticket at all over this verb.
         raise
     except Exception as exc:  # the callee raised — that is a result, not a crash
+        # issue #2845: a runtime refusal that knows its repair (a declared
+        # ceiling, say) hands it to the payload beside the diagnosis.
         return _session_error(f"{type(exc).__name__}: {exc}", raised=True,
-                              trace=SESSION.state().get("trace", []))
+                              trace=SESSION.state().get("trace", []),
+                              **_repair_field(getattr(exc, "repair", None)))
 
 
 def _tool_act(arguments: dict) -> dict:
@@ -1886,7 +1963,8 @@ def _tool_act(arguments: dict) -> dict:
     except Exception as exc:  # the callee raised: a result, not a crash
         return _session_error(f"{type(exc).__name__}: {exc}", raised=True,
                               outcome="raised",
-                              trace=SESSION.state().get("trace", []))
+                              trace=SESSION.state().get("trace", []),
+                              **_repair_field(getattr(exc, "repair", None)))
 
 
 def _tool_counterfactual(arguments: dict) -> dict:
@@ -2316,7 +2394,8 @@ def _realm_removal_refused(running: dict, full: dict,
     `edit.admit`): `None`, or the refusal of a candidate that moves an admitted
     provision out of its realm. `texts` lets the refusal carry the line."""
     try:
-        _edit._check_realm_removal(running, full, texts)
+        _edit._check_realm_removal(running, full, texts,
+                                   getattr(SESSION, "_former_realms", None))
     except RevlError as error:
         rejected = report(error)
         rejected.update(admitted=False, swapped=False,
@@ -5110,6 +5189,8 @@ def _tool_plan(arguments: dict) -> dict:
         modules=arguments.get("modules"),
         replacing=tuple(arguments.get("replacing") or ()),
         include_ir=True,
+        compile_files_with=(_ship_compile_files
+                            if _SHIP_COMPILES.get() is not None else None),
     )
     # issue #1707: the class diff reads the resulting composition; the IR
     # itself is not part of a plan's answer.
@@ -5149,7 +5230,17 @@ def _tool_ship(arguments: dict) -> dict:
     wasted work), and the manifest defaults to the running composition this
     server already holds — so the running IR is not re-sent to admit against
     it. The orchestration lives in `ship.py`; this is the thin wiring that
-    hands it the existing per-stage handlers and the live session."""
+    hands it the existing per-stage handlers and the live session.
+
+    Within the call, a files-only candidate is compiled once per distinct
+    set of compile arguments (`_SHIP_COMPILES`), not once per stage."""
+    token = _SHIP_COMPILES.set({})
+    try:
+        return _ship_stages(arguments)
+    finally:
+        _SHIP_COMPILES.reset(token)
+
+def _ship_stages(arguments: dict) -> dict:
     source, files, modules = _candidate_of(arguments)
     if (arguments.get("apply") and source is None and files and not modules
             and arguments.get("manifest") is None and SESSION.loaded
@@ -5843,11 +5934,18 @@ _SOURCE_INPUT = {
                "description": "inline .rvl source (use this for a generated component; "
                               "it is never written to disk)"},
     "files": {"type": "array", "items": {"type": "string"},
-              "description": "paths to .rvl files (alternative to `source`)"},
+              "description": "paths to .rvl files compiled together in this order, "
+                             "sharing one namespace as `revl compile a.rvl b.rvl` "
+                             "does (alternative to `source`). A path that is also "
+                             "a key of `modules` compiles that in-memory text, so "
+                             "several files compiled together without `use` can be "
+                             "checked before any of them is written to disk"},
     "modules": {"type": "object",
-                "description": "in-memory sources for `use` imports, keyed by the path "
-                               "the import names — so a multi-module candidate can be "
-                               "checked and loaded without touching the filesystem"},
+                "description": "in-memory sources keyed by path: the text of a `use` "
+                               "import, keyed by the path the import names, or of a "
+                               "`files` entry, keyed by that entry — so a multi-file "
+                               "candidate can be checked and loaded without touching "
+                               "the filesystem"},
 }
 
 TOOLS = [
@@ -8136,6 +8234,12 @@ del _BY_NAME
 # core verb literal above stays owned by the authoring loop.
 TOOLS.extend(_update_tools.TOOLS)
 
+# the answer profiles (`agent`, the MCP default, and `full`): each verb with
+# both declares `profile`, `limit` and `cursor`, and `handle` shapes its answer
+for _tool in TOOLS:
+    if _tool["name"] in _answer_profile.PAGED:
+        _tool["inputSchema"]["properties"].update(_answer_profile.SCHEMA)
+
 # issue #2532: every schema says what the dispatch enforces: a top-level key
 # the verb does not declare is refused by name, not ignored. Set here, once,
 # over the assembled list, so a verb added anywhere above cannot miss it.
@@ -8339,6 +8443,16 @@ def handle(message: dict) -> dict | None:
         # tiered list therefore stays exactly `CORE`: every verb is one listed
         # tool away, and the hatch itself adds no listed verb.
         payload = _unknown_arguments(name, arguments)
+        # the answer profile's options are the dispatcher's, not the verb's:
+        # the handler never sees them, and a bad one refuses before it runs
+        shaped = name in _answer_profile.PAGED
+        options: dict = {}
+        if payload is None and shaped:
+            arguments, options = _answer_profile.split(arguments)
+            try:
+                _answer_profile.parse(options)
+            except _answer_profile.OptionError as error:
+                payload = _session_error(str(error), category="usage")
         if payload is not None:
             pass
         elif name == _disclosure.DISCOVERY and _disclosure.is_hatch(arguments):
@@ -8365,9 +8479,19 @@ def handle(message: dict) -> dict | None:
         # `revl_verbs` is indistinguishable from a direct one here too.
         _brief.observe(SESSION, _called_verb(name, params.get("arguments") or {}),
                        payload)
+        # the answer profile: the brief above recorded the full verdict, and
+        # the agent profile is a subset of it (`answer_profile.py`)
+        if shaped and options is not None:
+            try:
+                payload = _answer_profile.shape(name, payload, options)
+            except _answer_profile.OptionError as error:
+                payload = _session_error(str(error), category="usage")
         payload = _ambient.stamp(payload, state)
         result = {
-            "content": [{"type": "text", "text": json.dumps(_actionable_first(payload), indent=2)}],
+            # issue #2847: compact, because nothing reads the whitespace and
+            # an indented answer is about a third larger for the model to read
+            "content": [{"type": "text", "text": json.dumps(
+                _actionable_first(payload), separators=(",", ":"))}],
             "isError": not payload.get("ok", False),
             "structuredContent": payload,
         }

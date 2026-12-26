@@ -18,7 +18,7 @@ from dataclasses import dataclass
 _VERSION = re.compile(
     r"^v?(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)"
     r"(?:-(?P<pre>[0-9A-Za-z][0-9A-Za-z.-]*))?"
-    r"(?:\+(?P<build>[0-9A-Za-z][0-9A-Za-z.-]*))?$")
+    r"(?:\+(?P<build>[0-9A-Za-z][0-9A-Za-z.-]*))?\Z")
 
 
 class VersionError(ValueError):

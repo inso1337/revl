@@ -2800,18 +2800,56 @@ fn method_value(node: Any, externs: List[Any]) -> Str {
   return cexpr(node)
 }
 
-// issue #3304: whether a provide-method bracket's `undo` is an ABSOLUTE table
-// inverse on a literal or named key (`remove`, or the #1980 `match` restore),
-// which `Frame.adopt_bracket` may coalesce. The #2640 computed append (`if`) is
-// relative and never is. Mirrors the reference's `_coalescable_bracket`.
-fn coalescable_bracket(step: Any) -> Bool {
-  if (value_str(value_field(step, "inverse")) != "table") { return false }
-  // a `table` step is a host write, so its acquire always carries the key
+// Whether a host write's key is a literal or a name. Mirrors `_fixed_key`.
+fn fixed_key(step: Any) -> Bool {
   let key = node_kind(value_list(value_field(value_field(step, "acquire"), "args"))[0])
-  if (key != "lit" && key != "name") { return false }
+  return key == "lit" || key == "name"
+}
+
+// Whether evaluating the node only reads a value the body already holds: a
+// literal, a name, or `a ?? b` over those. Mirrors `_names_a_value`.
+fn names_a_value(node: Any) -> Bool {
+  let kind = node_kind(node)
+  if (kind == "bin" && value_str(value_field(node, "op")) == "??") {
+    return names_a_value(value_field(node, "left")) && names_a_value(value_field(node, "right"))
+  }
+  return kind == "lit" || kind == "name"
+}
+
+// Whether a provide-method bracket is a `remove` from a handle the component
+// holds. Mirrors `_removes_from_a_handle`: the checker already holds a host
+// `remove` to an `insert` on the same handle and key, and a service's own
+// `remove` has a requirement as its target.
+fn removes_from_a_handle(step: Any) -> Bool {
+  let acq = value_field(step, "acquire")
+  return node_kind(acq) == "call" && value_str(value_field(acq, "method")) == "remove"
+    && node_kind(value_field(acq, "target")) == "name"
+}
+
+// issue #3304: the head of the frame call that adopts a provide-method
+// bracket's effect. Only an absolute inverse on a literal or named key may join
+// the frame's run for the key; the #2640 computed append (`if`) is relative.
+// Mirrors `_adopt_head`.
+fn adopt_head(step: Any) -> Str {
   let inv = value_field(step, "undo")
-  if (node_kind(inv) == "call") { return value_str(value_field(inv, "method")) == "remove" }
-  return node_kind(inv) == "match"
+  if (removes_from_a_handle(step)) {
+    let fixed = fixed_key(step) && names_a_value(value_list(value_field(inv, "args"))[1])
+    return `adopt_remove(${cexpr(value_field(value_field(step, "acquire"), "target"))}, ${fixed ? "True" : "False"}, `
+  }
+  if (value_str(value_field(step, "inverse")) != "table") { return "adopt(" }
+  if (node_kind(inv) == "match") {
+    return `adopt_restore(${cexpr(value_field(inv, "scrutinee"))}, ${fixed_key(step) ? "True" : "False"}, `
+  }
+  return fixed_key(step) && node_kind(inv) == "call" ? "adopt_bracket(" : "adopt("
+}
+
+// A provide method's let-effect acquisition: an `insert_if_absent` on a handle
+// the component holds goes through `Frame.claim`. Mirrors `_claim`.
+fn claim(acq: Any) -> Str {
+  let target = value_field(acq, "target")
+  return is_map_cas(acq) && node_kind(target) == "name"
+    ? `_revl_frame.claim(${cexpr(target)}, ${ccommajoin(value_list(value_field(acq, "args")))})`
+    : cexpr(acq)
 }
 
 fn method_step(step: Any, indent: Int, provide_name: Str, method_name: Str, comp_name: Str, counter: Int, externs: List[Any]) -> EmitLines {
@@ -2839,17 +2877,15 @@ fn method_step(step: Any, indent: Int, provide_name: Str, method_name: Str, comp
     out = out.push(line(indent + 1, `yield _revl_frame._guard(${inverse_lambda(step, "undo", "")}: ${cexpr(value_field(step, "undo"))})`))
     let c = counter + 1
     let label = `${comp_name}.${provide_name}.${method_name}#${c}`
-    // issue #3304: an absolute table inverse may be coalesced with the frame's
-    // older record for the same key, as the reference's `_coalescable_bracket`
-    let adopt = coalescable_bracket(step) ? "adopt_bracket" : "adopt"
-    out = out.push(line(indent, `_revl_frame.${adopt}(_revl_ctx.effect(${fname}, ${py_repr(label)}))`))
+    let adopt = adopt_head(step)
+    out = out.push(line(indent, `_revl_frame.${adopt}_revl_ctx.effect(${fname}, ${py_repr(label)}))`))
     return { lines: out, counter: c }
   }
   if (kind == "let-effect") {
     let wit = witnessed_extern(value_field(step, "acquire"), externs)
     if (!value_is_null(wit)) { return witnessed_step(step, indent, wit, counter, true) }
     let bind = py_mangle(value_str(value_field(step, "bind")))
-    let acq = cexpr(value_field(step, "acquire"))
+    let acq = claim(value_field(step, "acquire"))
     let inv = cexpr(value_field(step, "undo"))
     let head = inverse_lambda(step, "undo", bind)
     let undo_fn = is_map_cas(value_field(step, "acquire")) ? `${head}: (${inv} if ${bind} else None)` : `${head}: ${inv}`

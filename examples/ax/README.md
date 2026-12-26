@@ -24,7 +24,10 @@ revl 2.0.0 (`src/revl/mcp/proxy.py`; PRs #1535 and #1557, issue closed
 It needs no change to AX. It is written against **google/ax commit
 `9edb7b1b0ca55f71670da02674b5cd6adeb49b7e`** (`v0.3.1-7-g9edb7b1`, 2026-09-27).
 AX is alpha and says breaking changes are expected, so this directory is kept
-small and separate from revl's core: nothing under `src/` knows about AX.
+small and separate from revl's core. The one exception is the experimental
+`revl emit --target ax --experimental`, which generates a Workspace and Task
+for this same pinned commit ([design note](../../docs/design/ax-task-manifest.md));
+check its output with `sh validate.sh <file>`.
 
 | file | what it is |
 |---|---|

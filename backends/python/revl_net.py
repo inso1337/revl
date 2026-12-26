@@ -30,7 +30,13 @@ name only.
 
 # Deliberate limits (documented in the module header as well)
 
-  * HTTPS only. Plain `http://` is refused before a socket is opened.
+  * HTTPS only, with one narrow allowance: a call whose record sets
+    `loopback_http` may use plain `http://` when the URL's host is a LITERAL
+    loopback address (127.0.0.0/8 or ::1, judged by `ipaddress`, never by a
+    DNS lookup). `http://localhost`, `http://example.com` and any other
+    name or non-loopback address are refused before a socket is opened,
+    exactly as before. The streamed `NetStreamCall` carries no such flag,
+    so the streamed variant stays HTTPS-only.
   * URLs carrying userinfo (`https://user:pass@host/`) are refused: the module
     will not put a secret in a URL even when the caller does.
   * No redirect following. `http.client` never follows, so a 3xx is returned as
@@ -83,6 +89,7 @@ from __future__ import annotations
 
 import codecs
 import http.client
+import ipaddress
 import re
 import socket
 import ssl
@@ -190,32 +197,55 @@ def _stream_err(code, message, status=0, headers=None, chunks=None, total=0):
     }
 
 
-def _host_of(url):
-    """`(host, port, path_query)` for an https URL, or `(None, None, reason)`.
+def _is_literal_loopback(host):
+    """Whether `host` is a literal loopback address (127.0.0.0/8 or ::1).
+
+    `ipaddress.ip_address` accepts only literals and never resolves a name,
+    so `localhost`, a resolvable name and any other non-literal are refused
+    here without a lookup ever happening."""
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _host_of(url, allow_loopback_http=False):
+    """`(scheme, host, port, path_query)` for a URL, or `(None, None, None, reason)`.
 
     Parsing lives here and nowhere else so every refusal precedes the socket.
     The reason strings are the only text derived from the URL that can reach a
     message, and none of them carries the URL itself.
-    """
+
+    `https` is always accepted. `http` is accepted ONLY when
+    `allow_loopback_http` is set AND the host is a literal loopback address
+    (127.0.0.1, any 127.0.0.0/8 literal, ::1): a name that would need a DNS
+    lookup, including `localhost`, is refused with `insecure_scheme`."""
     try:
         parts = urlsplit(url)
     except ValueError:
-        return None, None, "url_not_parseable"
-    if parts.scheme.lower() != "https":
-        return None, None, "insecure_scheme"
+        return None, None, None, "url_not_parseable"
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https"):
+        return None, None, None, "insecure_scheme"
     if parts.username is not None or parts.password is not None:
-        return None, None, "credentials_in_url"
+        return None, None, None, "credentials_in_url"
     try:
         host = parts.hostname
         port = parts.port
     except ValueError:
-        return None, None, "url_not_parseable"
+        return None, None, None, "url_not_parseable"
     if not host:
-        return None, None, "url_not_parseable"
+        return None, None, None, "url_not_parseable"
+    if scheme == "http":
+        if not (allow_loopback_http and _is_literal_loopback(host)):
+            return None, None, None, "insecure_scheme"
+        default_port = 80
+    else:
+        default_port = 443
     path = parts.path or "/"
     if parts.query:
         path = path + "?" + parts.query
-    return host, port or 443, path
+    return scheme, host, port or default_port, path
 
 
 def _headers_of(rows):
@@ -334,9 +364,17 @@ def _preflight(call, expected_host):
     if not isinstance(url, str) or not url:
         return _err("url_not_parseable",
                     "net: the url must be a non-empty string"), None
-    host, port, target = _host_of(url)
+    allow_loopback = bool(call.get("loopback_http"))
+    scheme, host, port, target = _host_of(url, allow_loopback)
     if host is None:
         if target == "insecure_scheme":
+            if allow_loopback and url.lower().startswith("http:"):
+                return _err(
+                    "insecure_scheme",
+                    "net: plain http is only sent to a literal loopback address "
+                    "(127.0.0.1 or ::1); this request was refused before a "
+                    "connection was opened",
+                ), None
             return _err(
                 "insecure_scheme",
                 "net: only https URLs are sent; this request was refused "
@@ -412,23 +450,28 @@ def _preflight(call, expected_host):
     header_pairs["Accept-Encoding"] = "identity"
 
     ca_file = call.get("ca_file")
-    if ca_file is not None and not isinstance(ca_file, str):
-        return _err("invalid_request",
-                    "net: ca_file must be a path or absent"), None
-    try:
-        context = ssl.create_default_context(cafile=ca_file)
-    except (OSError, ssl.SSLError):
-        return _err(
-            "ca_file_unreadable",
-            "net: the cafile could not be read; the request was not sent",
-        ), None
-    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    # The TLS trust story applies to https only; a plain-http loopback call
+    # has no certificate to verify, so ca_file is not consulted for it.
+    context = None
+    if scheme == "https":
+        if ca_file is not None and not isinstance(ca_file, str):
+            return _err("invalid_request",
+                        "net: ca_file must be a path or absent"), None
+        try:
+            context = ssl.create_default_context(cafile=ca_file)
+        except (OSError, ssl.SSLError):
+            return _err(
+                "ca_file_unreadable",
+                "net: the cafile could not be read; the request was not sent",
+            ), None
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
 
     body_bytes = body.encode("utf-8") if method == "POST" and body else None
     if method == "POST" and body == "" and content_type:
         body_bytes = b""
 
     prepared = {
+        "scheme": scheme,
         "method": method,
         "host": host,
         "port": port,
@@ -477,8 +520,13 @@ def _perform(call, expected_host):
     host = prep["host"]
     connection = None
     try:
-        connection = http.client.HTTPSConnection(
-            host, prep["port"], timeout=timeout_ms / 1000, context=prep["context"])
+        if prep["scheme"] == "http":
+            connection = http.client.HTTPConnection(
+                host, prep["port"], timeout=timeout_ms / 1000)
+        else:
+            connection = http.client.HTTPSConnection(
+                host, prep["port"], timeout=timeout_ms / 1000,
+                context=prep["context"])
         connection.request(prep["method"], prep["target"], body=prep["body_bytes"],
                            headers=prep["header_pairs"])
         response = connection.getresponse()
@@ -587,8 +635,13 @@ def _perform_streamed(call, expected_host):
     deadline = time.monotonic() + whole_ms / 1000.0
     connection = None
     try:
-        connection = http.client.HTTPSConnection(
-            host, prep["port"], timeout=idle_ms / 1000, context=prep["context"])
+        if prep["scheme"] == "http":
+            connection = http.client.HTTPConnection(
+                host, prep["port"], timeout=idle_ms / 1000)
+        else:
+            connection = http.client.HTTPSConnection(
+                host, prep["port"], timeout=idle_ms / 1000,
+                context=prep["context"])
         connection.request(prep["method"], prep["target"], body=prep["body_bytes"],
                            headers=prep["header_pairs"])
         response = connection.getresponse()
