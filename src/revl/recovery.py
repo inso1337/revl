@@ -884,7 +884,10 @@ def _deferral_crosscheck(records: list) -> dict:
     here; the fail-closed direction is about APPROVED queues. Approval is read
     positionally — ``commit-approved`` names the manifest hash, not the seqs —
     and a WAL that reuses one file across runs keeps a single monotonic seq
-    space, so matching by seq is exact across run boundaries.
+    space, so matching by seq is exact across run boundaries: every sink
+    resumes its seq counter from the existing log on open (the py tier's
+    ``_next_seq`` since item 325, the compiled go/rust/java sinks since issue
+    #4421).
 
     Recovery FIRES NOTHING here: this path has no world adapter and no operator
     re-issue policy, so an owed emission is reported and left for a human. The

@@ -595,11 +595,14 @@ def read_wal(path: str) -> dict:
             if kind == "header":
                 if header:
                     # issue #3147: the go, java and rust sinks append to an
-                    # existing REVL_WAL and stamp a fresh `header` (seq from 0)
-                    # instead of a `generation` record. A REPEATED header is
-                    # therefore a later opening's boundary: keep it in the
-                    # record list for `opening_intervals` and reset `complete`
-                    # exactly as a `generation` record does.
+                    # existing REVL_WAL and stamp a fresh `header` instead of a
+                    # `generation` record. A REPEATED header is therefore a
+                    # later opening's boundary: keep it in the record list for
+                    # `opening_intervals` and reset `complete` exactly as a
+                    # `generation` record does. Since issue #4421 those sinks
+                    # RESUME the seq counter from the existing log instead of
+                    # restarting at 0, so the repeated header delimits openings
+                    # without splitting the seq space.
                     complete = False
                     records.append(entry)
                 header = entry
