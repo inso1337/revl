@@ -1605,12 +1605,22 @@ def refuse_nested_widening(expr, expected: str | None, actual: str | None,
         return
     children = _site_children(expr, expected, tenv, types)
     if children is not None:
-        for child, child_expected in children:
-            if child_expected is None:
-                continue
-            child_actual = infer_ast(child, tenv, types, None)
-            refuse_nested_widening(child, child_expected, child_actual, tenv,
-                                   types, filename, where)
+        # issue #4377 (PERF-28): each recursion level re-inferred the whole
+        # subtree below it — infer_ast(child) walks every descendant — so a
+        # constructor nested D deep cost O(D^2) non-raising inferences (measured:
+        # depth 80 -> 6724 calls, depth 150 -> 23104). Keep the answers for the
+        # duration of the walk so each node is inferred once and the walk costs
+        # O(D). The walk never mutates tenv/types, which is the memo's soundness
+        # condition, and every inference here is non-raising (filename None), so
+        # no diagnostic moves. Re-entrant: inside lower.py's own infer_memo()
+        # scope this simply shares it.
+        with infer_memo():
+            for child, child_expected in children:
+                if child_expected is None:
+                    continue
+                child_actual = infer_ast(child, tenv, types, None)
+                refuse_nested_widening(child, child_expected, child_actual, tenv,
+                                       types, filename, where)
         return
     inner = nested_widening(expected, actual, types)
     if inner:
