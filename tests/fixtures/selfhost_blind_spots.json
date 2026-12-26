@@ -174,7 +174,11 @@
     }
   },
   "py": {
-    "blind": {},
+    "blind": {
+      "Emitter-made pseudo-node, not frontend syntax, so no document's IR holds it and this ratchet, which reads its reach from the compiled IR, cannot see it. Both emitters put it in as the left operand of each step of a mixed chain (emit.py::_chain_body, emit_py_core.rvl::chain_operands, issue #4248), and emit_py_corpus/chains.rvl compares that text byte for byte in a fn and in a provide body. The reference also wraps rendered match arms in it (_RenderedBody), where the port passes strings.": [
+        "kind=__rendered__"
+      ]
+    },
     "unported": {
       "Capability runtime boundary: emit.py::_ComponentEmitter._expr emits frame.acquire_lease and handle.revoke; _approval_step/_emit_fire implement approval handles/crossings. The port lacks capability-frame lowering. Representative accepted inputs: tests/test_capability_leases.py::_SOURCE and tests/test_approval_typed.py. This is not ordinary effect/witnessed registration.": [
         "kind=lease-acquire",
@@ -183,9 +187,6 @@
       ],
       "Intentional refusal, not missing positive emission: emit.py::_refuse_holes rejects kind=hole before rendering. tests/test_holes.py supplies ?? source inputs. A successful byte-oracle document cannot contain an unresolved hole; adding one would incorrectly require reference emission.": [
         "kind=hole"
-      ],
-      "Internal reference-only pseudo-node, not frontend syntax: emit.py::_RenderedBody wraps already rendered component match arms with kind=__rendered__; emit_py.rvl::cmatch_branch passes expression strings directly. emit_py_corpus/branches.rvl::block_match covers the corresponding source behavior.": [
-        "kind=__rendered__"
       ],
       "UI transaction unit boundary (item 522): emit.py::_ui_transaction_facts groups a computer-use extern's crossings into per-method transaction units and _emit_externs decorates each such extern with `declared_crossing` (`ui=True`). Issue #1972 ported the unit into emit_py.rvl and added tests/fixtures/emit_py_corpus/ui_transaction_unit.rvl, so the decorator, the `uiTransaction`-style scope and the activation-plan skip are now byte-covered on both sides; the one construct this row still records is the activation-scoped plan's `key=<activation>`, and it is UNMEASURABLE rather than unported. This ratchet reads its reach from the COMPILED IR (`_pairs` over `compile_files`), while `key=<activation>` is a string `revl.ui_transaction.plans` writes at EMIT time (src/revl/ui_transaction.py:1183) - it never appears in any document's IR, so no corpus document can ever move this entry, and deleting it fails the gate with NEWLY UNREACHED. tests/test_ui_transaction_runtime_1369.py reproduces the family.": [
         "key=<activation>"
