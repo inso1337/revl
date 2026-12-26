@@ -30,7 +30,24 @@ def fresh(monkeypatch):
     monkeypatch.setattr(_compiled_ir, "_memory", {})
     monkeypatch.setattr(_compiled_ir, "_cache_dir", None)
     monkeypatch.setattr(_compiled_ir, "_package_pin", {}, raising=False)
+    monkeypatch.setattr(_compiled_ir, "_key_pin", {}, raising=False)
     return _compiled_ir
+
+
+def _settle(*paths: Path) -> None:
+    """Backdate files outside the racy window so a memoized key can be trusted."""
+    old = 1_000_000_000_000_000_000  # 2001, far outside RACY_NS
+    for path in paths:
+        if path.is_file():
+            os.utime(path, ns=(old, old))
+
+
+def _settle_tree(root: Path, inputs: Inputs, skip: set[Path] | None = None) -> None:
+    """Settle every input file of a key but the skipped ones."""
+    skip = skip or set()
+    paths = [root, *root.parent.iterdir(), *inputs.stdlib_dir.iterdir(),
+             *inputs.package_dir.iterdir(), *inputs.backends_python.iterdir()]
+    _settle(*(p for p in paths if p not in skip))
 
 
 def _tree(tmp_path: Path) -> tuple[Path, Inputs]:
@@ -289,3 +306,82 @@ def test_conftest_points_the_disk_copy_at_the_pytest_cache(pytestconfig):
 def test_conftest_pins_the_imported_package_at_session_start():
     import revl
     assert Path(revl.__file__).resolve().parent in _compiled_ir._package_pin
+
+
+# ---------------------------------------------------------------- #4448 memo
+#
+# PERF-91: cache_key re-walked the import closure and re-hashed every input
+# on every call, before the in-memory lookup it guards. Repeat calls now
+# short-circuit on a stat signature (_key_pin); these tests pin that the memo
+# holds only while every input is unchanged, and that the racy window still
+# forces a re-read.
+
+
+def test_a_repeat_call_re_stats_rather_than_re_reads(tmp_path, fresh, monkeypatch):
+    root, inputs = _tree(tmp_path)
+    before = cache_key(root, inputs)
+    _settle_tree(root, inputs)
+    assert cache_key(root, inputs) == before  # mtimes moved: one recompute
+    reads = []
+    real_text, real_bytes = Path.read_text, Path.read_bytes
+
+    def counting_text(self, *a, **k):
+        reads.append(self)
+        return real_text(self, *a, **k)
+
+    def counting_bytes(self, *a, **k):
+        reads.append(self)
+        return real_bytes(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", counting_text)
+    monkeypatch.setattr(Path, "read_bytes", counting_bytes)
+    assert cache_key(root, inputs) == before
+    assert cache_key(root, inputs) == before
+    assert reads == [], f"a memoized key still read: {reads}"
+
+
+def test_a_new_stdlib_file_moves_the_memoized_key(tmp_path, fresh):
+    root, inputs = _tree(tmp_path)
+    before = cache_key(root, inputs)
+    _settle_tree(root, inputs)
+    assert cache_key(root, inputs) == before
+    new = inputs.stdlib_dir / "extra.rvl"
+    new.write_text("fn extra() -> Int { 1 }\n")
+    _settle(new)  # backdated: only the re-listing can see it, not the racy rule
+    assert cache_key(root, inputs) != before
+
+
+def test_a_file_appearing_at_a_probed_candidate_moves_the_key(tmp_path, fresh):
+    """The walk probes base candidates with is_file(); one that appears later
+    joins the closure, so the key must move although no read list held it."""
+    root, inputs = _tree(tmp_path)
+    before = cache_key(root, inputs)
+    _settle_tree(root, inputs)
+    assert cache_key(root, inputs) == before
+    # main.rvl names "./dep.rvl"; with the stdlib's parent as the only base,
+    # tmp_path/dep.rvl was probed and missing when the memo was built.
+    stray = tmp_path / "dep.rvl"
+    assert not stray.exists()
+    stray.write_text("fn f() -> Int { 9 }\n")
+    _settle(stray)
+    assert cache_key(root, inputs) != before
+
+
+def test_an_mtime_preserving_edit_inside_the_racy_window_is_still_seen(
+        tmp_path, fresh):
+    """Same size, mtime restored: the stat signature cannot see the edit, so
+    only the racy window (the file was written within RACY_NS of the read)
+    forces the re-read that catches it."""
+    root, inputs = _tree(tmp_path)
+    dep = root.parent / "dep.rvl"
+    before = cache_key(root, inputs)
+    _settle_tree(root, inputs, skip={dep})
+    assert cache_key(root, inputs) == before  # dep is racy: recompute, re-memo
+    frozen = dep.stat()
+    original = dep.read_text(encoding="utf-8")
+    edited = original.replace("{ 2 }", "{ 5 }")
+    assert len(edited) == len(original)
+    dep.write_text(edited, encoding="utf-8")
+    os.utime(dep, ns=(frozen.st_atime_ns, frozen.st_mtime_ns))
+    assert dep.stat().st_size == frozen.st_size
+    assert cache_key(root, inputs) != before
