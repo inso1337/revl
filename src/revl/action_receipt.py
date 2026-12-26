@@ -837,23 +837,27 @@ def _keyring(keys: Any) -> dict:
     return out
 
 
-def verify_receipt(receipt: Any, keys: Any) -> Verdict:
+def verify_receipt(receipt: Any, keys: Any, *, _ring: dict | None = None) -> Verdict:
     """Check one sealed receipt against a key or key set. Fail-closed.
 
     See :func:`_verify_receipt` for the checks. This wrapper is what makes the
     module's contract hold against a hostile document: a refusal message that
     cannot be built (a huge int, a cycle, a value with no canonical spelling)
     is a refusal, never an exception escaping the verifier.
+
+    `_ring` is internal: the chain verifier passes the ring `_check_chain_key`
+    already normalized, so per-receipt verification does not re-fingerprint
+    every key (issue #4409, PERF-60). Anyone else passes raw keys.
     """
     try:
-        return _verify_receipt(receipt, keys)
+        return _verify_receipt(receipt, keys, _ring=_ring)
     except (ValueError, TypeError, RecursionError):
         return Verdict(False, "envelope",
                        "the receipt cannot be read: a member has no bounded "
                        "printable form")
 
 
-def _verify_receipt(receipt: Any, keys: Any) -> Verdict:
+def _verify_receipt(receipt: Any, keys: Any, *, _ring: dict | None = None) -> Verdict:
     """Check one sealed receipt against a key or key set. Fail-closed.
 
     Order: the record and its signature first, because a tampered member must
@@ -869,10 +873,13 @@ def _verify_receipt(receipt: Any, keys: Any) -> Verdict:
     if not isinstance(claimed, str) or not _HEX64.match(claimed):
         return Verdict(False, "signature",
                        f"the signature is not an {SIGN_ALG} tag ({claimed!r})")
-    try:
-        ring = _keyring(keys)
-    except (TypeError, ValueError) as error:
-        return Verdict(False, "key-unknown", str(error))
+    if _ring is not None:
+        ring = _ring
+    else:
+        try:
+            ring = _keyring(keys)
+        except (TypeError, ValueError) as error:
+            return Verdict(False, "key-unknown", str(error))
     kid = receipt.get("key_id")
     if not isinstance(kid, str) or kid not in ring:
         return Verdict(False, "key-unknown",
@@ -1052,7 +1059,9 @@ def _check_chain_receipts(document: Any, ring: dict) -> Optional[Verdict]:
     receipts = document.get("receipts")
     previous = None
     for index, receipt in enumerate(receipts):
-        checked = verify_receipt(receipt, ring)
+        # the ring _check_chain_key normalized is passed through, so each
+        # receipt is verified without re-fingerprinting every key (issue #4409)
+        checked = verify_receipt(receipt, ring, _ring=ring)
         if not checked.ok:
             return Verdict(False, checked.link,
                            f"receipt {index}: {checked.reason}")
