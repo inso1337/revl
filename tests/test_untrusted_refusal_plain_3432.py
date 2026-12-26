@@ -66,6 +66,7 @@ AUTHOR_FACING = [
     (taint, "_refuse_retention"),            # a kept value stored past its date
     (taint, "_check_model_ceiling"),         # private data to a far model
     (taint, "_check_model_reach"),           # a model the action does not list
+    (lower, "_raise_no_builtin_method"),     # a method outside the surface
     (lower, "_codec_refusal"),               # `decode`/`encode` of a type JSON cannot hold
     (lower, "_refuse_codec_word"),           # `encode (x)`: the form read as a name
 ]

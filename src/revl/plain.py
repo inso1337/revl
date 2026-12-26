@@ -53,6 +53,9 @@ PLAIN: dict[str, dict[str, str]] = {
                    "running: give your component a new name.",
     },
     "T1": {
+        "near": "`{name}` is not a method here: write {fix} instead.",
+        "method": "`{name}` is not a method here: call a function as `f(x)` "
+                  "instead.",
         "codec_error": "`{name}` gives back a `DecodeError` when the value "
                        "does not fit, and that type is not imported here: add "
                        "`DecodeError` to the `use` of `stdlib/json.rvl`.",
