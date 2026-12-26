@@ -5847,11 +5847,18 @@ _SOURCE_INPUT = {
                "description": "inline .rvl source (use this for a generated component; "
                               "it is never written to disk)"},
     "files": {"type": "array", "items": {"type": "string"},
-              "description": "paths to .rvl files (alternative to `source`)"},
+              "description": "paths to .rvl files compiled together in this order, "
+                             "sharing one namespace as `revl compile a.rvl b.rvl` "
+                             "does (alternative to `source`). A path that is also "
+                             "a key of `modules` compiles that in-memory text, so "
+                             "several files compiled together without `use` can be "
+                             "checked before any of them is written to disk"},
     "modules": {"type": "object",
-                "description": "in-memory sources for `use` imports, keyed by the path "
-                               "the import names — so a multi-module candidate can be "
-                               "checked and loaded without touching the filesystem"},
+                "description": "in-memory sources keyed by path: the text of a `use` "
+                               "import, keyed by the path the import names, or of a "
+                               "`files` entry, keyed by that entry — so a multi-file "
+                               "candidate can be checked and loaded without touching "
+                               "the filesystem"},
 }
 
 TOOLS = [
