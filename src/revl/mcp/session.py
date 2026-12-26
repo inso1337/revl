@@ -2365,11 +2365,7 @@ class Session:
                 f"{summarize_holes(open_holes)}. A hole has a type and no "
                 f"implementation, so it may never enter a running composition; "
                 f"`revl_check` lists them (docs/holes.md)")
-        self._enforce_environment_contract(ir, config)
-        # issue #3484: a host table for a row's component is a value change to
-        # that row (426 §3.1 level 3), typed and recorded in the rows IR, so
-        # what the manifest and the audit report is what runs
-        ir = _configure_rows_from_host(ir, config)
+        ir = self._admit_host_config(ir, config)
         self._enforce_sandbox(ir)
         self._enforce_evidence(ir)
         # item 246, Slice 2: the policy-owned `requires approval` gate. A component
@@ -2739,6 +2735,15 @@ class Session:
         error = first_error(approval_admission(self.sandbox, ir))
         if error is not None:
             raise SessionError(str(error).split("\n")[0])
+
+    def _admit_host_config(self, ir: dict, config: dict | None) -> dict:
+        """`ir` with the host's config table checked and folded in. Recovery
+        replaces it: it boots with the table the crashed run booted with."""
+        self._enforce_environment_contract(ir, config)
+        # issue #3484: a host table for a row's component is a value change to
+        # that row (426 §3.1 level 3), typed and recorded in the rows IR, so
+        # what the manifest and the audit report is what runs
+        return _configure_rows_from_host(ir, config)
 
     def _enforce_environment_contract(self, ir: dict, config: dict | None) -> None:
         """Item 350: the `boot` component's environment contract, checked at the
