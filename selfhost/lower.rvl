@@ -35284,6 +35284,79 @@ fn own_gen_arms_drop(arms: List[ArmN], i: Int, st: Map[Str, Int]) -> Map[Str, In
   return own_gen_arms_drop(arms, i + 1, own_dropvars(arms[i].body, st))
 }
 
+// ------------------------------------------------------- the unmodelled step
+//
+// `ownership.py`'s `_kill_subtree`, ported: the fallback for a statement shape
+// the walker does not model — an `assert`, an expression statement, a
+// destructure — forgets every name reachable from it, bound or read, blind to
+// the retention summary ("an unmodelled shape gets no benefit of the doubt").
+// It pops every `name`/`bind`/`rest`/`names` key at every depth, so a field
+// name and a record field's name go too, and a write whose name was forgotten
+// takes NO marker (`_apply` pops `unique` for a None level). Gensing the
+// statement with the summary instead — the old reading of the "other" branch —
+// kept a name alive through an `assert` occurrence, so the reassignment after
+// it was stamped `unique` where the reference stamps nothing (issue #4277).
+fn own_kill(e: Expr, st: Map[Str, Int]) -> Map[Str, Int] {
+  return match e {
+    Var(n)      => st.remove(n),
+    Bin(b)      => own_kill(b.r, own_kill(b.l, st)),
+    Un(u)       => own_kill(u.e, st),
+    Emit(u)     => own_kill(u.e, st),
+    Call(c)     => own_kill_args(c.args, 0, own_kill(c.target, st)),
+    Field(f)    => own_kill(f.target, st.remove(f.name)),
+    OptField(f) => own_kill(f.target, st.remove(f.name)),
+    OptCall(o)  => own_kill_args(o.args, 0, own_kill(o.target, st.remove(o.name))),
+    Index(x)    => own_kill(x.idx, own_kill(x.target, st)),
+    If(f)       => own_kill(f.els, own_kill(f.then_, own_kill(f.cond, st))),
+    Rec(r)      => own_kill_inits(r.fields, 0, st),
+    Lst(l)      => own_kill_args(l.items, 0, st),
+    Arrow(a)    => own_kill(a.body, own_drop_params(a.params, 0, st)),
+    Match(m)    => own_kill_match(m, st),
+    Templ(t)    => own_kill_parts(t.parts, 0, st),
+    RecUpd(r)   => own_kill_inits(r.upds, 0, own_kill(r.base, st)),
+    Decode(d)   => own_kill(d.e, st),
+    Encode(u)   => own_kill(u.e, st),
+    _           => st,
+  }
+}
+fn own_kill_args(args: List[Expr], i: Int, st: Map[Str, Int]) -> Map[Str, Int] {
+  if (i >= args.length()) { return st }
+  return own_kill_args(args, i + 1, own_kill(args[i], st))
+}
+fn own_kill_inits(fields: List[InitN], i: Int, st: Map[Str, Int]) -> Map[Str, Int] {
+  if (i >= fields.length()) { return st }
+  return own_kill_inits(fields, i + 1, own_kill(fields[i].value, st.remove(fields[i].name)))
+}
+fn own_kill_parts(parts: List[PartN], i: Int, st: Map[Str, Int]) -> Map[Str, Int] {
+  if (i >= parts.length()) { return st }
+  return own_kill_parts(parts, i + 1, own_kill(parts[i].e, st))
+}
+fn own_kill_match(m: MatchN, st: Map[Str, Int]) -> Map[Str, Int] {
+  return own_kill_arms(m.arms, 0, own_kill(m.scrut, own_drop_arm_binds(m.arms, 0, st)))
+}
+fn own_kill_arms(arms: List[ArmN], i: Int, st: Map[Str, Int]) -> Map[Str, Int] {
+  if (i >= arms.length()) { return st }
+  let a = arms[i]
+  var s = own_kill(a.body, own_kill(a.blkTail, st))
+  var j = 0
+  while (j < a.blk.length()) {
+    s = own_kill(a.blk[j].value, s.remove(a.blk[j].name))
+    j += 1
+  }
+  return own_kill_arms(arms, i + 1, s)
+}
+// The step wrapper: the names a destructuring step BINDS go too (`names` in
+// `_kill_subtree`, `bind` in `_step_let_pattern`).
+fn own_kill_step(s: OStep, st: Map[Str, Int]) -> Map[Str, Int] {
+  var out = own_kill(s.value, st)
+  var i = 0
+  while (i < s.binds.length()) {
+    out = out.remove(s.binds[i])
+    i += 1
+  }
+  return out
+}
+
 // The write-shape assign gens its ARGUMENTS (evaluated before the write) and never
 // its receiver `var` — the receiver IS the write, not a second reader.
 fn own_gen_writeargs(value: Expr, st: Map[Str, Int], sm: Map[Str, Str]) -> Map[Str, Int] {
@@ -35388,8 +35461,9 @@ fn own_stmt(s: OStep, st: WSt, a: WAcc, sm: Map[Str, Str]) -> WalkR {
     let m1 = own_gen(s.value, true, st.m, sm).remove(s.forBind)
     return own_loop(s.body, m1, NullLit, false, a, sm)
   }
-  // "other" — an unmodelled statement kills every name it mentions.
-  return { st: own_alive(own_gen(s.value, true, st.m, sm)), a: a }
+  // "other" — an unmodelled statement kills every name it mentions, blind to
+  // the retention summary (`own_kill_step`, issue #4277).
+  return { st: own_alive(own_kill_step(s, st.m)), a: a }
 }
 
 // Fixpoint over the back edge. The lattice is finite (three levels per name, and

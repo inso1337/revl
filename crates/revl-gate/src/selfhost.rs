@@ -35534,6 +35534,79 @@ fn own_gen_arms_drop(arms: &[ArmN], i: i64, st: std::collections::HashMap<String
     return own_gen_arms_drop(arms, (i).checked_add(1i64).expect("revl: Int overflow"), own_dropvars((arms)[(i) as usize].body.clone(), st));
 }
 
+fn own_kill(e: Expr, st: std::collections::HashMap<String, i64>) -> std::collections::HashMap<String, i64> {
+    return match e {
+    Expr::Var(n) => { let mut c = st.clone(); c.remove(&n); c },
+    Expr::Bin(b) => { let b = *b; own_kill(b.r.clone(), own_kill(b.l.clone(), st.clone())) },
+    Expr::Un(u) => { let u = *u; own_kill(u.e.clone(), st.clone()) },
+    Expr::Emit(u) => { let u = *u; own_kill(u.e.clone(), st.clone()) },
+    Expr::Call(c) => { let c = *c; own_kill_args(&c.args, 0i64, own_kill(c.target.clone(), st.clone())) },
+    Expr::Field(f) => { let f = *f; own_kill(f.target.clone(), { let mut c = st.clone(); c.remove(&f.name); c }) },
+    Expr::OptField(f) => { let f = *f; own_kill(f.target.clone(), { let mut c = st.clone(); c.remove(&f.name); c }) },
+    Expr::OptCall(o) => { let o = *o; own_kill_args(&o.args, 0i64, own_kill(o.target.clone(), { let mut c = st.clone(); c.remove(&o.name); c })) },
+    Expr::Index(x) => { let x = *x; own_kill(x.idx.clone(), own_kill(x.target.clone(), st.clone())) },
+    Expr::If(f) => { let f = *f; own_kill(f.els.clone(), own_kill(f.then_.clone(), own_kill(f.cond.clone(), st.clone()))) },
+    Expr::Rec(r) => own_kill_inits(&r.fields, 0i64, st.clone()),
+    Expr::Lst(l) => own_kill_args(&l.items, 0i64, st.clone()),
+    Expr::Arrow(a) => { let a = *a; own_kill(a.body.clone(), own_drop_params(&a.params, 0i64, st.clone())) },
+    Expr::Match(m) => { let m = *m; own_kill_match(m, st.clone()) },
+    Expr::Templ(t) => own_kill_parts(&t.parts, 0i64, st.clone()),
+    Expr::RecUpd(r) => { let r = *r; own_kill_inits(&r.upds, 0i64, own_kill(r.base.clone(), st.clone())) },
+    Expr::Decode(d) => { let d = *d; own_kill(d.e, st.clone()) },
+    Expr::Encode(u) => { let u = *u; own_kill(u.e.clone(), st.clone()) },
+    _ => st,
+};
+}
+
+fn own_kill_args(args: &[Expr], i: i64, st: std::collections::HashMap<String, i64>) -> std::collections::HashMap<String, i64> {
+    if (i >= args.revl_length()) {
+        return st;
+    }
+    return own_kill_args(args, (i).checked_add(1i64).expect("revl: Int overflow"), own_kill((args)[(i) as usize].clone(), st));
+}
+
+fn own_kill_inits(fields: &[InitN], i: i64, st: std::collections::HashMap<String, i64>) -> std::collections::HashMap<String, i64> {
+    if (i >= fields.revl_length()) {
+        return st;
+    }
+    return own_kill_inits(fields, (i).checked_add(1i64).expect("revl: Int overflow"), own_kill((fields)[(i) as usize].value.clone(), { let mut c = st.clone(); c.remove(&(fields)[(i) as usize].name); c }));
+}
+
+fn own_kill_parts(parts: &[PartN], i: i64, st: std::collections::HashMap<String, i64>) -> std::collections::HashMap<String, i64> {
+    if (i >= parts.revl_length()) {
+        return st;
+    }
+    return own_kill_parts(parts, (i).checked_add(1i64).expect("revl: Int overflow"), own_kill((parts)[(i) as usize].e.clone(), st));
+}
+
+fn own_kill_match(m: MatchN, st: std::collections::HashMap<String, i64>) -> std::collections::HashMap<String, i64> {
+    return own_kill_arms(&m.arms, 0i64, own_kill(m.scrut.clone(), own_drop_arm_binds(&m.arms, 0i64, st)));
+}
+
+fn own_kill_arms(arms: &[ArmN], i: i64, st: std::collections::HashMap<String, i64>) -> std::collections::HashMap<String, i64> {
+    if (i >= arms.revl_length()) {
+        return st;
+    }
+    let a = (arms)[(i) as usize].clone();
+    let mut s = own_kill(a.body.clone(), own_kill(a.blkTail.clone(), st.clone()));
+    let mut j = 0i64;
+    while (j < a.blk.revl_length()) {
+        s = own_kill((a.blk)[(j) as usize].value.clone(), { let mut c = s.clone(); c.remove(&(a.blk)[(j) as usize].name); c });
+        j = (j).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return own_kill_arms(arms, (i).checked_add(1i64).expect("revl: Int overflow"), s);
+}
+
+fn own_kill_step(s: OStep, st: std::collections::HashMap<String, i64>) -> std::collections::HashMap<String, i64> {
+    let mut out = own_kill(s.value.clone(), st.clone());
+    let mut i = 0i64;
+    while (i < s.binds.revl_length()) {
+        out.remove(&(s.binds)[(i) as usize].clone());
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return out;
+}
+
 fn own_gen_writeargs(value: Expr, st: std::collections::HashMap<String, i64>, sm: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, i64> {
     return match value {
     Expr::Call(c) => { let c = *c; own_gen_args(&c.args, 0i64, true, st.clone(), sm) },
@@ -35675,7 +35748,7 @@ fn own_stmt(s: OStep, st: WSt, a: WAcc, sm: std::collections::HashMap<String, St
         let m1 = { let mut c = own_gen(s.value.clone(), true, st.m.clone(), sm.clone()).clone(); c.remove(&s.forBind); c };
         return own_loop(&s.body, m1, Expr::NullLit, false, a, sm);
     }
-    return WalkR { st: own_alive(own_gen(s.value.clone(), true, st.m.clone(), sm)), a: a };
+    return WalkR { st: own_alive(own_kill_step(s, st.m.clone())), a: a };
 }
 
 fn own_loop(body: &[OStep], entry: std::collections::HashMap<String, i64>, cond: Expr, hasCond: bool, a: WAcc, sm: std::collections::HashMap<String, String>) -> WalkR {
