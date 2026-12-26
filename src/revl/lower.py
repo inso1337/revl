@@ -9318,6 +9318,80 @@ def _validate_default_params(program: Program, types: dict,
                                f"default for parameter `{p.name}`", p.type, dt)
 
 
+def _skip_cond_callees(node, out: set) -> None:
+    """Collect the name of every var-headed CALL anywhere inside a `skip when`
+    condition (issue #3449, PR #4241 review concern 2: the condition must be
+    pure, so `_validate_test_skip_conditions` refuses an effectful callee in
+    it).
+
+    This is a COMPLETE walk over every child node, unlike
+    `_default_expr_callees` (the item-187 walker this is modelled on), which
+    does not descend into arrow bodies, match arms or block arms: an
+    effectful call hidden in `(n => send(n))(1)` or `match 1 { _ => send(1) }`
+    would otherwise run from a condition the author reads as a plain Bool
+    check. Only var-headed call callees are collected, because an effectful
+    operation is always a named extern/fn; the collection is syntactic, so an
+    arrow body that is never called is still refused, which is the right
+    reading of a purity claim. The walk follows the generic
+    `dataclasses.fields` pattern `_codec_secret_reads` uses, so a node type
+    added tomorrow cannot open a new hiding place silently.
+    """
+    if isinstance(node, (list, tuple)):
+        for item in node:
+            _skip_cond_callees(item, out)
+        return
+    if not dataclasses.is_dataclass(node) or isinstance(node, type):
+        return
+    if isinstance(node, ExprCall) and isinstance(node.callee, ExprVar):
+        out.add(node.callee.name)
+    for field in dataclasses.fields(node):
+        _skip_cond_callees(getattr(node, field.name, None), out)
+
+
+def _validate_test_skip_conditions(program: Program, types: dict,
+                                   emitting_fns: set) -> None:
+    """issue #3449 (PR #4241 design-alignment review, concern 2): a `skip when
+    <expr>` condition must be PURE: the design doc specifies `skip when <pure
+    Bool expr>` and the review asks that the condition be evaluated in a
+    restricted context, so a skip condition cannot itself perform side effects
+    or be used to exfiltrate.
+
+    The parser reads the condition with `pure_expr()` and `_lower_test_skip`
+    type-checks it as `Bool`, but `pure_expr()` is the full expression ladder
+    and still parses CALLS, so the effect-freedom is enforced here, with the
+    same mechanism as the item-187 default-parameter check above: collect the
+    var-headed callees the condition reaches (an effectful operation is
+    always a named extern/fn) and refuse any that is an effectful extern (a
+    non-`pure` classification) or an emitting fn. Checked once the emission
+    fixed point is known, beside `_validate_default_params`.
+    """
+    effectful = {ext.name for ext in program.externs
+                 if ext.classification != "pure"} | set(emitting_fns or ())
+    for decl in program.tests:
+        skip = getattr(decl, "skip", None)
+        if not skip:
+            continue
+        cond, _reason = skip
+        if cond is None:
+            continue
+        # a test merged in from an imported module carries its own file
+        # (roadmap 312's rule, as `_lower_tests` applies it)
+        decl_file = program.decl_files.get(id(decl), program.filename)
+        reached: set = set()
+        _skip_cond_callees(cond, reached)
+        bad = sorted(reached & effectful)
+        if bad:
+            raise RevlError(
+                decl_file, getattr(cond, "line", decl.line),
+                f"`skip when` condition of test `{decl.name}` calls `{bad[0]}`, "
+                "which is effectful",
+                hint="a skip condition must be a pure Bool expression: it is "
+                     "evaluated before the test body on every run, and an "
+                     "effect there would be invisible in the source",
+                code="G6", category="purity",
+            )
+
+
 def _component_header_stub(comp: ComponentDecl, filename: str) -> dict:
     """A header-only placeholder for a component whose BODY lowering aborted
     (item 386, Stage 1, Change 1 — the soundness fix).
@@ -10519,6 +10593,10 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
         # here, once the emission fixed point is known, so an effectful default is
         # refused before any call site expands it.
         _validate_default_params(program, types, emitting_fns)
+
+        # issue #3449: a `skip when` condition must be pure, same mechanism and
+        # same point in the pipeline (PR #4241 design-alignment review).
+        _validate_test_skip_conditions(program, types, emitting_fns)
 
         # phase-2 async coloring (docs/design/async-extern.md §3): the async twin
         # of the emission fixed point above. Seed = async externs; a module `fn`

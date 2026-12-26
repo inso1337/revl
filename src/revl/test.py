@@ -496,6 +496,12 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
     backend_dir = str(BACKENDS / "python")
     if backend_dir not in sys.path:
         sys.path.insert(0, backend_dir)
+    # issue #3449: the skip sentinel is the shared runtime's `_RevlSkip` class
+    # (backends/python/runtime.py, stdlib-only), caught by isinstance below:
+    # the same module object the emitted module imports it from, so one class
+    # identity per process. Imported here, after the path insert, lazily like
+    # the fault helpers.
+    from runtime import _RevlSkip as _SkipSentinel  # noqa: PLC0415
     from .fault import prop_units, roundtrip_units  # noqa: PLC0415 — no cordis to find them
 
     prop_entries = prop_units(ir)
@@ -563,15 +569,19 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
             failures += 1
             detail = str(error).strip() or "assertion failed"
             status = "fail"
+        except _SkipSentinel as error:
+            # issue #3449: a `skip` modifier fired before the body ran. Caught
+            # by isinstance against the shared runtime's sentinel class, not by
+            # a marker attribute: only the genuine sentinel skips, so a real
+            # failure can never be masked as a skip (the review concern on
+            # PR #4241: an arbitrary exception carrying a `_revl_skip`
+            # attribute used to read as a skip here).
+            detail = str(error)
+            status = "skip"
         except Exception as error:  # noqa: BLE001 — the runner reports every failure
-            if getattr(error, "_revl_skip", False):
-                # issue #3449: a `skip` modifier fired before the body ran
-                detail = str(error)
-                status = "skip"
-            else:
-                failures += 1
-                detail = f"{type(error).__name__}: {error}"
-                status = "fail"
+            failures += 1
+            detail = f"{type(error).__name__}: {error}"
+            status = "fail"
         else:
             detail = None
             status = "pass"
@@ -679,6 +689,19 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
     summary.append(f"{len(collected_tests(ir))} collected")
     if failures:
         return ("fail", "; ".join(summary))
+    if skipped and ran_total == 0:
+        # issue #3449 skip-masking guard (PR #4241 review concern 1): every
+        # test was skipped, so NO test body ran anywhere in this run, and a
+        # green verdict would then prove nothing while hiding whatever the
+        # skipped bodies would have shown. `skip` must not become a way to
+        # make a red suite green, so the degenerate all-skipped run fails
+        # loudly instead of passing. A mixed run (at least one body ran)
+        # keeps the design doc's exit 0; the skipped count stays surfaced in
+        # the summary and in --report json/tap either way.
+        return ("fail", "; ".join(summary)
+                + f"; all {skipped} test(s) were skipped and no test body ran: "
+                  "a suite that executes nothing cannot pass (skip-masking "
+                  "guard, issue #3449); unskip at least one test or remove it")
     return ("pass", "; ".join(summary))
 
 
