@@ -1047,6 +1047,8 @@ def test_the_frontier_mirror_matches_the_rust(census):
     if tables["builtins"]:
         name = tables["builtins"][0]
         assert scan(f"fn f(x: Str) -> Bool {{ return x.{name}() }}") is not None
+        # and with a `//`-carrying string before it on the same line (#4797)
+        assert scan(f"fn f() -> Int {{ let s = '//' return x.{name}() }}") is not None
     # an oversized source is a gap (`an_oversized_source_is_a_gap`)
     assert scan("x" * (262145)) is not None
     # and so is one with too many items at a single bracket level
@@ -1089,6 +1091,24 @@ def test_the_frontier_mirror_matches_the_rust(census):
         assert scan(f'fn f() -> Str {{ return "a\\"{root}.drag\\"" }}') is None
         assert scan(f'fn f() -> Str {{ return "a\\{root}.drag" }}') is None
         assert scan(f'fn f() -> Str {{ return "a\\"" }} {ext}\n') is not None
+        # issue #4797 follow-up: a `//` inside a string form is text, not a
+        # comment — the old scan blanked from it to end-of-line and hid real
+        # code on the same line (`frontier.rs`'s
+        # `a_slash_slash_inside_a_string_cannot_hide_a_gap`)
+        for src in (
+            f"fn f() -> Int {{ let s = '//' return {root}.drag }}",
+            f"fn f() -> Int {{ let s = '''//''' return {root}.drag }}",
+            f"fn f() -> Int {{ let s = `//` return {root}.drag }}",
+            f'fn f() -> Int {{ let s = "//" return {root}.drag }}',
+            f'fn f() -> Int {{ let s = """//""" return {root}.drag }}',
+            f"extern fn h() -> Int = @py {{ return '//' }} return {root}.drag",
+            f'fn f() -> Str {{ return `a${{g("//")}}b` }} return {root}.drag',
+        ):
+            assert scan(src) is not None, src
+        # the name inside such a string is still string content, and a real
+        # trailing comment still blanks to end-of-line
+        assert scan(f"fn f() -> Int {{ let s = '// {root}.drag' return 1 }}") is None
+        assert scan(f"fn f() -> Int {{ return 1 }} // {root}.drag") is None
 
 
 def test_the_frontier_scan_agrees_with_the_reference_lexer(census):
@@ -1190,6 +1210,21 @@ def test_the_frontier_scan_agrees_with_the_reference_lexer(census):
         # a `'` in an interpolation body makes the reference capture it raw;
         # the frontier keeps that body scanned too
         (f"fn f() -> Str {{ return `a${{g('{root}.drag')}}b` }}", True, "raw-body"),
+        # issue #4797 follow-up: a `//` inside a string form is text, not a
+        # comment. The old scan blanked from it to end-of-line, hiding real
+        # code on the same line; the reference lexes the name after the form
+        # as code, so the frontier must see it.
+        (f"fn f() -> Int {{ let s = '//' return {root}.drag }}", True, "code"),
+        (f"fn f() -> Int {{ let s = '''//''' return {root}.drag }}", True, "code"),
+        (f"fn f() -> Int {{ let s = `//` return {root}.drag }}", True, "code"),
+        (f'fn f() -> Int {{ let s = "//" return {root}.drag }}', True, "code"),
+        (f'fn f() -> Int {{ let s = """//""" return {root}.drag }}', True, "code"),
+        (f"extern fn h() -> Int = @py {{ return '//' }} return {root}.drag", True, "code"),
+        (f'fn f() -> Str {{ return `a${{g("//")}}b` }} return {root}.drag', True, "code"),
+        # the name inside such a string is still string content
+        (f"fn f() -> Int {{ let s = '// {root}.drag' return 1 }}", False, "string"),
+        # a real trailing comment still blanks to end-of-line
+        (f"fn f() -> Int {{ return 1 }} // {root}.drag", False, "comment"),
     ]
     for src, want_gap, where in cases:
         toks = ref.lex(src, "<differential>")  # must lex cleanly
@@ -1199,7 +1234,7 @@ def test_the_frontier_scan_agrees_with_the_reference_lexer(census):
             assert in_string(toks) and not in_code(toks), src
         elif where == "comment":
             assert not in_code(toks) and not in_string(toks), src
-            assert any(line.lstrip().startswith("//") and root in line
+            assert any("//" in line and root in line.split("//", 1)[1]
                        for line in src.splitlines()), src
         elif where == "template-text":
             assert in_template_text(toks) and not in_code(toks), src
