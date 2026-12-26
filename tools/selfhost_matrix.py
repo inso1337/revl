@@ -182,6 +182,16 @@ def _first_line(exc: BaseException) -> str:
     return line.replace(str(ROOT) + "/", "")
 
 
+def emitted_size(code: str | dict[str, str]) -> int:
+    """The length of the text one `emit` returned, summed over its files.
+
+    wasm returns a map from file name to text; every other tier returns the text.
+    """
+    if isinstance(code, dict):
+        return sum(len(text) for text in code.values())
+    return len(code)
+
+
 def measure() -> dict:
     """Compile every self-host file once, then hand its IR to every tier."""
     import conformance  # noqa: PLC0415
@@ -205,7 +215,7 @@ def measure() -> dict:
             emitter = conformance.emitter(tier)
             try:
                 code = emitter.emit(irs[name])
-                cells[name][tier] = {"kind": OK, "bytes": len(code)}
+                cells[name][tier] = {"kind": OK, "bytes": emitted_size(code)}
             except Exception as exc:  # noqa: BLE001, any refusal is the datum
                 deliberate = isinstance(exc, getattr(emitter, "EmitError", ()))
                 cells[name][tier] = {

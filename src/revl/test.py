@@ -159,6 +159,24 @@ def _emitter(backend: str) -> types.ModuleType:
     return backend_emit_module(backend, root=BACKENDS)
 
 
+def _emit_cached(backend: str, ir: dict, **kwargs):
+    """`_emitter(backend).emit(ir, **kwargs)` with the emitted module kept in
+    the compile cache (issue #3508 item 3): when the same IR was already
+    emitted on this tier under an unchanged emitter, the source is read back
+    instead of emitted again. Refusals raise exactly as `emit` raises them,
+    and a result that is not JSON text is emitted fresh every call."""
+    from .compile_cache import emitted_key, lookup_emitted, note_emitted  # noqa: PLC0415
+
+    key = emitted_key(backend, ir, kwargs)
+    if key is not None:
+        cached = lookup_emitted(key)
+        if cached is not None:
+            return cached
+    result = _emitter(backend).emit(ir, **kwargs)
+    note_emitted(key, result)
+    return result
+
+
 def _fault(ir: dict, module=None) -> list:
     """The document's `fault test` units (docs/fault-tests.md)."""
     from .fault import fault_units  # noqa: PLC0415 — no cordis needed to *read* them
@@ -481,7 +499,7 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
     entries: list = []
     if base_emittable:
         try:
-            source = emit.emit(ir)
+            source = _emit_cached("python", ir)
         except refusals(emit) as error:
             # issue #1393. The five non-py runners below already report an emit
             # refusal as a tier failure; this one did not, so the same refusal
@@ -776,7 +794,7 @@ def _ts_foreground(argv: list, cwd: Path, timeout: int,
             process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE, text=True,
                                        encoding="utf-8", errors="surrogateescape",
-                                       start_new_session=True, env=env)
+                                       env=env, **_ts_group_spawn_kwargs())
             stdout, stderr = process.communicate(timeout=timeout)
         except BaseException:
             # Any exit from the wait (the bound, a signal, ...) must take the
@@ -795,14 +813,48 @@ def _ts_foreground(argv: list, cwd: Path, timeout: int,
     return _captured(list(argv), process.returncode, stdout, stderr)
 
 
+def _ts_group_spawn_kwargs() -> dict:
+    """Popen kwargs that make the child the root of a group that can be stopped.
+
+    POSIX: its own session, so its pid is the group id. Windows has no
+    sessions or `os.killpg`: a new process group instead, and the tree is
+    ended with `taskkill /T` (see `_ts_signal_group`).
+    """
+    if hasattr(os, "killpg"):
+        return {"start_new_session": True}
+    return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+
+
+def _ts_signal_group(process: subprocess.Popen, force: bool) -> None:
+    """End the child's process tree: SIGTERM or SIGKILL to the POSIX group,
+    `taskkill /T` (plus `/F` when forced) to the tree on Windows. Raises
+    OSError when it cannot signal; the caller falls back to the child alone."""
+    if hasattr(os, "killpg"):
+        os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
+        return
+    command = ["taskkill", "/T", "/PID", str(process.pid)]
+    if force:
+        command.insert(1, "/F")
+    done = subprocess.run(command, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, check=False, text=True,
+                          encoding="utf-8", errors="surrogateescape")
+    if force and done.returncode != 0:
+        # e.g. access denied: let the caller end the leader directly so the
+        # final `communicate()` cannot block on a child taskkill left alive.
+        raise OSError(f"taskkill /F /T exited {done.returncode}")
+
+
 def _ts_stop_group(process: subprocess.Popen, grace: int) -> None:
     """SIGTERM the child's group, then SIGKILL whatever is left after `grace`.
 
     The SIGKILL is sent even when the leader exited in time: a vitest fork
     worker can outlive its parent (issue #2229), and the group id still names it.
+    On Windows the same two steps are `taskkill /T` then `taskkill /T /F`;
+    taskkill without /F usually cannot stop a windowless node, so a Windows
+    bound waits out the grace before the forced step.
     """
     try:
-        os.killpg(process.pid, signal.SIGTERM)
+        _ts_signal_group(process, force=False)
     except OSError:
         process.terminate()
     try:
@@ -810,7 +862,7 @@ def _ts_stop_group(process: subprocess.Popen, grace: int) -> None:
     except subprocess.TimeoutExpired:
         pass
     try:
-        os.killpg(process.pid, signal.SIGKILL)
+        _ts_signal_group(process, force=True)
     except OSError:
         if process.poll() is None:
             process.kill()
@@ -904,8 +956,9 @@ def run_ts(ir: dict) -> tuple[str, str]:
         # that no selected test reaches — the py tier runs the same selection
         # — so the emitter stubs those instead of refusing the whole module;
         # an extern a selected test DOES reach still refuses at emit time.
-        source = _emitter("typescript").emit(
-            _without_fault_tests(ir), runtime_import="../../runtime.ts",
+        source = _emit_cached(
+            "typescript", _without_fault_tests(ir),
+            runtime_import="../../runtime.ts",
             tolerate_unreached_externs=True)
     except Exception as error:  # noqa: BLE001 — an emit refusal is a tier failure
         return ("fail", f"emitter refused: {error}")
@@ -1022,7 +1075,7 @@ def run_rust(ir: dict) -> tuple[str, str]:
     note = _fault_note(ir, "rust")
     try:
         emit = _emitter("rust")
-        source = emit.emit(_without_fault_tests(ir))
+        source = _emit_cached("rust", _without_fault_tests(ir))
         cargo_toml = emit.cargo_toml("revl_test")
     except Exception as error:  # noqa: BLE001 — an emit refusal is a tier failure
         return ("fail", f"emitter refused: {error}")
@@ -1106,8 +1159,7 @@ def run_go(ir: dict) -> tuple[str, str]:
         return ("skip", Absent("go not installed"))
     note = _fault_note(ir, "go")
     try:
-        emit = _emitter("go")
-        source = emit.emit(_without_fault_tests(ir))
+        source = _emit_cached("go", _without_fault_tests(ir))
         if isinstance(source, dict):  # some emitters return a file map
             source = next(iter(source.values()))
     except Exception as error:  # noqa: BLE001 — an emit refusal is a tier failure
@@ -1259,7 +1311,7 @@ def run_java(ir: dict) -> tuple[str, str]:
     javac, java = toolchain
     note = _fault_note(ir, "java")
     try:
-        source = _emitter("java").emit(_without_fault_tests(ir))
+        source = _emit_cached("java", _without_fault_tests(ir))
     except Exception as error:  # noqa: BLE001 — an emit refusal is a tier failure
         if _lifecycle_refusal(ir, error):
             return ("skip", "lifecycle tests are a documented follow-up on "
@@ -1357,7 +1409,7 @@ def _run_wasm_pure(ir: dict, wasmtime: str, note: str) -> tuple[str, str] | None
         return None
     try:
         emit = _emitter("wasm")
-        modules = emit.emit(pure_ir)
+        modules = _emit_cached("wasm", pure_ir)
         exports = emit.test_export_names(pure_tests)
     except Exception as error:  # noqa: BLE001 — an emit refusal is a tier failure
         return ("fail", f"emitter refused: {error}")
@@ -1426,8 +1478,8 @@ def _run_wasm_lifecycle(ir: dict, lifecycle: list) -> tuple[str, str]:
     modules: dict[str, str] = {}
     if runnable:
         try:
-            modules = _emitter("wasm").emit(
-                _without_lifecycle_tests(_without_fault_tests(ir)))
+            modules = _emit_cached(
+                "wasm", _without_lifecycle_tests(_without_fault_tests(ir)))
         except Exception as error:  # noqa: BLE001 — components do not lower
             for test in runnable:
                 skips.append(f"{test.get('name')!r}: its components do not lower on "

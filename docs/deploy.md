@@ -10,9 +10,11 @@ use it. The code is `src/revl/deploy.py`, the participant runner is
 The cross-machine half is partly built. A `via = ssh` target is admitted when
 it names a `host` and a pinned `known_hosts`: the bundle is staged over scp under
 that pin and the far host runs `revl deploy-admit` over ssh (§5). Any other
-machine target is refused rather than best-efforted. A committed ssh host cannot
-yet be unwound, because the runner protocol carries PREPARE and COMMIT but no
-ABORT, so a failed deploy reports that host `unresolved`, never `rolled-back`.
+machine target is refused rather than best-efforted. The runner protocol carries
+PREPARE, COMMIT and ABORT, so an ssh host that committed before a later
+participant failed is sent ABORT and reported `rolled-back-clean` once it
+returns a settlement signed with its own key. A host that cannot be reached, or
+whose reply does not verify, is reported `unresolved`, never `rolled-back`.
 There is no replicated WAL and no quorum coordinator.
 
 ## What it guarantees, and what it does not
@@ -214,14 +216,19 @@ the IR derives is refused at `policy`, so the projection stays a checked
 artifact rather than a decorative one, without ever being the thing the ceiling
 is measured against.
 
-### The Ed25519 prerequisite is recorded, not papered over
+### Cross-domain deploy needs a public key
 
-Item 127's signature is symmetric, so a verifier that can check is a verifier
-that can forge. That is fine inside one trust domain, which is exactly what
-Slice 1 is. It is not fine across domains, so a `TrustStore` that declares
-itself `cross_domain=True` under `hmac-sha256` is **refused outright** with the
-reason naming the Ed25519 upgrade. Shipping cross-domain deploy on HMAC would
-make `signer-untrusted` a fiction; refusing says so instead.
+Item 127's default signature is symmetric, so a verifier that can check is a
+verifier that can forge. That is fine inside one trust domain, which is exactly
+what Slice 1 is. Across domains the signer signs with an ECDSA key pair
+(`sign_alg = ecdsa-p256-sha256`, the `peer_identity` primitive) and the
+receiver pins only its public key (`peer_identity.PublicIdentity`). The
+algorithm is chosen by the kind of key the receiver pins, never by the record:
+a public-key verifier checks ECDSA and nothing else, so an ECDSA record
+re-labelled `hmac-sha256` is refused. A `TrustStore` that declares itself
+`cross_domain=True` but pins a shared `hmac-sha256` secret for the signer is
+**refused outright** at `signer-untrusted`, because a symmetric verifier would
+make that link a fiction.
 
 ### One canonicalisation, one key rule
 
@@ -578,9 +585,10 @@ restoring the prior generation is observable: the failed generation's
 directory unwinds to empty while the previous generation's directory is
 byte-identical.
 
-This is still the co-located case only. Two-phase commit across hosts, with
-partial failure and coordinator crash, remains undefined, and every participant
-here is the conductor's own child on one kernel.
+This is still the co-located case only: every participant here is the
+conductor's own child on one kernel. A deploy across hosts goes through `revl
+deploy` and its ssh targets (§5); a partition-safe coordinator that survives its
+own crash remains deferred.
 
 ## 5. The deploy map, and the boundary a deploy may cross
 
@@ -671,9 +679,14 @@ guarantees.
   `run_deploy`. PREPARE runs the chain verify on the far host
   (`serve_admit_request`), and COMMIT returns a load-measured signed receipt
   that the conductor compares hard (`serve_commit_request` / `request_commit`,
-  design R2). The runner protocol has no ABORT leg, so when a later participant
-  fails COMMIT, an ssh host that already committed is reported `unresolved`,
-  never `rolled-back`.
+  design R2). When a later participant fails COMMIT, the conductor writes the
+  durable abort decision and sends ABORT to each ssh host that committed, in
+  reverse commit order (`serve_abort_request` / `request_abort`). The host
+  answers with an `ABORTED` receipt signed with its own key and bound to the
+  conductor's challenge; only a receipt that verifies is reported
+  `rolled-back-clean`. A transport failure, an unsigned reply or a refusal is
+  reported `unresolved`, never `rolled-back`. The unwind chosen, and why, is
+  recorded in `docs/design/118-remote-abort.md`.
 
 ### A participant behind a container boundary
 
@@ -760,9 +773,6 @@ separate step from the deploy verdict.
 
 ## Not landed yet
 
-* an **ABORT leg for a remote host**: the runner protocol carries PREPARE and
-  COMMIT only, so a multi-host deploy that fails after an ssh host committed
-  reports that host `unresolved`, never `rolled-back`;
 * the **mTLS staging identity** (design R5); staging today rides the pinned ssh
   host key;
 * a **replicated WAL** and a quorum-durable federation decision;
@@ -770,6 +780,4 @@ separate step from the deploy verdict.
 * a **seam-carrying container target**, blocked on the per-rung seam transport
   (item 411's next sub-slice); until it lands, a container target must be
   seam-free;
-* the **Ed25519 upgrade** to `attest.py`, a hard prerequisite for the
-  cross-trust-domain deploy, refused explicitly rather than faked;
 * **hardware remote attestation** (TPM/TEE) of the loaded image.

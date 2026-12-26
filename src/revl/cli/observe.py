@@ -23,7 +23,11 @@ def _run_explain(args) -> int:
     DESIGN.md."""
     record = explain(args.code)
     if args.json:
-        print(json.dumps(record, indent=2))
+        # issue #2858: the shared answer envelope, beside every key the
+        # record carried before
+        from ..answer import cli_envelope  # noqa: PLC0415
+        print(json.dumps(cli_envelope("revl explain", record,
+                                      refusal_code="UNKNOWN_CODE"), indent=2))
         return 0 if record["ok"] else 1
     if not record["ok"]:
         print(f"error: {record['message']}", file=sys.stderr)

@@ -145,7 +145,9 @@ REQUIREMENTS = {
 #: one is the headline blocker. These gate ``plannable``: if the WAL is missing
 #: any of them, no live executor can supply it after the fact.
 MODE_RECORD_REQUIRES = {
-    "exact": ("modelDecisions", "responseText", "seedsAndClock"),
+    # item 250 Slice 3b: exact replay serves the RECORDED response and never
+    # re-samples, so a recorded seed or clock is not what makes it possible.
+    "exact": ("modelDecisions", "responseText"),
     "tool-only": ("modelDecisions", "responseText", "toolCalls"),
     "model-substitute": ("modelDecisions",),
     "counterfactual": ("modelDecisions",),
@@ -290,7 +292,11 @@ def _present_inputs(records: list, readings: list) -> dict:
     return {
         "modelDecisions": bool(_model_decisions(records)),
         "sealedEvidence": bool(verified),
-        "responseText": False,
+        # item 250 Slice 3b: met only when EVERY decision carries a verified,
+        # retained completion, because exact replay serves each crossing from
+        # the record and refuses the first one it cannot serve.
+        "responseText": bool(readings) and all(
+            r.get("verified") and r.get("fromRecord") for r in readings),
         "promptDigest": bool(content_addressed),
         "toolCalls": False,
         "seedsAndClock": False,

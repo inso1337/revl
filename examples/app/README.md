@@ -47,9 +47,11 @@ the cordis-py runtime (`sh backends/python/setup.sh`).
   only.
 - A create route behind a principal: `emit` is not allowed inside a match
   arm, so the authorized surface is read-only.
-- A first-party accessor for a principal's subject: `subject_of` is a py-only
-  extern, and the untrusted-author profile refuses it (#2951). The sqlite
-  driver is `@py` externs too, so both sqlite files run on the py tier only.
+- Other tiers: the shipped `Auth` provider has py bodies only, so the
+  authorized compositions run on the py tier. The owner is read with the
+  extern-free `auth.subject(who)` (#2951), so private_notes.rvl is admitted
+  under the untrusted-author profile when `Auth` is granted. The sqlite
+  driver is `@py` externs, so both sqlite files run on the py tier only.
 - Composing one HTTP component with a driver chosen from another file: a
   document holds one provider per key and components are not importable, so
   each sqlite file carries its own copy of the handlers, held identical by a

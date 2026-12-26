@@ -87,7 +87,7 @@
 // its module docstring. rs / go / java / wasm bodies remain Slice 2b.
 //
 // ----------------------------------------------------- the observation half
-// Six `pure` externs that only LOOK, and never mutate:
+// Six `pure` externs that only LOOK inside the jail, and never mutate:
 //   resolve_within(path) -> Result[Str, FsError]
 //       The confinement decision alone: the resolved absolute path, or the
 //       guard's own refusal. Hand the Ok path to your own host body to read.
@@ -100,6 +100,21 @@
 //   list_dir(path)       -> Result[List[DirEntry], FsError]
 //       One level of a directory, sorted by name, each entry's `EntryKind`
 //       taken from the entry itself, links never followed (issue #3979).
+//
+// Two more `pure` externs look at the filesystem as a whole, because the
+// question they answer is about the boundary rather than inside it — whether an
+// operator-granted directory is or contains the application's own state
+// directory, is inside it, is the user's home or the filesystem root, or
+// overlaps another grant. They are NOT confined to the workspace root and
+// observe identity only, never content:
+//   same_file(a, b)   -> Result[Bool, FsError]
+//   relation(a, b)    -> Result[PathRelation, FsError]
+//       Decided by file identity (device and inode) along each path's
+//       resolved ancestry, so a symlink, `/var` against `/private/var`, `..`
+//       through a link, a case-only difference on a case-insensitive volume, a
+//       bind mount and a hard link all answer correctly. A dangling link, a
+//       missing path or an unresolvable name is refused with a named `FsError`
+//       and never answered as if it were decided.
 //
 // These are the door a CONSUMER's host body uses to reach the jail. Every other
 // door is shut on purpose (396(B) jails a user ref to the user compile tree,
@@ -150,6 +165,16 @@ pub type MoveWitness = { from: Str, to: Str }
 
 // `mkdir`'s witness: the created directory.
 pub type MkdirWitness = { path: Str }
+
+// How two paths relate ON DISK, whatever the spelling: `Same` when both name
+// the same file (a symlink, `/var` against `/private/var`, a case-only
+// difference on a case-insensitive volume, a bind mount or a hard link all
+// land here), `Contains` when `a` is an ancestor directory of `b`, `Within`
+// when `b` is an ancestor directory of `a`, `Disjoint` when neither. Decided
+// by file identity (device and inode) walked along each path's resolved
+// ancestry, never by comparing resolved strings — `relation` only answers
+// `Disjoint` when both ancestries were fully walked and decided.
+pub type PathRelation = Same | Contains | Within | Disjoint
 
 // A fallible-op error. `code` is a short machine tag (`EOUTSIDE`, `ENOENT`,
 // `EEXIST`, `ENOTDIR`, `EWORKSPACE`, `EINVAL` for a name the host cannot
@@ -342,6 +367,44 @@ extern pure fn list_dir_raw(path: Str) -> Result[List[RawEntry], FsError] = @py 
         return Err(e.as_error())
     return Ok(entries)
 } = @ts ref fsListDir from "../backends/typescript/revl_fs_ts.ts"
+
+// Do `a` and `b` name the same file on disk, whatever the spelling? A pure
+// identity query, NOT confined to the workspace root — the grant check it
+// serves compares a candidate directory against the application's own state
+// directory, the user's home and the filesystem root, all outside any session
+// jail. `Ok(true)` for a symlinked spelling, `/var` against `/private/var` on
+// macOS, a case-only difference on a case-insensitive volume, a bind mount and
+// a hard link — every case a lexical comparison of resolved strings misses. A
+// dangling link, a missing path or a name that cannot be resolved is refused
+// with a named `FsError` (`ENOENT`/`ELOOP`/`EACCES`/`EINVAL`, naming the
+// caller's own spelling), never answered `Ok(false)`. Observation only: it reads
+// identity (device and inode), never content, and mutates nothing.
+pub extern pure fn same_file(a: Str, b: Str) -> Result[Bool, FsError] = @py {
+    import revl_fs_workspace as _ws
+    try:
+        return Ok(_ws.same_file_identity(a, b))
+    except _ws.FsOpError as e:
+        return Err(e.as_error())
+} = @ts ref fsSameFile from "../backends/typescript/revl_fs_ts.ts"
+
+// How `a` and `b` relate on disk: `Same`, `Contains` (`a` is an ancestor
+// directory of `b`), `Within` (`b` is an ancestor directory of `a`) or
+// `Disjoint`. Same unconfined, identity-only shape as `same_file`, decided by
+// device and inode along each path's resolved ancestry: `Disjoint` is answered
+// only when both ancestries were fully walked and decided, and a dangling link,
+// a missing path or an unresolvable name is refused with a named `FsError`
+// instead — the function never answers `Disjoint` when it could not decide.
+pub extern pure fn relation(a: Str, b: Str) -> Result[PathRelation, FsError] = @py {
+    import revl_fs_workspace as _ws
+    try:
+        rel = _ws.path_relation(a, b)
+    except _ws.FsOpError as e:
+        return Err(e.as_error())
+    if rel == "same": return Ok(Same)
+    if rel == "contains": return Ok(Contains)
+    if rel == "within": return Ok(Within)
+    return Ok(Disjoint)
+} = @ts ref fsRelation from "../backends/typescript/revl_fs_ts.ts"
 
 // ----------------------------------------------------------------- the inverses
 // Each inverse is an `acquire` extern (host-LOCAL restore/rename, non-emission

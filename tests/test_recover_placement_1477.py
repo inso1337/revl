@@ -49,58 +49,7 @@ needs_cordis = pytest.mark.skipif(
            "pinned fork with `sh backends/python/setup.sh`")
 
 
-def _host(line: str, ret: str = "None") -> str:
-    return (f"    import os\n"
-            f"    with open(os.environ['REVL_R_LOG'], 'a', encoding='utf-8') as f:\n"
-            f"        f.write({line} + chr(10))\n"
-            f"    return {ret}\n")
-
-
-#: Two processes. `desk` hosts Desk, which provides `tickets`, and Clerk, whose
-#: activation makes a compensated emission. `agent` hosts Agent, which makes a
-#: compensated emission of its own and one through `tickets`, compensated
-#: through `tickets` too, so its compensation crosses into the desk process.
-#: Then `die` SIGKILLs the whole process group (conductor and both processes)
-#: before it returns, so nothing about it crossed. Desk's activation is
-#: side-effect free: recover boots it to reach `tickets`, and booting a
-#: provider runs its activation.
-COMPOSITION = f"""
-extern emission fn file_host(t: Str) -> Str = @py {{
-{_host("'file:' + t", "'id-' + t")}}}
-extern emission fn withdraw_host(t: Str) -> Unit = @py {{
-{_host("'withdraw:' + t")}}}
-service Tickets {{
-  emission fn file(t: Str) -> Str
-  emission fn withdraw(t: Str)
-}}
-extern emission fn note(t: Str) -> Unit = @py {{
-{_host("'note:' + t")}}}
-extern pure fn offset(t: Str) -> Unit = @py {{
-{_host("'offset:' + t")}}}
-type Gone = {{ at: Str }}
-type Down = {{ code: Str }}
-extern pure fn back(g: Gone) -> Unit = @py {{
-    return None
-}}
-extern witnessed[proc] fn die() -> Result[Gone, Down] undo back(result) = @py {{
-    import os, signal
-    os.killpg(os.getpgrp(), signal.SIGKILL)
-}}
-component Clerk {{
-  emit note("clerk") compensate offset("clerk")
-}}
-component Desk provides tickets: Tickets {{
-  provide tickets {{
-    fn file(t) {{ return emit file_host(t) }}
-    fn withdraw(t) {{ emit withdraw_host(t) }}
-  }}
-}}
-component Agent requires tickets: Tickets {{
-  emit note("agent") compensate offset("agent")
-  emit tickets.file("T1") compensate tickets.withdraw("T1")
-  effect die()
-}}
-"""
+COMPOSITION = (ROOT / "tests/fixtures/py_seam/recover_desk.rvl").read_text(encoding="utf-8")
 
 PLACEMENT = """
 [processes.desk]
@@ -170,6 +119,39 @@ def _recover(state, *extra: str) -> tuple:
 def _descriptors(path: Path) -> dict:
     return {r["call"]["method"]: r for r in _records(path)
             if r.get("record") == "discharge-descriptor"}
+
+
+@needs_cordis
+@pytest.mark.parametrize("key_type, keys", [("Int", '1000: "v", 12: "v"'), ("Str", '"1000": "v", "12": "v"')])
+def test_a_descriptor_keeps_a_number_and_hides_a_text_equal_to_a_map_key(tmp_path, key_type, keys):
+    """Two py processes; `refunds.rvl` says what each argument equals. A numeric
+    key and a Str key give one result."""
+    app = (ROOT / "tests/fixtures/py_seam/refunds.rvl").read_text(encoding="utf-8")
+    assert app.count("Map[Int, Str]") == 2 and app.count('1000: "v", 12: "v"') == 1
+    (tmp_path / "app.rvl").write_text(app.replace("Map[Int, Str]", f"Map[{key_type}, Str]")
+                                      .replace('1000: "v", 12: "v"', keys), encoding="utf-8")
+    (tmp_path / "p.toml").write_text('[processes.store]\ncomponents = ["Store"]\n'
+                                     '[processes.teller]\ncomponents = ["Purse", "Teller"]\n')
+    log = tmp_path / "world.log"
+    proc = _revl(["run", "app.rvl", "--placement", "p.toml", "--wal", "run.wal"], tmp_path, log)
+    assert proc.returncode == -9, proc.stdout[-3000:] + proc.stderr[-3000:]
+    args = {name: [(r["call"]["method"], repr(r["call"]["args"][0]))
+                   for r in _records(tmp_path / f"run.wal.{name}")
+                   if r.get("record") == "discharge-descriptor"] for name in ("store", "teller")}
+    ints = ["1000", "2000", "3000", "12", "0"]
+    assert args["store"] == [("own_back", n) for n in ints]
+    assert args["teller"] == [("refund", n) for n in ints] + [
+        ("unweigh", x) for x in ("12.0", "1000.0", "3000.0")] + [
+        ("unname", "'<redacted:secret>'"), ("unname", "'12'")]
+
+    proc, report = _recover({"dir": tmp_path, "log": log})
+    left = [(r["attempted"]["call"], r["attempted"]["args"], r["attemptedFlag"])
+            for p in report["processes"] for r in p["report"]["residue"]["outstanding"]
+            if r["kind"] == "redacted-residue"]
+    assert proc.returncode == 1 and left == [("unname", ["<redacted:secret>"], False)]
+    assert _world({"log": log}) == [f"{method} {arg}".replace("'", "").replace("own_back", "own")
+                                    for name in ("teller", "store") for method, arg in args[name][::-1]
+                                    if "redacted" not in arg]
 
 
 @needs_cordis

@@ -42,6 +42,7 @@
     "placement_runner.ts",
     "revl_channel_ts.ts",
     "revl_fs_ts.ts",
+    "revl_process_ts.ts",
     "revl_server_ts.ts",
     "revl_shell_classify_ts.ts",
     "revl_shell_host_ts.ts",

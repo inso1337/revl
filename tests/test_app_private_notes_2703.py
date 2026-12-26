@@ -113,6 +113,49 @@ def test_a_fabricated_principal_is_refused(tmp_path):
     assert "Auth.validate" in msg
 
 
+# ------------------------------------------- untrusted-author profile (#2951)
+
+def _untrusted_roots(app: Path) -> dict:
+    """The example admitted the way an untrusted author's source is: its root
+    under `untrusted_author` with `Auth` granted, beside the shipped
+    stdlib/auth.rvl as the operator's trusted provider root."""
+    from revl.admit_profile import AdmissionProfile
+    return {str(app): AdmissionProfile.untrusted_author({"Auth"}),
+            str(AUTH): None}
+
+def test_the_example_is_admitted_under_the_untrusted_author_profile():
+    """The owner-scoped reads go through `auth.subject(who)`, so the example
+    declares no extern and the untrusted-author profile admits it."""
+    ir = compile_files([str(APP), str(AUTH)], profiles=_untrusted_roots(APP))
+    assert "subject" in ir["services"]["Auth"]["methods"]
+    store = next(c for c in ir["components"] if c["name"] == "OwnedMemoryStore")
+    assert store["requires"]["auth"] == "Auth"
+    assert not [e for e in ir.get("externs") or []
+                if e["name"] not in ("host_validate", "host_subject",
+                                     "empty_body")]
+
+def test_without_the_check_the_untrusted_example_is_still_refused(tmp_path):
+    """The accessor opens no door: under the same profile, the handler with
+    the `auth.validate` step removed is refused, naming `Principal`."""
+    app = _mutant(tmp_path, GET_CHECK, "      return store.get(bearer, id)")
+    with pytest.raises((RevlError, RevlErrors)) as exc:
+        compile_files([str(app), str(AUTH)], profiles=_untrusted_roots(app))
+    err = exc.value
+    msg = ("\n".join(str(e) for e in err.errors)
+           if isinstance(err, RevlErrors) else str(err))
+    assert "Principal" in msg and "Auth.validate" in msg
+
+def test_the_accessor_cannot_turn_a_subject_into_a_principal(tmp_path):
+    """`Auth.subject` answers a `Str`; passing its result where a `Principal`
+    is expected is refused, so it cannot be used to widen or forge one."""
+    app = _mutant(tmp_path, GET_CHECK, """\
+      return match auth.validate(bearer) {
+        Err(e)  => Err(e),
+        Ok(who) => store.get(auth.subject(who), id),
+      }""")
+    msg = _refusal(app)
+    assert "expects `Principal`, got `Str`" in msg and "Auth.validate" in msg
+
 def test_the_public_notes_service_is_the_control():
     ir = compile_files([str(PUBLIC)])
     for name, service in ir["services"].items():
@@ -171,15 +214,15 @@ def test_live_routes_scope_notes_to_the_validated_subject(dev_stub):
         session.unload()
 
 
-def test_subject_of_raises_on_a_value_that_is_not_a_principal(tmp_path):
-    """`subject_of` is a host read of an opaque value. A malformed argument
+def test_auth_subject_raises_on_a_value_that_is_not_a_principal(tmp_path):
+    """`Auth.subject` is a host read of an opaque value. A malformed argument
     cannot come from revl source (nothing but `Auth.validate` makes a
     `Principal`), so the path is reached on the emitted python module: it must
     raise, never read as the subject "" and so as the owner of a row."""
     from revl.__main__ import main
 
-    out = tmp_path / "private_notes.py"
-    assert main(["emit", "--backend", "python", str(APP), str(AUTH),
+    out = tmp_path / "auth.py"
+    assert main(["emit", "--backend", "python", str(AUTH),
                  "-o", str(out)]) == 0
     probe = textwrap.dedent("""
         import importlib.util, sys
@@ -187,11 +230,11 @@ def test_subject_of_raises_on_a_value_that_is_not_a_principal(tmp_path):
         spec = importlib.util.spec_from_file_location("pn", sys.argv[2])
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        assert mod.subject_of({"subject": "alice"}) == "alice"
+        assert mod.host_subject({"subject": "alice"}) == "alice"
         for bad in ("", "alice", None, {}, {"subject": ""}, {"subject": "  "},
                     {"subject": 3}):
             try:
-                mod.subject_of(bad)
+                mod.host_subject(bad)
             except ValueError:
                 continue
             raise SystemExit("did not raise for %r" % (bad,))

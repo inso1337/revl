@@ -185,7 +185,7 @@ def test_the_module_exposes_no_write_primitive():
         "callable as a free primitive — item 422 F1 / the classification fix)"
     pure = {e["name"] for e in ir["externs"] if e["class"] == "pure"}
     assert pure == set(_OBSERVERS) | {"read_bytes", "read_text", "list_dir_raw",
-                                     "settled"}, \
+                                     "settled", "same_file", "relation"}, \
         "a new `pure` extern appeared on stdlib/fs.rvl; if it mutates, it is " \
         "item 422 F1 again — a `pure` extern here must only LOOK, never mutate"
 
@@ -221,7 +221,8 @@ def test_the_observations_route_through_the_family_1_guard():
     # `list_dir_confined` (issue #3979) is the listing behind `list_dir`.
     assert set(ws.READ_HELPERS) == {"lexists_confined", "is_dir_confined",
                                     "read_pinned_confined", "read_bytes_confined",
-                                    "read_text_confined", "list_dir_confined"}
+                                    "read_text_confined", "list_dir_confined",
+                                    "same_file_identity", "path_relation"}
     text = _FS_RVL.read_text(encoding="utf-8")
     for name, reads in (("resolve_within", ()),
                         ("lexists", ("_ws.lexists_confined(",)),

@@ -175,7 +175,7 @@ describe('the jail is unchanged', () => {
     // listing behind `list_dir`.
     expect([...READ_HELPERS]).toEqual(['lexistsConfined', 'isDirConfined',
       'readPinnedConfined', 'readBytesConfined', 'readTextConfined',
-      'listDirConfined'])
+      'listDirConfined', 'sameFileIdentity', 'pathRelation'])
   })
 
   it('exposes no write primitive on the observation surface', () => {

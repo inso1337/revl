@@ -365,6 +365,47 @@ declare, `<app caller>`), `--allow-origin` does not exist for it, and it refuses
 the app face's port. See `revl serve` in
 [commands-reference.md](commands-reference.md).
 
+## Embedding: a host exposes its session
+
+A process that embeds revl and holds its own running `Session` (an engine, a
+served application) can put this same transport on that session, so an MCP
+client reaches the composition the host is running with every verb this
+transport serves (`revl_check`, `revl_plan`, `revl_admit`, `revl_swap`,
+`revl_undo`, the queries), instead of a route the host writes around the stage
+handlers (issue #3459):
+
+```python
+from revl.mcp.host_listener import SessionListener
+from revl.mcp.http_guard import Exposure
+
+listener = SessionListener(session, exposure=Exposure("127.0.0.1", 0),
+                           profile_path="ops.profile")
+host, port = listener.start()      # MCP at http://host:port/mcp
+with listener.host_turn():         # the host's own change takes the one lock
+    session.swap(...)
+listener.stop()
+```
+
+- **Off by default.** A host that constructs no listener opens no socket, and
+  `revl mcp serve` is unchanged.
+- **Authenticated.** A profile (`profile_path` or `registry`) is required.
+  Identity, the settle window and the placeholder between requests are as
+  described above, and every verb is gated by the caller's grants.
+- **No authority the host did not give.** The listener never writes the
+  authoring trust. The host sets it once with
+  `revl.mcp.server.set_authoring_trust(...)`, and that one value governs the
+  host's own calls and every attached operator alike. No verb reaches it, so an
+  attached client cannot widen it.
+- **No fork.** `revl_fork` and `revl_fork_confirm` are refused with
+  `HOST_NO_FORK`, whatever the caller's grants: a fork would replace the
+  session with a branch the host does not hold.
+- **One lock.** Requests and `host_turn()` take the same dispatch lock.
+  `around_dispatch(fn)`, when given, runs each request inside that lock (a host
+  pauses its own event loop there), so it must never wait on a code path that
+  takes `host_turn()`, or the two deadlock.
+- It takes no allowed origin, and like every revl listener it refuses a
+  non-loopback address without TLS.
+
 ## Where it may listen
 
 These rules are shared with `revl serve --http` (`http_guard`):
