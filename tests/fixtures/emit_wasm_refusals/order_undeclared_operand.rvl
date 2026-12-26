@@ -1,0 +1,5 @@
+// An order whose right operand has no written type: `d` declares no return
+// type. The reference refuses a pairing it cannot type by name, and the port
+// names the comparison.
+fn before(n: Int) -> Bool { return n < d(n) }
+fn d(n: Int) { return n }

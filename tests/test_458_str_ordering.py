@@ -264,10 +264,10 @@ def test_wasm_orders_str_by_code_point_through_str_cmp():
     through `$str_cmp`, a byte comparison that is code-point order for UTF-8.
     The executed ordering is pinned in
     `backends/wasm/test_list_index_str_cmp_empty_3145.py`; this pins that the
-    form emits, and that a mixed comparison is still refused by name."""
+    form emits, and that a mixed comparison is refused by name (issue #4161)."""
     emitted = _emit("wasm", STR_LT)
     assert "(call $str_cmp)" in str(emitted), emitted
-    with pytest.raises(Exception, match="relational operator"):
+    with pytest.raises(Exception, match="cannot order `Str` against `Int`"):
         _emit("wasm", "fn f(a: Str, b: Int) -> Bool { return a < b }")
 
 

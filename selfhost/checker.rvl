@@ -441,6 +441,11 @@ fn binop_type(op: Str, lt: Str, rt: Str, tt: Tt) -> Infer {
   if (op == "<" || op == "<=" || op == ">" || op == ">=") {
     if (lt != "" && !orderable_head(lt)) { return cannot_order(op, lt) }
     if (rt != "" && !orderable_head(rt)) { return cannot_order(op, rt) }
+    if (lt != "" && rt != "" && (lt == "Str") != (rt == "Str")) {
+      return refuse("T1", "`".concat(op).concat("` cannot order `")
+                      .concat(render_type(lt)).concat("` against `")
+                      .concat(render_type(rt)).concat("`"))
+    }
     return ok_ty("Bool")
   }
   if (op == "&&" || op == "||") {
@@ -807,6 +812,13 @@ fn infer_field_t(f: FieldN, env: List[Bind], tt: Tt, ct: Ct) -> Infer {
       return no_field(tgt.ty, f.name, names)
     }
     return ok_ty(struct_field_ty(sp.fields, f.name))
+  }
+  // issue #4161: the builtin `Result`, not a type declared under that name
+  if (head == "Result" && !tt.has("Result")) {
+    return refuse("T1", "field access `.".concat(f.name)
+                    .concat("` expects a record, got `")
+                    .concat(render_type(tgt.ty))
+                    .concat("`: a `Result` has no fields"))
   }
   return field_spec_ty(tgt.ty, f.name, tt)
 }

@@ -1653,6 +1653,56 @@ def null_error(filename: str, line: int) -> RevlError:
 
 # ------------------------------------------------------- AST inference
 
+def _member_type(name: str, target: str | None, types: dict,
+                 filename: str | None, line: int) -> str | None:
+    """The type of the field `name` of a value of type `target`, in a `fn` body
+    (`infer_ast`) and in a component body (`infer_ir`, items 392, 404, 405).
+    None where the type is not known."""
+    # item 380: a field read off a value whose static type is `Any`/`Value`
+    # (the erased-dynamic types — a parsed JSON body, `json_parse`'s result)
+    # is the 279/299 silent-divergence class: py raises `KeyError` on an
+    # absent key, ts yields `undefined`, and neither is a defensible total
+    # answer for a field the author declared present. REFUSE it here so the
+    # divergence is a compile error, not a runtime surprise, and point the
+    # author at the two designed surfaces: cast to a record (an `Opt[T]`
+    # field then reads TOTAL — `let e: E = v; e.kind ?? default`), or walk
+    # the erased value with the total shape accessors (stdlib/value.rvl:
+    # `value_is_object` / `value_opt` / `value_field_or`).
+    head = parse_type(target)[0]
+    if filename and head in ("Any", "Value"):
+        raise RevlError(
+            filename, line,
+            f"field read `.{name}` on a value of type "
+            f"`{render_type(target)}` — an erased value has no known fields",
+            hint=("bind it to a record type first "
+                  f"(`let e: SomeRecord = …; e.{name}` — an `Opt[T]` "
+                  "field then reads back the empty Opt on absence), or walk "
+                  "it with stdlib/value.rvl (`value_is_object(v)`, "
+                  f"`value_opt(v, \"{name}\")`, `value_field_or`)"),
+            code="T1", category="type-mismatch")
+    # an anonymous record (item 71) knows its fields, and so does a declared one
+    fields = structural_fields(target)
+    if fields is None:
+        spec = types.get(target or "") or {}
+        fields = spec.get("fields", {}) if spec.get("kind") == "record" else None
+    if fields is not None:
+        if filename and name not in fields:
+            raise RevlError(filename, line,
+                            f"`{render_type(target)}` has no field `{name}` "
+                            f"(fields: {', '.join(sorted(fields)) or 'none'})")
+        return fields.get(name)
+    # issue #4161: the builtin `Result`, not a type declared under that name
+    if filename and head == "Result" and "Result" not in types:
+        raise RevlError(
+            filename, line,
+            f"field access `.{name}` expects a record, got "
+            f"`{render_type(target)}`: a `Result` has no fields",
+            hint="`match` on it to read the `Ok` or the `Err` payload, or take "
+                 "the `Ok` payload with `try` (syntax-2.0 §2)",
+            code="T1", category="type-mismatch")
+    return None
+
+
 def _binop_type(op: str, lt: str | None, rt: str | None,
                 filename: str | None, line: int, types: dict | None = None):
     if op == "++":
@@ -1688,6 +1738,13 @@ def _binop_type(op: str, lt: str | None, rt: str | None,
         for t in (lt, rt):
             if filename and t and parse_type(t)[0] not in _NUMERIC | {"Str"}:
                 raise RevlError(filename, line, f"`{op}` cannot order `{render_type(t)}` values")
+        if filename and lt and rt and (lt == "Str") != (rt == "Str"):
+            raise RevlError(
+                filename, line,
+                f"`{op}` cannot order `{render_type(lt)}` against `{render_type(rt)}`",
+                hint="order two numbers or two `Str`: parse a `Str` with "
+                     "`.to_int()`, or render a number with `.to_str()`",
+                code="T1", category="type-mismatch")
         return "Bool"
     if op in ("&&", "||"):
         for t in (lt, rt):
@@ -2310,8 +2367,11 @@ def builtin_check(method: str, target_type: str | None, arg_types: list,
             code="T1", category="type-mismatch")
     for spec, actual in zip(params, arg_types):
         expected = {"@elem": elem, "@member": elem if thead == "List" else ("Str" if thead == "Str" else None), "@self": target_type}.get(spec, spec)
+        # issue #4161: a search compares its needle with each element, so an
+        # `Int32` needle is not widened into an `Int` element
+        width = spec == "@member" and (expected, actual) == ("Int", "Int32")
         if filename and expected and actual \
-                and not compatible(expected, actual, types):
+                and (width or not compatible(expected, actual, types)):
             raise mismatch(filename, line, f"builtin `{method}` argument", expected, actual,
                            why=unresolved_nominal_reason(expected, actual, types))
     if ret == "@self":
@@ -2663,44 +2723,7 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
                                    alt=f"?.{expr.name}")
         if expr.name == "length" and (thead in _SIZED_HEADS):
             return "Int"
-        # item 380: a field read off a value whose static type is `Any`/`Value`
-        # (the erased-dynamic types — a parsed JSON body, `json_parse`'s result)
-        # is the 279/299 silent-divergence class: py raises `KeyError` on an
-        # absent key, ts yields `undefined`, and neither is a defensible total
-        # answer for a field the author declared present. REFUSE it here so the
-        # divergence is a compile error, not a runtime surprise, and point the
-        # author at the two designed surfaces: cast to a record (an `Opt[T]`
-        # field then reads TOTAL — `let e: E = v; e.kind ?? default`), or walk
-        # the erased value with the total shape accessors (stdlib/value.rvl:
-        # `value_is_object` / `value_opt` / `value_field_or`).
-        if filename and thead in ("Any", "Value"):
-            raise RevlError(
-                filename, line,
-                f"field read `.{expr.name}` on a value of type "
-                f"`{render_type(target)}` — an erased value has no known fields",
-                hint=("bind it to a record type first "
-                      f"(`let e: SomeRecord = …; e.{expr.name}` — an `Opt[T]` "
-                      "field then reads back the empty Opt on absence), or walk "
-                      "it with stdlib/value.rvl (`value_is_object(v)`, "
-                      f"`value_opt(v, \"{expr.name}\")`, `value_field_or`)"),
-                code="T1", category="type-mismatch")
-        struct = structural_fields(target)
-        if struct is not None:
-            # a read through an anonymous record binding is checked too (item 71)
-            if filename and expr.name not in struct:
-                raise RevlError(filename, line,
-                                f"`{render_type(target)}` has no field `{expr.name}` "
-                                f"(fields: {', '.join(sorted(struct)) or 'none'})")
-            return struct.get(expr.name)
-        spec = types.get(target or "")
-        if spec is not None and spec.get("kind") == "record":
-            fields = spec.get("fields", {})
-            if filename and expr.name not in fields:
-                raise RevlError(filename, line,
-                                f"`{render_type(target)}` has no field `{expr.name}` "
-                                f"(fields: {', '.join(sorted(fields)) or 'none'})")
-            return fields.get(expr.name)
-        return None
+        return _member_type(expr.name, target, types, filename, line)
     if isinstance(expr, (ExprOptField, ExprOptCall)):
         # `a?.b` short-circuits on absence, so it *requires* an optional on the
         # left and always yields an optional on the right. On a non-optional it
@@ -4340,52 +4363,7 @@ def _infer_ir(node, tenv: dict, types: dict, services: dict,
         # sum in a `fn` traps (and where selfhost/lower.rvl annotates it).
         if name == "length" and thead in _SIZED_HEADS:
             return "Int"
-        # item 392: the provide-method twin of the item 380(2) refusal in
-        # `infer_ast`. A field read off a value whose static type is
-        # `Any`/`Value` (the erased-dynamic types — a `json_parse` result) is
-        # the 279/299 silent-divergence class: py raises `KeyError` on an absent
-        # key, ts yields `undefined`, and neither is a defensible total answer.
-        # `infer_ast` (stratum 1 — fn/test/module-fn bodies) already refuses it;
-        # component-body typing runs through this lowered path (stratum 3), which
-        # bypassed the check, so the SAME expression compiled clean inside a
-        # `provide` method body — the same context-scoping gap as the earlier
-        # `.length`-in-provide-method bug. Apply the identical refusal here so the
-        # divergence is a compile error on every tier, wherever the read sits.
-        if filename and thead in ("Any", "Value"):
-            raise RevlError(
-                filename, line,
-                f"field read `.{name}` on a value of type "
-                f"`{render_type(target)}` — an erased value has no known fields",
-                hint=("bind it to a record type first "
-                      f"(`let e: SomeRecord = …; e.{name}` — an `Opt[T]` "
-                      "field then reads back the empty Opt on absence), or walk "
-                      "it with stdlib/value.rvl (`value_is_object(v)`, "
-                      f"`value_opt(v, \"{name}\")`, `value_field_or`)"),
-                code="T1", category="type-mismatch")
-        # item 405: a read through an anonymous / structural record binding is
-        # field-checked in a `fn`/`test` body (`infer_ast`, item 71); apply the
-        # same refusal here so a provide-method body (stratum 3) no longer
-        # accepts `a.missing` on a `{h: Str}` binding. Mirrors `infer_ast`.
-        struct = structural_fields(target)
-        if struct is not None:
-            if filename and name not in struct:
-                raise RevlError(filename, line,
-                                f"`{render_type(target)}` has no field `{name}` "
-                                f"(fields: {', '.join(sorted(struct)) or 'none'})")
-            return struct.get(name)
-        spec = types.get(target or "")
-        if spec is not None and spec.get("kind") == "record":
-            fields = spec.get("fields", {})
-            # item 404: a read of a field a known record does not declare is
-            # refused in a `fn`/`test` body (`infer_ast`); apply the same
-            # refusal here so a provide-method body (stratum 3) no longer
-            # accepts `p.missing` on a record `p`.
-            if filename and name not in fields:
-                raise RevlError(filename, line,
-                                f"`{render_type(target)}` has no field `{name}` "
-                                f"(fields: {', '.join(sorted(fields)) or 'none'})")
-            return fields.get(name)
-        return None
+        return _member_type(name, target, types, filename, line)
     if kind in ("optfield", "optcall"):
         # item 405: the provide-method (stratum 3) twin of `infer_ast`'s
         # `ExprOptField`/`ExprOptCall`. `a?.b` short-circuits on absence, so it
