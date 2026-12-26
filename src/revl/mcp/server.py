@@ -8744,7 +8744,7 @@ def serve(stdin=None, stdout=None, before=None) -> int:
             continue
         try:
             message = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             stdout.write(json.dumps(_error(None, -32700, "parse error")) + "\n")
             stdout.flush()
             continue
