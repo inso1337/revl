@@ -20,8 +20,8 @@
 //     runtime import, and the blank separator;
 //   * the conditional helper preludes (`_revl_helpers`) — `revlEq`, `revlI64`,
 //     `revlI32`, the named-integer-arithmetic block, the code-point string
-//     helpers, `revlShow`, and `revlParseInt` — each gated exactly as the
-//     reference gates them (walked over the whole IR);
+//     helpers, `revlShow`, `revlParseInt`, and `revlConcat` (issue #4043) —
+//     each gated exactly as the reference gates them (walked over the whole IR);
 //   * `_emit_ts_functions` -> `_v3_stmt` -> `_expr` for the base surface —
 //     let/assign (const/let), return, if/while/for, expr; and the 2.0 expression
 //     algebra: lit, var, bin (incl `??`, structural `==` via revlEq, the bounded
