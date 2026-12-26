@@ -49,7 +49,7 @@ from .errors import RevlError
 #: A pin is the full SHA-256 digest, so 32 bytes, 64 hex characters.
 PIN_HEX_LEN = 64
 
-_PIN_RE = re.compile(rf"^[0-9a-fA-F]{{{PIN_HEX_LEN}}}$")
+_PIN_RE = re.compile(rf"^[0-9a-fA-F]{{{PIN_HEX_LEN}}}\Z")
 
 #: The tag bytes the certificate walk expects, in order, after the optional
 #: `[0] EXPLICIT version`: serialNumber (INTEGER), signature (SEQUENCE), issuer
