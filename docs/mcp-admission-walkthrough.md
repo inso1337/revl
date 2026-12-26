@@ -59,7 +59,8 @@ revl_admit({ source: correctedCandidate, manifest: runningManifest })
 
 `revl_check` shows that the candidate passes the checker on its own. It does not
 resolve `requires` against a provider. `revl_admit` links it against the current
-composition, where `StoreImpl` provides the required `store` key. The
-manifest input is required by the
-[`revl_admit` contract](mcp-reference.md#revl_admit); this example makes no
-claim about MCP transport latency.
+composition, where `StoreImpl` provides the required `store` key. Against a
+server that holds no loaded composition, the manifest input is required by the
+[`revl_admit` contract](mcp-reference.md#revl_admit); against a loaded session
+it defaults to the running composition, as `revl_plan` does (issue #4396). This
+example passes it explicitly and makes no claim about MCP transport latency.

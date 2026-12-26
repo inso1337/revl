@@ -273,11 +273,12 @@ revl_load  → revl_plan  → revl_swap → revl_state
               this do?)
 ```
 
-`manifest` is **optional** here, unlike `revl_admit`. When it is omitted and
-the server holds a live composition, the plan runs against that — an agent
-should not have to round-trip the running IR through its own context to ask
-"what would this do?". An explicit `manifest` always wins, and the response's
-`against` field says which was used (`session`, `manifest`, or a cold start).
+`manifest` is **optional** here, as it is for `revl_admit` (issue #4396). When
+it is omitted and the server holds a live composition, the plan runs against
+that — an agent should not have to round-trip the running IR through its own
+context to ask "what would this do?". An explicit `manifest` always wins, and
+the response's `against` field says which was used (`session`, `manifest`, or a
+cold start).
 
 The tool is annotated `readOnlyHint: true, destructiveHint: false`, and that
 is the whole point of it existing next to `revl_swap`.

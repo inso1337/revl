@@ -5054,6 +5054,12 @@ def _untrusted_author() -> bool:
 
 def _tool_admit(arguments: dict, *, compile_report: dict | None = None) -> dict:
     running = arguments.get("manifest")
+    if running is None and SESSION.loaded:
+        # issue #4396 (PERF-47): the same session default `revl_plan` has:
+        # when this server holds a live composition, admit against *that*
+        # rather than making the caller round-trip the running IR through its
+        # context. An explicit `manifest` always wins.
+        running = SESSION.ir
     if running is None:
         return {"ok": False, "diagnostics": [{
             "severity": "error", "code": "REVL", "category": "usage",
@@ -5952,17 +5958,19 @@ TOOLS = [
                        "Check a candidate component against a RUNNING composition "
                        "(the admission gate): ambient services are in scope, G2/G3 "
                        "span both, and interface drift is refused. Use before "
-                       "hot-swapping generated code into a live system.",
+                       "hot-swapping generated code into a live system. Defaults to "
+                       "the composition this server has loaded, as revl_plan does, "
+                       "so the running IR is not re-sent to admit against it.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 **_SOURCE_INPUT,
                 "manifest": {"type": "object",
-                             "description": "the compiled IR of the running composition"},
+                             "description": "compiled IR of the running composition; "
+                                            "omit to admit against the loaded session"},
                 "replacing": {"type": "array", "items": {"type": "string"},
                               "description": "components being withdrawn in this admission"},
             },
-            "required": ["manifest"],
         },
         "annotations": {"readOnlyHint": True, "destructiveHint": False},
         "handler": _tool_admit,
