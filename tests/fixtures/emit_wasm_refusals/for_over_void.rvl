@@ -1,0 +1,11 @@
+// `for (x of g())` where `g` has no result. The frontend accepts it; the
+// reference refuses it ("`for .. of` iterates a List, got None"). The port
+// walked the missing value as a list and emitted the loop with no marker; it
+// names the site now.
+fn note(n: Int) { }
+
+fn walked(n: Int) -> Int {
+  var k = 0
+  for (x of note(n)) { k = k + 1 }
+  return k
+}
