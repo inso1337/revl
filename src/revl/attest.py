@@ -249,6 +249,18 @@ def path_normalized_ir(ir):
     take their identity from `canonical_hash` (a TEE bundle or result, a
     retention report, a conformance corpus) are hashed over exactly the bytes
     they always were.
+
+    When a rewrite IS needed, the returned document copies only the containers
+    the rewrite assigns into — the top-level mapping, the `components` row
+    list and its rows, the `manifest` mapping and its row list — rather than
+    deep-copying the whole document (PERF-66, issue #4415: that deepcopy
+    measured an order of magnitude slower than the JSON serialization it
+    precedes). Nested values inside a row are SHARED with the caller's
+    document, so the returned document must be treated as read-only below the
+    row level — the same discipline `canonical_hash` already applies. Callers
+    that hand the result to code which mutates nested structure in place
+    (`bundle._canonical_ir`, `registry._normalize_ir_for_attest`) keep their
+    own deep copy in front of this function for exactly that reason.
     """
     if not isinstance(ir, dict):
         return ir
@@ -272,9 +284,19 @@ def path_normalized_ir(ir):
             or _needs(manifest_components, ("file",))):
         return ir
 
-    import copy  # noqa: PLC0415 — lazy: only on the path that rewrites
-
-    out = copy.deepcopy(ir)
+    out = dict(ir)
+    if isinstance(components, list):
+        out["components"] = [
+            dict(row) if isinstance(row, dict) else row for row in components]
+    manifest = ir.get("manifest")
+    if isinstance(manifest, dict):
+        manifest_copy = dict(manifest)
+        manifest_rows = manifest.get("components")
+        if isinstance(manifest_rows, list):
+            manifest_copy["components"] = [
+                dict(row) if isinstance(row, dict) else row
+                for row in manifest_rows]
+        out["manifest"] = manifest_copy
     for comp in out.get("components") or []:
         if not isinstance(comp, dict):
             continue
@@ -750,6 +772,12 @@ class GateVerdict:
     #: the compiled IR, when the source compiled at all (a draft with open holes
     #: compiles and is then refused admission, so this can be set on a refusal).
     ir: Optional[dict] = None
+    #: the exact document object `composition_hash` was taken over on an
+    #: admitted run. `make_attestation` trusts the verdict's hash for an IR
+    #: that IS this object instead of hashing the same bytes again (PERF-66,
+    #: issue #4415); any other document still takes the full hash-and-compare.
+    #: A caller must not mutate the document between the gate run and signing.
+    hashed_ir: Optional[dict] = field(default=None, repr=False, compare=False)
     #: the frontend's own diagnostic, so a caller can re-raise it verbatim
     #: rather than degrade it into a string.
     error: Optional[BaseException] = None
@@ -802,7 +830,7 @@ def run_gate(paths: Optional[Sequence[str]] = None, *, source: Optional[str] = N
     return GateVerdict(
         True, composition_hash=canonical_hash(attested),
         guarantees=tuple(discharged_guarantees()), checker=checker,
-        ir=document,
+        ir=document, hashed_ir=attested,
         reason="the reference frontend compiled and admitted this composition")
 
 
@@ -873,7 +901,11 @@ def make_attestation(ir: dict, key: bytes, *,
         refuses is never signed, so the G2-violating composition that used to
         carry a signature asserting G2 now carries none;
       * a verdict whose `composition_hash` is not the hash of `ir` — a real
-        verdict for a DIFFERENT composition cannot be laundered onto this one;
+        verdict for a DIFFERENT composition cannot be laundered onto this one
+        (the hash is NOT recomputed when `ir` is the very object the gate
+        hashed — `verdict.hashed_ir` — since that re-hash could only
+        re-derive the same digest; every other document is hashed and
+        compared in full);
       * a verdict whose guarantee codes are not codes this catalogue defines.
 
     Pure and deterministic given `now`: the same (ir, key, verdict, now, signer,
@@ -906,7 +938,18 @@ def make_attestation(ir: dict, key: bytes, *,
             f"composition has {len(holes)} open hole(s) — it is a draft, not "
             f"admitted, and cannot be attested (docs/holes.md)")
 
-    ir_hash = canonical_hash(ir)
+    hashed = verdict.hashed_ir
+    if (hashed is not None and hashed is ir
+            and verdict.composition_hash is not None):
+        # The gate already hashed this very object, so the re-hash would only
+        # re-derive the same digest (PERF-66, issue #4415). Any OTHER document
+        # — a re-normalized copy, a staged ir.json, a tampered one — still
+        # takes the full hash-and-compare, so a verdict for a different
+        # composition cannot be laundered onto this one. The skip assumes the
+        # caller did not mutate the document between the gate run and signing.
+        ir_hash = str(verdict.composition_hash)
+    else:
+        ir_hash = canonical_hash(ir)
     if not hmac.compare_digest(ir_hash, str(verdict.composition_hash)):
         raise RevlError(
             "<attest>", 0,
