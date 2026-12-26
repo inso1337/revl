@@ -9441,6 +9441,25 @@ def _shares_fields(node, ctx) -> bool:
     return len(ctx.records_with_fields.get(key, [])) > 1
 
 
+def _go_v3_is_unit_fn_call(expr, ctx: _V3GoCtx) -> bool:
+    """True for a call to a module fn or extern declared with no result
+    (issue #3982). Either is emitted as a Go func with no result, so its call
+    can only stand as a bare statement."""
+    if not isinstance(expr, dict) or expr.get("kind") != "call":
+        return False
+    callee = expr.get("callee") or {}
+    nm = callee.get("name")
+    if callee.get("kind") != "var":
+        return False
+    if nm in ctx.function_ret:
+        ret = ctx.function_ret.get(nm)
+    elif nm in ctx.extern_ret:
+        ret = ctx.extern_ret.get(nm)
+    else:
+        return False
+    return _go_v3_type(ret, ctx.types) == ""
+
+
 def _go_v3_stmt(node: dict, ctx: _V3GoCtx, out: list, indent: int, *, t_name=None) -> None:
     pad = "\t" * indent
     step = node.get("step")
@@ -9573,7 +9592,12 @@ def _go_v3_stmt(node: dict, ctx: _V3GoCtx, out: list, indent: int, *, t_name=Non
     elif step == "continue":
         out.append(f"{pad}continue")
     elif step == "expr":
-        out.append(f"{pad}_ = {_go_v3_expr(node['expr'], ctx)}")
+        if _go_v3_is_unit_fn_call(node["expr"], ctx):
+            # a call to a fn with no result is a bare statement: `_ = f()`
+            # is "f() (no value) used as value" (issue #3982)
+            out.append(f"{pad}{_go_v3_expr(node['expr'], ctx)}")
+        else:
+            out.append(f"{pad}_ = {_go_v3_expr(node['expr'], ctx)}")
     elif step == "assert":
         expr = _go_v3_expr(node["expr"], ctx)
         out.append(f"{pad}if !({expr}) {{")
