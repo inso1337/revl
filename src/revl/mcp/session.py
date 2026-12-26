@@ -1556,6 +1556,11 @@ class Session:
         # them (the #268 compute-but-do-not-yet-decide discipline); Slices 1-3
         # add the decision record, the stage records and forward recovery.
         self._surface_epoch = 0
+        # issue #4397 (PERF-48): the memo `_surface_digests` serves repeated
+        # reads from. None until the first read; the key and why it is the
+        # exact inputs rather than the counters alone are spelled out on that
+        # method.
+        self._surface_digests_cache = None
         # the agent-sandbox profile (roadmap item 33): a `revl.policy.Policy`
         # whose `mcp` allow-list bounds what agent-generated code admitted here
         # may reach — "agent output may reach [llm, kv*] and nothing else",
@@ -12027,9 +12032,41 @@ class Session:
 
     def _surface_digests(self) -> dict:
         """The across-restart content form of the surface CAS key, recomputed from
-        the live composition (design 460 §3)."""
-        return {"baseManifestHash": self._base_manifest_hash(),
-                "classMapDigest": self._class_map_digest()}
+        the live composition (design 460 §3).
+
+        issue #4397 (PERF-48): memoized, because a `state()` request — and the
+        CAS check `_surface_expected` feeds — re-serialized the whole manifest
+        and the whole class map per call although both move only when the
+        surface moves. The memo key is the EXACT inputs of the computation, not
+        the counters alone: the `self.ir` and `self._class_map` objects by
+        identity, plus the `(generation, surfaceEpoch)` pair. Identity matters
+        because `apply` rebinds `self.ir` to the candidate composition before it
+        moves `_generation` (and a failed apply rolls the rebind back), so the
+        counters alone would let a read inside that window memo the candidate's
+        digest under the running generation and keep serving it after the
+        rollback; a rebind of either object is a miss even when its content
+        compares equal. The one in-place mutation of `self.ir` — the turn
+        adoption in `_wire_turn` stage 2 — publishes itself by moving
+        `_surface_epoch` in the same synchronous block, which the key carries.
+        Reads that digest something other than the live pair (the decision
+        record's and forward recovery's `_base_manifest_hash()` calls,
+        `_class_map_digest(class_map=...)` over a merged candidate map) do not
+        come through here and stay fresh. The answer is returned as a copy:
+        a caller used to hold a fresh dict, and one that mutated its answer
+        must not corrupt the memo for the next reader."""
+        cached = self._surface_digests_cache
+        if (cached is not None
+                and cached[0] is self.ir
+                and cached[1] is self._class_map
+                and cached[2] == self._generation
+                and cached[3] == self._surface_epoch):
+            return dict(cached[4])
+        digests = {"baseManifestHash": self._base_manifest_hash(),
+                   "classMapDigest": self._class_map_digest()}
+        self._surface_digests_cache = (self.ir, self._class_map,
+                                       self._generation, self._surface_epoch,
+                                       digests)
+        return dict(digests)
 
     def _surface_expected(self) -> dict:
         """A snapshot of the current surface, in the shape a decision record's
