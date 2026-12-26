@@ -27,6 +27,9 @@
 // value of pinning it here is that every route and every router shares one
 // contract instead of re-deriving a private string convention.
 //
+// This module has types and helpers, no client. To make a request, use
+// stdlib/net.rvl.
+//
 // ---------------------------------------------------------------- Cordis anchor
 // revl runs inside the Cordis ecosystem, so this contract deliberately REUSES
 // Cordis's HTTP vocabulary rather than inventing a parallel dialect. Two Cordis

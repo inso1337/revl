@@ -678,6 +678,17 @@ class AwaitStmt:
 
 
 @dataclass
+class StartExpr:
+    """`start <call>` (issue #3968): run an async call without awaiting it
+    and bind its `Task[T]` handle. Only the initializer of a provide-method
+    `let`/`var` may carry it, so the handle is always bound; the surface word
+    is read at four sites through one helper (`_at_start_head`), so renaming
+    it is a change to that helper (docs/design/3968-task-start.md)."""
+    expr: object
+    line: int
+
+
+@dataclass
 class ApprovalExpr:
     """`await approval[C] { field: expr, ... }` — the only producer of a value of
     type `Approval[C]` (item 246, Decision 3). It suspends until the operator
@@ -2861,6 +2872,20 @@ class Parser:
     def at(self, kind: str, value=None) -> bool:
         tok = self.peek()
         return tok.kind == kind and (value is None or tok.value == value)
+
+    def _at_start_head(self) -> bool:
+        """Is the cursor on the contextual word `start` heading a call (issue
+        #3968)? `start` stays an ordinary identifier everywhere else: it is read
+        as the task word only when an identifier or `emit` follows it, so
+        `let start = 1` and `start + 1` keep their meaning."""
+        # one expression, so `revl grammar` can read the guard. The line test
+        # keeps `let n = start` at the end of a line, with the next statement
+        # beginning with a name, a variable called `start` and not the word
+        return (self.at("ident", "start")
+                and self.peek_ahead(1).line == self.peek().line
+                and (self.peek_ahead(1).kind == "ident"
+                     or (self.peek_ahead(1).kind == "kw"
+                         and self.peek_ahead(1).value == "emit")))
 
     def expect(self, kind: str, value=None, what: str | None = None) -> Token:
         tok = self.peek()
@@ -6823,6 +6848,14 @@ class Parser:
                                f"expected `effect` after `verified`, found {tok2.value!r}",
                                hint="`verified` marks an effect acquisition for inverse "
                                     "round-trip testing: `let x = verified effect … undo …`")
+            if not in_method and self._at_start_head():
+                raise self.err(
+                    self.peek().line,
+                    "`start` is only allowed in a provide method body",
+                    hint="an activation body awaits (`await Job.run(\"x\")`); a task "
+                         "that outlives the statement belongs to a provide method, "
+                         f"`let {bind} = start …` there (A1)",
+                )
             if not in_method:
                 raise self.err(
                     tok.line,
@@ -6832,6 +6865,13 @@ class Parser:
                          f"`let {bind} = effect … undo …`, or move the computation "
                          "into a `fn` (G6)",
                 )
+            if self._at_start_head():
+                # issue #3968: `let t = start w.turn("a")` binds the handle of
+                # a call that runs without being awaited. The one surface read
+                # of the word; see `StartExpr`.
+                start_tok = self.next()
+                return LetStmt(bind, StartExpr(self.pure_expr(), start_tok.line),
+                               mutable, tok.line, declared)
             bound = self.pure_expr()
             # item 470 stage 0: `let r = emit svc.op(…) acting { verb: … }`.
             # An `emit` STEP discards the value it produces, so an emission that
@@ -7073,6 +7113,14 @@ class Parser:
                      if not in_method else
                      f"`{tok.value}` targets an enclosing `while`/`for`; there is "
                      "none here",
+            )
+        if self._at_start_head():
+            # issue #3968: a started task nobody can read is not expressible
+            raise self.err(
+                tok.line,
+                "`start` must bind its handle: `let t = start …`",
+                hint="a task that nothing holds cannot be awaited, read or "
+                     "cancelled; bind it, then `await t` or read `t.result()`",
             )
         self._reject_foreign_keyword(tok)  # item 384
         raise self.err(
@@ -9003,6 +9051,15 @@ class Parser:
         if tok.kind == "kw" and tok.value == "return":
             self.next()
             value = None if self.at("}") else self.pure_expr()
+            if value is not None and self._plain_test_depth > 0:
+                # a test fails only when an `assert` fails, so a returned value
+                # was discarded and `return false` passed a test unchecked
+                raise self.err(
+                    tok.line,
+                    "a test body cannot return a value: a test fails only when an `assert` fails",
+                    hint="write the check as `assert <bool expr>`; a bare `return` still ends "
+                         "the test early",
+                )
             return ReturnStmt(value, tok.line)
         if tok.kind == "kw" and tok.value == "if":
             return self.if_stmt()
@@ -9853,6 +9910,16 @@ class Parser:
 
     def _primary(self):
         tok = self.peek()
+        if self._at_start_head():
+            # issue #3968: `start <call>` is a `let` initializer and nothing
+            # else; a handle produced inside an argument or an arm has no
+            # binding to be read or cancelled through
+            raise self.err(
+                tok.line,
+                "`start` must head a `let` initializer in a provide method: "
+                "`let t = start …`",
+                hint="bind the handle first, then pass `t` where the value is needed",
+            )
         if tok.kind in ("int", "float"):
             self.next()
             return ExprLit(tok.value, tok.line)
