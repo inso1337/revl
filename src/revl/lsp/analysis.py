@@ -17,6 +17,8 @@ capability callable — and assertable — from a unit test without a socket.
 
 from __future__ import annotations
 
+import copy
+import hashlib
 from dataclasses import dataclass
 
 from ..compiler import compile_source
@@ -41,6 +43,37 @@ from .document import Position, find_symbol_column, line_text, word_at
 _SEVERITY = {"error": 1, "warning": 2, "information": 3, "hint": 4}
 
 
+# ---------------------------------------------------------------- memo
+#
+# PERF-12 (issue #4362): every request re-ran the whole pipeline over the
+# whole document — didChange compiled it, hover compiled it AGAIN for the
+# guarantee lookup and parsed it again for the symbol table, and codeAction
+# compiled it (and every candidate patch) again. Both memoed entry points
+# are pure in (text, filename) — a bare `compile_source` and the parser read
+# nothing from the disk — so their answers are memoised on a hash of the
+# content, which is what makes a repeat request on an unchanged document
+# free. The memo is bounded and FIFO-evicted: a long editing session must
+# not grow it without bound, and a miss simply recomputes, so eviction
+# costs speed and never correctness. Callers receive a deep copy, so no
+# caller can mutate the memoed answer another caller later reads.
+_ANALYSIS_MEMO: dict = {}
+_ANALYSIS_MEMO_BOUND = 32
+
+
+def _memoized(kind: str, text: str, filename: str, compute):
+    """The content-keyed answer for one pure analysis entry point."""
+    key = (kind, filename,
+           hashlib.blake2b(text.encode("utf-8"), digest_size=16).digest())
+    hit = _ANALYSIS_MEMO.get(key)
+    if hit is not None:
+        return copy.deepcopy(hit)
+    value = compute()
+    if len(_ANALYSIS_MEMO) >= _ANALYSIS_MEMO_BOUND:
+        _ANALYSIS_MEMO.pop(next(iter(_ANALYSIS_MEMO)))
+    _ANALYSIS_MEMO[key] = copy.deepcopy(value)
+    return value
+
+
 # ---------------------------------------------------------------- diagnostics
 
 def compute_diagnostics(text: str, filename: str = "<lsp>.rvl") -> list[dict]:
@@ -59,7 +92,16 @@ def compute_diagnostics(text: str, filename: str = "<lsp>.rvl") -> list[dict]:
     server down; reporting them squiggles the document and keeps the session
     alive. The crash is deliberately shown rather than swallowed: a silent
     empty list would read as "your file is clean".
+
+    Memoised on the content (see `_ANALYSIS_MEMO`): a repeat request on an
+    unchanged document answers from the memo instead of recompiling.
     """
+    return _memoized("diagnostics", text, filename,
+                     lambda: _diagnostics_uncached(text, filename))
+
+
+def _diagnostics_uncached(text: str, filename: str) -> list[dict]:
+    """The uncached compile behind `compute_diagnostics`."""
     try:
         compile_source(text, filename)
     except RevlError as error:
@@ -330,7 +372,16 @@ def _visible(local: Symbol, at_line: int, at_column: int | None) -> bool:
 def build_symbols(text: str, filename: str = "<lsp>.rvl") -> SymbolTable:
     """Parse the document and collect its declarations. A parse failure yields
     an empty table rather than raising: diagnostics report the syntax error,
-    while hover and definition simply resolve nothing."""
+    while hover and definition simply resolve nothing.
+
+    Memoised on the content (see `_ANALYSIS_MEMO`): a repeat request on an
+    unchanged document answers from the memo instead of re-parsing."""
+    return _memoized("symbols", text, filename,
+                     lambda: _build_symbols_uncached(text, filename))
+
+
+def _build_symbols_uncached(text: str, filename: str) -> SymbolTable:
+    """The uncached parse behind `build_symbols`."""
     try:
         program = Parser(text, filename).parse()
     except RevlError:
