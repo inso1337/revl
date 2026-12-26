@@ -1,0 +1,21 @@
+// The canonical-ABI shapes the three goldens do not reach: an enum and a
+// single-field record as direct results, a variant parameter whose payloads
+// join to i64, non-bulk lists (Bool, Str, nested), Opt/Result parameters, a
+// record holding a list and a variant, a zero-parameter fn, and
+// a Float fn that stays off the interface.
+type Color = Red | Green | Blue
+type Wrap = { n: Int }
+type Mixed = Num(Int) | Flag(Bool) | Text(Str) | Nothing
+type Bag = { tags: List[Str], pick: Opt[Bool], code: Color }
+
+fn pick_color(n: Int) -> Color { return n > 0 ? Red : Blue }
+fn wrap(n: Int) -> Wrap { return { n: n } }
+fn weigh(m: Mixed) -> Int { return 1 }
+fn flags(xs: List[Bool]) -> List[Bool] { return xs }
+fn words(xs: List[Str]) -> List[Str] { return xs }
+fn grid(xs: List[List[Int]]) -> List[List[Int]] { return xs }
+fn opt_name(o: Opt[Str]) -> Str { return o ?? "none" }
+fn res_flag(r: Result[Bool, Str]) -> Int { return 2 }
+fn bag(b: Bag) -> Bag { return b }
+fn zero() -> Int { return 0 }
+fn half(x: Float) -> Float { return x / 2.0 }
