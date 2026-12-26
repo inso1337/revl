@@ -1,0 +1,7 @@
+// Two textually identical record literals that flow into different records
+// (issue #3144): each is named on its own.
+type PR = { i: Int, e: Str }
+type AtExpr = { i: Int, e: Str }
+fn tp(p: PR) -> Int { return p.i }
+fn ta(q: AtExpr) -> Int { return q.i }
+pub fn both() -> Int { return tp({ i: 1, e: "x" }) + ta({ i: 1, e: "x" }) }
