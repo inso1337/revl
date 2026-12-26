@@ -197,7 +197,7 @@ def audit_report(ir: dict, spec_results: dict | None = None) -> dict:
         # credential it binds and the capabilities the handler can reach.
         # ADDITIVE and present only when the composition declares a route, so
         # a route-free composition's audit is byte-identical to before.
-        **_routes_surface(ir),
+        **_routes_surface(ir, boundary),
     }
 
 
@@ -256,7 +256,7 @@ def _secrets_surface(ir: dict) -> dict:
     return {"secrets": table} if table else {}
 
 
-def _routes_surface(ir: dict) -> dict:
+def _routes_surface(ir: dict, boundary: dict) -> dict:
     """The additive `routes` audit key (issue #3851), or `{}` when the
     composition declares no route, so a route-free audit stays byte-identical
     (the same conditional-presence discipline as `_secrets_surface`).
@@ -266,9 +266,11 @@ def _routes_surface(ir: dict) -> dict:
     service, the credential the route binds (`auth`, absent when the route
     binds none), and the capabilities the handler can reach — its injected
     `requires` plus the capability labels its own emissions may cross. Sorted
-    for a deterministic document."""
-    from .boundary import _boundary  # noqa: PLC0415 — lazy, avoids import cycle
+    for a deterministic document.
 
+    `boundary` is the G8 surface the caller already computed for the same IR
+    (issue #4358): the handler's reached capabilities are read from it rather
+    than running the analysis a second time."""
     handler_of: dict[str, str] = {}
     for comp in ir.get("components") or []:
         for step in comp.get("body") or []:
@@ -276,7 +278,6 @@ def _routes_surface(ir: dict) -> dict:
                 handler_of.setdefault(step["service"], comp.get("name"))
     inject_of = {entry.get("name"): list(entry.get("inject") or [])
                  for entry in (ir.get("manifest") or {}).get("components") or []}
-    boundary = _boundary(ir)
     routes = []
     for service, svc in (ir.get("services") or {}).items():
         for op, method in (svc.get("methods") or {}).items():
