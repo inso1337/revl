@@ -149,6 +149,16 @@ CORPUS = [
     # document, not a breadth program: keeping it out of the census directories
     # leaves the committed census program set unchanged.
     "../../noncensus_corpus/services_int_float_equality.rvl",
+    # issue #4260 / #1457: a DEFERRED emission call under its `emit` marker
+    # enqueues in the statement and tail positions; the port fired the tail
+    # form at once because its deferred check lived only in the emit-step
+    # arms, and `method_value` now checks `deferred_extern` first. These are
+    # the deferred_reach gate's own admitted documents (already on main), so
+    # joining this sweep costs no new extern-body lines against the host-line
+    # ratchet; the let/assign/return value positions are pinned inline in
+    # tests/test_selfhost_emit_py_deferred_4260.py with the same oracle.
+    "../deferred_reach/ok_emit_step.rvl",
+    "../deferred_reach/ok_emit_tail.rvl",
     # issue #721 / item 458: provide-method CONTROL FLOW (`if`/`else`/`while`/
     # `for`/`break`/`continue`, items 548 and 681), which is the shape a
     # ternary-chained dispatch migrates to once the hoist helpers come out. The

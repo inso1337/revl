@@ -89,14 +89,15 @@
 // One line: the self-host program grammar reads a `use` by its first line.
 use "./lower.rvl" { admit_src, admit_ambient, lower_to_ir, lower_to_ir_refs, lower_to_ir_refs_at, parse_prog, parse_refusal }
 use "./lexer.rvl" { Token, lex_src, mk_tok }
-use "./emit_py.rvl" { emit_py_src }
+use "./emit_py.rvl" { emit_py_src, ui_extern_names }
 use "./emit_rust.rvl" { emit_rust_src }
 use "./emit_ts.rvl" { emit_ts_src }
 use "./emit_go.rvl" { emit_go_src }
 use "./emit_java.rvl" { emit_java_src }
 use "./emit_wasm.rvl" { emit_wasm_src }
 use "../stdlib/json.rvl" { json_parse }
-use "../stdlib/value.rvl" { value_field, value_has, value_keys, value_list, value_str }
+use "../stdlib/value.rvl" { value_field, value_has, value_keys, value_list, value_str, value_bool }
+use "../stdlib/list.rvl" { list_contains }
 use "../stdlib/str.rvl" { str_newline, str_tab }
 
 // The tiers whose self-host emitter is byte-exact against its reference on this
@@ -180,8 +181,13 @@ fn marker_from(out: Str, p: Str, from: Int) -> Int {
 fn dropped_shape_marker(out: Str) -> Str {
   var best = ""
   var bestat = 0 - 1
+  // issue #4260: the py emitter marks a provide-method `emit` of an extern
+  // that declares its own `compensate` (a registration this port has not
+  // ported) with <<UNSUPPORTED-METHODSTEP:…>>, and the driver must refuse
+  // that output instead of handing back a program that fires with nothing to
+  // offset it.
   for (p of ["<<UNSUPPORTED-LIVE-TIER:", "<<UNSUPPORTED-COMPONENT:",
-             "<<UNSUPPORTED-component-nonsimple:"]) {
+             "<<UNSUPPORTED-component-nonsimple:", "<<UNSUPPORTED-METHODSTEP:"]) {
     var at = marker_from(out, p, 0)
     while (at >= 0) {
       let rest = out.slice(at, out.length())
@@ -210,6 +216,90 @@ fn unlowered_refusal(ir: Any) -> Str {
         .concat("`: ").concat(value_str(value_field(c, "unlowered")))
         .concat(" is not supported by the self-host compiler, which would emit ")
         .concat("the component without its body.")
+    }
+  }
+  return ""
+}
+
+// issue #4260: on the py tier the port has not ported the registration an
+// emission extern's DECLARED compensate owes at a provide-method site (the
+// reference's `_method_compensated_fire`, item 254 / #1592; the ts port
+// carries it). Rather than hand back a program that fires with nothing to
+// offset it, the driver refuses those documents on py. Computer-use externs
+// self-register through their `declared_crossing` decoration
+// (emit_py.rvl::ui_extern_names, which the py emitter itself uses), and
+// deferred emissions enqueue on both sides, so neither is flagged. The py
+// emitter also marks the emit-step form (emit_py.rvl::method_step); this walk
+// adds the value positions and gives one wire for both.
+fn compensated_emission_names(ir: Any) -> List[Str] {
+  let externs = value_list(value_field(ir, "externs"))
+  let decorated = ui_extern_names(externs)
+  var out: List[Str] = []
+  for (ext of externs) {
+    if (value_str(value_field(ext, "class")) != "emission") { continue }
+    if (value_is_null(value_field(ext, "compensate"))) { continue }
+    if (value_bool(value_field(ext, "deferred"))) { continue }
+    let nm = value_str(value_field(ext, "name"))
+    if (list_contains(decorated, nm)) { continue }
+    out = out.push(nm)
+  }
+  return out
+}
+
+// A value position a provide method renders through method_value (emit_py.rvl):
+// the top node of a let/assign value, a return expression, an if/while
+// condition, a for iterable or an await payload. A top-level call to a
+// compensated emission extern fires there without the registration on py.
+// Nested calls already render the port's NESTED-VALUE-EMISSION marker and are
+// not re-flagged here. Answers the extern's name, "" when nothing is owed.
+fn method_value_owed(node: Any, names: List[Str]) -> Str {
+  if (value_str(value_field(node, "kind")) != "fn") { return "" }
+  let nm = value_str(value_field(node, "name"))
+  return list_contains(names, nm) ? nm : ""
+}
+
+fn method_steps_owed(steps: List[Any], names: List[Str]) -> Str {
+  for (s of steps) {
+    let kind = value_str(value_field(s, "step"))
+    var owed = ""
+    if (kind == "emit") {
+      if (value_is_null(value_field(s, "compensate"))) {
+        owed = method_value_owed(value_field(s, "expr"), names)
+      }
+    } else if (kind == "let" || kind == "assign") {
+      owed = method_value_owed(value_field(s, "value"), names)
+    } else if (kind == "return" || kind == "await") {
+      owed = method_value_owed(value_field(s, "expr"), names)
+    } else if (kind == "if") {
+      owed = method_value_owed(value_field(s, "cond"), names)
+      if (owed == "") { owed = method_steps_owed(value_list(value_field(s, "then")), names) }
+      if (owed == "") { owed = method_steps_owed(value_list(value_field(s, "else")), names) }
+    } else if (kind == "while") {
+      owed = method_value_owed(value_field(s, "cond"), names)
+      if (owed == "") { owed = method_steps_owed(value_list(value_field(s, "body")), names) }
+    } else if (kind == "for") {
+      owed = method_value_owed(value_field(s, "iterable"), names)
+      if (owed == "") { owed = method_steps_owed(value_list(value_field(s, "body")), names) }
+    }
+    if (owed != "") { return owed }
+  }
+  return ""
+}
+
+fn method_compensate_refusal(ir: Any) -> Str {
+  let names = compensated_emission_names(ir)
+  if (names.length() == 0) { return "" }
+  for (c of value_list(value_field(ir, "components"))) {
+    for (st of value_list(value_field(c, "body"))) {
+      if (value_str(value_field(st, "step")) != "provide") { continue }
+      for (m of value_list(value_field(st, "methods"))) {
+        let owed = method_steps_owed(value_list(value_field(m, "body")), names)
+        if (owed != "") {
+          return "UNSUPPORTED|component `".concat(value_str(value_field(c, "name")))
+            .concat("`: a provide-method emission of extern `").concat(owed)
+            .concat("`, which declares its own `compensate`, is not supported by the self-host py emitter (issue #4260); the reference registers the compensation and this port would fire it with nothing to offset it.")
+        }
+      }
     }
   }
   return ""
@@ -3262,6 +3352,10 @@ pub fn compile_to_at(source: Str, tier: Str, path: Str) -> Str {
   let calls = tc_admit_imports(named, path, own)
   if (calls != "") { return "REFUSED|".concat(calls) }
   let ir = json_parse(typed.ir)
+  if (tier == "py") {
+    let owed = method_compensate_refusal(ir)
+    if (owed != "") { return "REFUSED|".concat(owed) }
+  }
   let unlowered = unlowered_refusal(ir)
   if (unlowered != "") { return "REFUSED|".concat(unlowered) }
   let out = emit_ir(ir, tier)
@@ -3330,6 +3424,10 @@ pub fn compile_to_into(source: Str, tier: Str, manifest: Str) -> Str {
   let verdict = admit_ambient(source, manifest)
   if (verdict != "") { return "REFUSED|".concat(verdict) }
   let ir = json_parse(lower_to_ir(source))
+  if (tier == "py") {
+    let owed = method_compensate_refusal(ir)
+    if (owed != "") { return "REFUSED|".concat(owed) }
+  }
   let unlowered = unlowered_refusal(ir)
   if (unlowered != "") { return "REFUSED|".concat(unlowered) }
   let out = emit_ir(ir, tier)
