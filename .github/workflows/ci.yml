@@ -2211,6 +2211,11 @@ jobs:
       # what keeps the gap from reopening one file at a time.
       - run: cd backends/typescript && node scripts/typecheck-handwritten.mjs
       - run: cd backends/typescript && npx tsc --noEmit
+      # Issue #4113: a Map read as a Value answers the same on py and ts. A
+      # revl test file, run through `revl test`; `npm ci` above gives it vitest,
+      # so the ts run cannot be a skip.
+      - run: python -m revl test tests/rvl/map_as_value.rvl --backend py
+      - run: python -m revl test tests/rvl/map_as_value.rvl --backend ts
       # the tier's acceptance demo (R1-R4 self-checks, exit code reflects them).
       # `tsc --noEmit` above type-checks demo.ts but never RUNS it, so its
       # assertions were dead text: the R2 "fresh store" check compared against
