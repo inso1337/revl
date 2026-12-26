@@ -4615,3 +4615,16 @@ def check_ir(node, expected: str | None, tenv: dict, types: dict,
     if actual and not compatible(expected, actual, types):
         raise mismatch(filename, line, where, expected, actual,
                        why=unresolved_nominal_reason(expected, actual, types))
+    # item 392/404/405 parity (#4484, Finding B): `check_ast`'s tail follows
+    # its compatible check with `refuse_nested_widening`, whose bare-value
+    # branch is this same type-level probe — a `List[Int]` value admitted
+    # where a `List[Float]` is declared compiled inside a provide-method body
+    # while the identical `fn` body refused it. IR nodes are not AST
+    # constructors, so `_site_children` would answer None and only that branch
+    # would run; spelled out here it keeps `check_ir`'s own line number.
+    # Bare-value widening is untouched: `nested_widening` answers None when
+    # the only widening is at the top level.
+    inner = nested_widening(expected, actual, types)
+    if inner:
+        raise nested_widening_flow_error(filename, line, where, expected,
+                                         actual, inner)
