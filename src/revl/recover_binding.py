@@ -579,16 +579,183 @@ def reactivation_refusals(ir: dict, keys: set) -> dict:
     return refused
 
 
-def boot_providers(ir: dict, keys: set, config: dict) -> tuple:
-    """``(session, booted, services)``: the components that provide ``keys``,
-    and what they require, booted as a composition of their own. Booting a
-    provider runs its activation, which is why the verdict names each one."""
+def _valueless(error: Exception) -> str:
+    """A config refusal up to what the table supplies, which can repeat a value."""
+    said, cut, _ = getattr(error, "message", str(error)).partition(" but the host config")
+    said = said.removeprefix("cannot load: ")
+    return said + (", and the --config table supplies something else" if cut else "")
+
+
+def config_notes(ir: dict, config: dict, booted: list) -> list:
+    """What a run could object to in a `--config` table and recovery, which
+    boots only ``booted``, does not refuse (issue #4185): each names a
+    component, an extern or a field, never a value."""
+    from .run import _boot_component, _config_externs  # noqa: PLC0415
+
+    components = {c["name"]: c for c in ir.get("components") or []}
+    externs = {e["name"]: e for e in _config_externs(ir)}
+    unknown = "this composition has no component or config extern of that name"
+    notes = [f"the --config table for `{name}` was not used: "
+             + ("recovery does not boot that component" if name in components else unknown)
+             for name in config if name not in booted and name not in externs]
+    # not a spawned template, a boot component or a row's: their config comes
+    # from the spawner, from `revl run --env` and from the row
+    placed = {row.get("component") for row in (ir.get("rows") or {}).get("rows") or []}
+    placed |= {*booted, (_boot_component(ir) or {}).get("name")}
+    started = set((ir.get("manifest") or {}).get("loadOrder") or []) - placed
+    for name, unit in [*components.items(), *externs.items()]:
+        table, fields = config.get(name, {}), unit.get("config") or []
+        if name in started or unit is externs.get(name):
+            notes += [f"`{name}` is missing required config `{f['name']}`" for f in fields
+                      if f.get("default") is None and f["name"] not in table]
+    for name in externs:
+        table, fields = config.get(name, {}), {f["name"] for f in externs[name]["config"]}
+        notes += [f"`{f}` is not a config field of `{name}`" for f in table if f not in fields]
+        notes += [f"config field `{f}` of `{name}` does not fit its type"
+                  for f in _misfits({**ir, "components": [externs[name]]}, config, externs[name])]
+    return notes
+
+
+def _misfits(ir: dict, config: dict, unit: dict) -> dict:
+    """``{field: what is wrong}`` for each value ``config`` gives ``unit``, a
+    component or an extern, that the admission of a run refuses."""
+    from .errors import RevlError  # noqa: PLC0415
     from .mcp.session import Session, SessionError  # noqa: PLC0415
 
-    booted = _provider_closure(ir, keys)
+    name, session, found = unit["name"], Session(), {}
+    given = config.get(name, {})
+    for field in [f for f in unit.get("config") or [] if f["name"] in given]:
+        own = {name: {field["name"]: given[field["name"]]}}
+        for wrong, spec in ((f"expects {field['type']}", {**field, "bound": None}),
+                            ("is outside its declared bounds", field)):
+            alone = [{**c, "config": [spec]} for c in ir["components"] if c is unit]
+            try:
+                session._admit_host_config({**ir, "components": alone}, own)
+            except (RevlError, SessionError):   # its text can hold a variant's tag
+                found[field["name"]] = wrong
+                break
+    return found
+
+
+def _reaching(ir: dict, names: set) -> set:
+    """``names``, and every function and component whose body mentions one of
+    them, called or passed as a value, directly or through others that do. A
+    mention on a branch not taken counts too."""
+    from .gate import _ir_referenced_names  # noqa: PLC0415
+
+    bodies: dict = {}
+    for unit in [*(ir.get("functions") or []), *ir["components"]]:
+        _ir_referenced_names(unit.get("body"), bodies.setdefault(unit["name"], set()))
+    reached, size = set(names), 0
+    while size != len(reached):
+        size = len(reached)
+        reached |= {name for name, said in bodies.items() if said & reached}
+    return reached
+
+
+def _unbootable(ir: dict, module: Any, config: dict, wanted: list) -> dict:
+    """``{component: [problem]}`` for each of ``wanted`` whose table the
+    admission of a run refuses, or that reaches an extern whose table it
+    refuses, so that no compensation runs with such a value."""
+    from .errors import RevlError  # noqa: PLC0415
+    from .mcp.session import Session, SessionError  # noqa: PLC0415
+    from .run import _config_externs, _decode_wire_config, component_config  # noqa: PLC0415
+    from bridge import _decode_value  # noqa: PLC0415 (on sys.path once emitted)
+
+    misfits = {e["name"]: _misfits(ir, config, e) for e in _config_externs(ir)}
+    reach = {name: _reaching(ir, {name}) for name in misfits if misfits[name]}
+    problems: dict = {}
+    for comp in [c for c in ir["components"] if c["name"] in wanted]:
+        name, wrong = comp["name"], _misfits(ir, config, comp)
+        table = component_config(ir, config, name)
+        try:
+            _decode_wire_config(table, module)
+        except TypeError:   # a variant's tag with no case, or not its payload
+            for field in comp.get("config") or []:
+                try:
+                    _decode_value(table.get(field["name"]), module)
+                except TypeError:
+                    wrong[field["name"]] = f"expects {field['type']}"
+        schema = (getattr(module, name, None) or {}).get("Config")
+        issues = schema._resolve(table)[2] if schema else []
+        issues += [f'config field "{field}" {said}' for field, said in wrong.items()]
+        issues += [f'config field "{field}" of extern `{extern}` does not fit its type'
+                   for extern in reach if name in reach[extern] for field in misfits[extern]]
+        try:
+            if not issues and name in config:
+                Session()._admit_host_config(ir, {name: config[name]})
+        except (RevlError, SessionError) as error:
+            issues = [_valueless(error)]
+        if issues:
+            problems[name] = list(dict.fromkeys(issues))
+    return problems
+
+
+def _declared_only(ir: dict, config: dict, wanted: list) -> dict:
+    """``config`` without the fields a component of ``wanted`` does not declare,
+    each noted: `revl run --placement` takes them, and they reach no body."""
+    config = dict(config)
+    for comp in [c for c in ir["components"] if c["name"] in wanted and c["name"] in config]:
+        name, known = comp["name"], {f["name"] for f in comp.get("config") or []}
+        for field in config[name].keys() - known:
+            print(f"note: `{field}` is not a config field of `{name}`", file=sys.stderr)
+        config[name] = {f: v for f, v in config[name].items() if f in known}
+    return config
+
+
+def _withhold(ir: dict, module: Any, config: dict) -> None:
+    """Take out of ``module`` each extern whose own table does not fit and each
+    `fn` that reaches one. A compensation that names it is then `unresolved`:
+    refused before it starts, never part of the way through."""
+    from .run import _config_externs  # noqa: PLC0415
+
+    misfit = {e["name"] for e in _config_externs(ir) if _misfits(ir, config, e)}
+    if not misfit:
+        return
+    misfit = _reaching(ir, misfit) - {c["name"] for c in ir["components"]}
+    for name in misfit & vars(module).keys():
+        delattr(module, name)
+    print(f"note: recovery does not call {', '.join(f'`{n}`' for n in sorted(misfit))}: "
+          f"correct the --config table and run it again", file=sys.stderr)
+
+
+def _report_unbootable(ir: dict, problems: dict, lost: list) -> None:
+    from .run import _boot_component  # noqa: PLC0415
+    for name, issues in problems.items():
+        print(f"error: `{name}` cannot boot: {'; '.join(issues)}", file=sys.stderr)
+    print(f"What recovery owes through {', '.join(f'`{key}`' for key in lost)} stays "
+          f"undone. Correct the --config table and run recover again.", file=sys.stderr)
+    boot = (_boot_component(ir) or {}).get("name")
+    if boot in problems:
+        print(f"`{boot}` is the boot component: the values the run was given with "
+              f"--env go in the --config table, under `{boot}`.", file=sys.stderr)
+
+
+def boot_providers(ir: dict, module: Any, keys: set, config: dict, *,
+                   placed: bool = False) -> tuple:
+    """``(session, booted, services)``: the components that provide ``keys``,
+    and what they require, booted as a composition of their own. Booting a
+    provider runs its activation, which is why the verdict names each one. A key
+    that needs a component whose config does not fit has no service: its calls
+    are residue, and the others run. ``placed`` says the run was a placement."""
+    from .mcp.session import Session, SessionError  # noqa: PLC0415
+
+    wanted = _provider_closure(ir, keys)
+    for note in config_notes(ir, config, wanted):
+        print(f"note: {note}", file=sys.stderr)
+    if placed:
+        config = _declared_only(ir, config, wanted)
+    problems = _unbootable(ir, module, config, wanted)
+    if wanted:   # a recovery that boots nothing calls them, as it always has
+        _withhold(ir, module, config)
+    lost = [key for key in sorted(keys) if problems.keys() & _provider_closure(ir, {key})]
+    if lost:
+        _report_unbootable(ir, problems, lost)
+    booted = _provider_closure(ir, keys - set(lost))
     if not booted:
         return None, [], {}
     session = Session()
+    session._admit_host_config = lambda ir, _config: ir   # `_unbootable` has asked
     try:
         session.load(_sub_composition(ir, booted), config)
     except Exception as error:
@@ -637,7 +804,7 @@ def bind(files: list, wal_path: str, *, config: Optional[dict] = None) -> Compos
     refused = reactivation_refusals(ir, keys)
     try:
         session, booted, services = boot_providers(
-            ir, keys - set(refused), config)
+            ir, module, keys - set(refused), config)
     except Exception:
         while cleanup:
             cleanup.pop()()

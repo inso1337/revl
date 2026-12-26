@@ -1418,6 +1418,20 @@ func revlListIndexOfEq[T any](xs []T, x T) int64 {
 	return -1
 }
 
+// revlListIndexFromEq is revlListIndexOfEq from element index `from`, clamped
+// into [0, length] (issue #3512).
+func revlListIndexFromEq[T any](xs []T, x T, from int64) int64 {
+	if from < 0 {
+		from = 0
+	}
+	for i := from; i < int64(len(xs)); i++ {
+		if revlEq(xs[i], x) {
+			return i
+		}
+	}
+	return -1
+}
+
 func TestCleanUnloadOfAnUnCalledAgentLeavesNoResidue(revlT *testing.T) {
 	root := stc.New()
 	_fibers := map[string]*stc.Fiber{}
