@@ -24,6 +24,7 @@ tier test in ``tests/`` is actually run under the switch by some CI job.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -1025,6 +1026,29 @@ def _crates_io_reachable() -> bool:
     return _CRATES_IO
 
 
+def _rust_test_target_dir() -> Path:
+    """The shared cargo target dir for rust test documents: `CARGO_TARGET_DIR`
+    when set, else the gitignored `backends/rust/target/`.  It is shared on
+    purpose, so the cordis-rs dependency graph is compiled ONCE across
+    documents instead of from scratch per document (PERF-90, issue #4447) —
+    the same reason `placement._rust_runner_target_dir` shares one.  Cargo's
+    own lock on the target dir serializes concurrent builds, and every
+    document stages its crate under a content key with its own crate name
+    (see `run_rust`), so two documents never clobber each other's binary.
+    """
+    override = os.environ.get("CARGO_TARGET_DIR")
+    return Path(override) if override else backends_root() / "rust" / "target"
+
+
+def _write_if_changed(path: Path, text: str) -> None:
+    """Write `text` to `path` only when the content differs, so re-running an
+    unchanged document leaves the file's mtime — and cargo's fingerprint —
+    untouched and the rebuild a no-op."""
+    if path.exists() and path.read_text(encoding="utf-8") == text:
+        return
+    path.write_text(text, encoding="utf-8")
+
+
 def run_rust(ir: dict) -> tuple[str, str]:
     """Emit a throwaway crate and run its ``#[test]``s under ``cargo test``.
 
@@ -1032,6 +1056,14 @@ def run_rust(ir: dict) -> tuple[str, str]:
     coeffect, residue-accounted), so a timer document routes to real execution
     here like py/ts — no timer follow-on skip. Only wasm/java still refuse
     timers as a documented follow-on (see ``_timer_follow_on``).
+
+    The crate is staged under the SHARED target dir (`_rust_test_target_dir`)
+    in a directory named by the hash of its emitted source, with the crate
+    name carrying the same key: identical documents land on the same crate
+    and cargo has nothing to recompile, different documents never share a
+    binary, and the dependency graph is built once for all of them
+    (issue #4447).  The staged tree lives in the gitignored target dir, never
+    in a temporary directory that is deleted after the run.
     """
     if shutil.which("cargo") is None:
         return ("skip", Absent("cargo not installed"))
@@ -1042,16 +1074,20 @@ def run_rust(ir: dict) -> tuple[str, str]:
     try:
         emit = _emitter("rust")
         source = _emit_cached("rust", _without_fault_tests(ir))
-        cargo_toml = emit.cargo_toml("revl_test")
+        key = hashlib.sha256(source.encode("utf-8")).hexdigest()[:12]
+        cargo_toml = emit.cargo_toml(f"revl_test_{key}")
     except Exception as error:  # noqa: BLE001 — an emit refusal is a tier failure
         return ("fail", f"emitter refused: {error}")
-    with tempfile.TemporaryDirectory(prefix="revl_test_rust_") as tmpd:
-        tmp = Path(tmpd)
-        (tmp / "src").mkdir()
-        (tmp / "src" / "lib.rs").write_text(source, encoding="utf-8")
-        (tmp / "Cargo.toml").write_text(cargo_toml, encoding="utf-8")
-        result = _capture(["cargo", "test"], cwd=tmp, timeout=600)
-        output = (result.stdout + result.stderr).strip()
+    target_dir = _rust_test_target_dir()
+    crate = target_dir / "revl-test-crates" / key
+    (crate / "src").mkdir(parents=True, exist_ok=True)
+    _write_if_changed(crate / "src" / "lib.rs", source)
+    _write_if_changed(crate / "Cargo.toml", cargo_toml)
+    result = _capture(["cargo", "test", "--manifest-path",
+                       str(crate / "Cargo.toml"),
+                       "--target-dir", str(target_dir)],
+                      cwd=crate, timeout=600)
+    output = (result.stdout + result.stderr).strip()
     if output:
         print(output)
     if result.returncode != 0:
