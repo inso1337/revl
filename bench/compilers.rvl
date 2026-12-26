@@ -154,6 +154,37 @@ extern pure fn wrap_file(src: Str, dest: Str, head: Str, tail: Str) -> Bool = @p
     return True
 }
 
+// Write the bytecode cache of the module at `path` where its import looks for
+// it, with the interpreter running this file (which also runs the worker), so
+// the first measured run already reads it, even under PYTHONDONTWRITEBYTECODE.
+// "" on success, else the first line of the error.
+extern pure fn precompile_py(path: Str) -> Str = @py {
+    import py_compile
+    try:
+        py_compile.compile(path, doraise=True)
+    except Exception as exc:
+        text = str(exc).strip().splitlines()
+        return type(exc).__name__ + ": " + (text[0] if text else "")
+    return ""
+}
+
+// Where the import of the module at `path` looks for its bytecode cache.
+extern pure fn py_cache_of(path: Str) -> Str = @py {
+    import importlib.util
+    return importlib.util.cache_from_source(path)
+}
+
+// Does running `argv` import the module at `path` from its bytecode cache?
+// Runs it once with `-v` and bytecode writing off, so a cache it reads is one
+// that was there before the run.
+extern pure fn imports_from_cache(argv: List[Str], path: Str) -> Bool = @py {
+    import importlib.util, os, subprocess
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    r = subprocess.run([argv[0], "-v"] + list(argv[1:]), capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, env=env, timeout=120)
+    return r.returncode == 0 and ("code object from '" + importlib.util.cache_from_source(os.path.realpath(path)) + "'") in r.stderr
+}
+
 // The Cargo.toml the rust backend writes for a binary crate named `name`.
 extern pure fn rust_cargo_toml(name: Str) -> Str = @py {
     import importlib.util, os
@@ -281,14 +312,36 @@ pub fn ref_worker() -> Str {
   ].join(nl())
 }
 
-// The entry point each tier's worker gets after the emitted module.
+// The py worker's entry script. The emitted module sits beside it as
+// selfhost_worker.py and is imported, not run: CPython never reads or writes a
+// bytecode cache for the script it runs, so a 58,000-line module run as the
+// script is compiled from source on every start (about 1 s of CPU, #4136).
 pub fn py_main() -> Str {
   return [
-    "", "", "if __name__ == '__main__':",
-    "    import sys as _s",
-    "    _a = _s.argv[1:4]",
-    "    _s.stdout.write(drive(_a[0], open(_a[1], encoding='utf-8').read(), _a[2]))", "",
+    "import sys as _s",
+    "from selfhost_worker import drive",
+    "_a = _s.argv[1:4]",
+    "_s.stdout.write(drive(_a[0], open(_a[1], encoding='utf-8').read(), _a[2]))", "",
   ].join(nl())
+}
+
+// Lay out the py worker in `d` from the emitted module text in `emitted`:
+// selfhost_worker.py, its bytecode cache, runtime.py and the entry script
+// worker.py. "" on success, else why the bytecode cache was not written.
+pub fn py_layout(emitted: Str, d: Str) -> Str {
+  remove_tree(d)
+  write_text(`${d}/runtime.py`, ["def __getattr__(n):", "    return lambda *a, **k: None", ""].join(nl()))
+  wrap_file(emitted, `${d}/selfhost_worker.py`, "", "")
+  write_text(`${d}/worker.py`, py_main())
+  return precompile_py(`${d}/selfhost_worker.py`)
+}
+
+// Can the py worker in `d` be reused? Only in the layout above with its
+// bytecode cache: a worker built before #4136 ran the whole module as the
+// script, and one whose precompile failed would compile it on every start.
+pub fn py_current(d: Str) -> Bool {
+  let m = `${d}/selfhost_worker.py`
+  return exists(m) && exists(py_cache_of(m))
 }
 
 pub fn ts_main() -> Str {
@@ -350,7 +403,8 @@ pub fn prepare(cfg: Str, out: Str) -> Built {
   if (sub == "") { return built(cfg, false, [], "unknown configuration", t0) }
   let d = `${out}/build-${cfg}`
   let pre = prebuilt(cfg, d)
-  if (reuses(cfg) && pre.length() > 0 && exists(pre[pre.length() - 1])) {
+  let current = cfg != "py" || py_current(d)
+  if (reuses(cfg) && pre.length() > 0 && exists(pre[pre.length() - 1]) && current) {
     return built(cfg, true, pre, "reused the worker built by an earlier run", t0)
   }
   if (cfg == "ts" && which("node") == "") { return built(cfg, false, [], "node is not on PATH", t0) }
@@ -360,9 +414,8 @@ pub fn prepare(cfg: Str, out: Str) -> Built {
     return built(cfg, false, [], `the reference does not emit the worker to ${cfg}: ${err}`, t0)
   }
   if (cfg == "py") {
-    remove_tree(d)
-    write_text(`${d}/runtime.py`, ["def __getattr__(n):", "    return lambda *a, **k: None", ""].join(nl()))
-    wrap_file(emitted, `${d}/worker.py`, "", py_main())
+    let pyc = py_layout(emitted, d)
+    if (pyc != "") { return built(cfg, false, [], `the bytecode cache of the worker: ${pyc}`, t0) }
     return built(cfg, true, pre, "", t0)
   }
   if (cfg == "ts") {
@@ -809,6 +862,33 @@ test "the ts edits bound their match counts" {
 
 test "a configuration list splits on commas and drops blanks" {
   assert split_list(" ref, py,,rust ") == ["ref", "py", "rust"]
+}
+
+test "the py worker imports its module from the bytecode cache the build wrote" {
+  let d = "build/bench-compilers-test"
+  let src = `${d}/emitted-py.txt`
+  write_text(src, ["from runtime import Ok", "", "def drive(stage, src, rel):", "    return stage + ':' + rel", ""].join(nl()))
+  let w = `${d}/build-py`
+  assert py_layout(src, w) == ""
+  assert exists(`${w}/worker.py`)
+  assert imports_from_cache([python_exe(), `${w}/worker.py`, "none", src, "x.rvl"], `${w}/selfhost_worker.py`)
+  assert first_line([python_exe(), `${w}/worker.py`, "none", src, "x.rvl"]) == "none:x.rvl"
+  remove_tree(d)
+}
+
+test "a py worker is reused only in the cached layout" {
+  let d = "build/bench-compilers-test-reuse"
+  let src = `${d}/emitted-py.txt`
+  write_text(src, ["def drive(stage, src, rel):", "    return stage", ""].join(nl()))
+  let w = `${d}/build-py`
+  assert py_layout(src, w) == ""
+  assert py_current(w)
+  remove_tree(`${w}/__pycache__`)
+  assert !py_current(w)
+  remove_tree(w)
+  write_text(`${w}/worker.py`, "")
+  assert !py_current(w)
+  remove_tree(d)
 }
 
 test "the compilers run, interleaved, and the report is written" {

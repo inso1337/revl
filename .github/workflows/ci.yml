@@ -958,6 +958,9 @@ jobs:
       - run: sh backends/python/setup.sh
       - run: cd backends/python && .venv/bin/pytest -q
       - run: cd backends/python && .venv/bin/python demo.py
+      # Issue #4253: the host config check on every route to a boot. A revl test
+      # file; its session tests start components, so it needs this venv.
+      - run: backends/python/.venv/bin/python -m revl test tests/rvl/host_config_check.rvl --backend py
       # Issue #3959: the demo/ programs must RUN on their target tier, not
       # merely typecheck — the ts acceptance demo sat wrong for months because
       # nothing executed it. Each step below exits non-zero on a failed check,
@@ -976,6 +979,13 @@ jobs:
       - run: backends/python/.venv/bin/python demo/bridge_pyadt.py
         env:
           NO_COLOR: "1"
+      # Issues #4184 and #4049: what `revl serve` says when it cannot start. A
+      # revl test file; it starts components, so it needs this venv.
+      - run: backends/python/.venv/bin/python -m revl test tests/rvl/serve_refusals.rvl
+      # Issue #4185: the config table `revl recover` is given.
+      - run: backends/python/.venv/bin/python -m revl test tests/rvl/recover_config_check.rvl
+      # Issue #2231: a WAL record with no seq settles nothing.
+      - run: backends/python/.venv/bin/python -m revl test tests/rvl/recover_seqless.rvl
       # roadmap item 419a guard: backends/wasm/ and backends/python/tests/
       # each ship a same-named emit.py; combining the two roots in ONE
       # pytest process used to poison sys.modules['emit'] via a sys.path
@@ -1008,6 +1018,11 @@ jobs:
       # cordis-py runtime and otherwise just skips. Verified locally: 6 passed
       # 1 skipped without cordis-py, 7 passed with the pinned fork installed.
       - run: backends/python/.venv/bin/python -m pytest tck/tests/test_tck.py -q
+      # Issue #4155: the bench driver's own tests (`test` blocks in
+      # bench/compilers.rvl). They pin how the bench builds and runs each
+      # compiler and need only Python and revl, which this venv has. The full
+      # bench runs only under REVL_BENCH=1, so this takes seconds.
+      - run: backends/python/.venv/bin/python -m revl test bench/compilers.rvl --backend py
 
   # Issue #3008: the signature verification dependency is a pinned, hashed lock
   # rather than a floating wheel. This job proves a fresh venv installs that
@@ -3017,6 +3032,7 @@ jobs:
           tests/test_total_field_surface.py
           tests/test_ts_block_arm_record_capture_2297.py
           tests/test_ts_seam_int_1566.py
+          tests/test_ts_seam_variant_args_4200.py
           tests/test_value_float.py
           tests/test_value_stdlib.py
           tests/test_verdict_test_count_2286.py

@@ -1802,14 +1802,23 @@ def serve_http(ir: dict, config: dict | None = None, *,
                               declared=declared, decoder_for=_live_decoder,
                               refuse_ungated_emissions=refuse_ungated_emissions,
                               health_path=health_path)
-    httpd = build_http_server(face, host, port, exposure=exposure)
-    if listener is not None:
-        listener.face = face
-        try:
+    httpd = None
+    try:
+        httpd = build_http_server(face, host, port, exposure=exposure)
+        if listener is not None:
+            listener.face = face
             listener.start()
-        except Exception:
+    except BaseException:
+        # issue #4184: nothing was served, so the activation is rolled back as
+        # a failed one is: its undos and compensations run, nothing is committed
+        if httpd is not None:
             httpd.server_close()
-            raise
+        if wall_clock and hasattr(session, "stop_wall_clock"):
+            session.stop_wall_clock()
+        if getattr(session, "loaded", False):
+            if not session.abort().get("noResidue", False):
+                print("revl serve --http: torn down, noResidue=false", file=sys.stderr)
+        raise
     bound_host, bound_port = httpd.server_address[:2]
     scheme = "https" if httpd.tls_context is not None else "http"
     # issue #3444: the session's loop idles on this thread, the process main
