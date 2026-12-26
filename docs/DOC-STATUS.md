@@ -156,7 +156,7 @@ regenerated rather than edited.
 | registry.md | needs-work | 47 | yes |
 | rejections.md | needs-work | 11 |  |
 | repair-loop.md | needs-work | 24 |  |
-| replay.md | needs-work | 51 |  |
+| replay.md | needs-work | 52 |  |
 | revl-anchor.md | current | 0 | written with issue #2723 |
 | revl-attest.md | current | 9 |  |
 | revl-diff.md | current | 19 |  |

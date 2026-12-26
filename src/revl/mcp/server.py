@@ -7789,7 +7789,11 @@ TOOLS = [
         "description": "Re-run the tail after step k by re-invoking the service calls "
                        "that produced it — how you re-test after a fix. Activation-body "
                        "steps are reported as not replayable (the body is one generator; "
-                       "its head cannot be skipped) rather than faked.",
+                       "its head cannot be skipped) rather than faked, and so is a call "
+                       "whose recorded arguments carry a redacted `Secret[T]` placeholder: "
+                       "re-issuing it would hand the service the placeholder in place of "
+                       "the value, so the step is reported as not replayable and nothing "
+                       "is called (issue #4296).",
         "inputSchema": {
             "type": "object",
             "properties": {

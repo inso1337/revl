@@ -2603,7 +2603,10 @@ step. Returns the found step's full record.
 
 Re-run the tail after step k by re-invoking the service calls that produced it -
 how you re-test after a fix. Activation-body steps are reported as not
-replayable rather than faked.
+replayable rather than faked, and so is a call whose recorded arguments carry
+a redacted `Secret[T]` placeholder: re-issuing it would hand the service the
+placeholder in place of the value, so the step is reported as not replayable
+and nothing is called (issue #4296).
 
 - Inputs: `from` (replay steps after this one, required); `component`.
 

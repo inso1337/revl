@@ -162,13 +162,15 @@ def test_the_wal_grant_record_never_holds_the_secret_host(tmp_path):
 @needs_cordis
 def test_replay_forward_never_re_derives_the_secret_host(tmp_path):
     """LEAK 1, the model-context half the audit sharpened. `replay_forward`
-    re-invokes the original call, and a still-class-(c) crossing raises
-    `ApprovalRequired` again — its FRESH ticket is copied straight into
+    re-invokes the original call, and a still-class-(c) crossing used to raise
+    `ApprovalRequired` again — its FRESH ticket copied straight into
     `replay_forward`'s own result (session.py, `outcome["ticket"] = exc.ticket`),
-    a SEPARATE, later tool response than the one that first asked. Since the
-    fix is at `bind_resource_scope` (the ticket's only source), the re-derived
-    ticket is safe for the same reason the first one is — proven here rather
-    than assumed."""
+    a SEPARATE, later tool response than the one that first asked. Issue #4296
+    closes the route one layer earlier: the recorded args carry the redacted
+    placeholder, so the step is refused as NOT REPLAYABLE before `Session.call`
+    runs at all — no fresh ticket is re-derived, and the placeholder is never
+    handed to the service either. The secret host appears nowhere in the
+    report."""
     session = _session()
     session.load(_ir(), record=True)
     _open_wal(session, tmp_path)
@@ -180,14 +182,16 @@ def test_replay_forward_never_re_derives_the_secret_host(tmp_path):
     session.step_back("Agent", 1, force=True)
     report = session.replay_forward("Agent", 1)
     outcome = next(r for r in report["replayed"] if r["method"] == "send")
-    assert outcome.get("approvalRequired") is True
-    blob = json.dumps(outcome["ticket"])
+    assert "result" not in outcome
+    assert "ticket" not in outcome
+    assert outcome.get("approvalRequired") is None
+    assert "not replayable" in outcome["error"]
+    assert "redacted" in outcome["error"]
+    blob = json.dumps(report)
     assert CANARY_HOST not in blob
-    assert REDACTED_SECRET in blob
-    # the ALREADY-landed item-256 Slice 3 fix covers the replayed args
-    # themselves (declared `Secret[Str]` on the service op too) — confirmed
-    # here as the other half of what a replayed response exposes.
-    assert CANARY_HOST not in json.dumps(outcome["args"])
+    # the record keeps its shape: the placeholder stands in the args, and the
+    # refusal names the redaction as the reason
+    assert REDACTED_SECRET in json.dumps(outcome["args"])
 
 
 @needs_cordis
