@@ -38,7 +38,7 @@
 
 ["function", "component-effect-undo-frame-and-witnessed-wal-emission", "_emit_effect_step", 17, 17]
 
-["function", "component-effect-undo-frame-and-witnessed-wal-emission", "_emit_method_witnessed_step", 47, 47]
+["function", "component-effect-undo-frame-and-witnessed-wal-emission", "_emit_method_witnessed_step", 50, 50]
 
 ["function", "component-effect-undo-frame-and-witnessed-wal-emission", "_emit_pins", 3, 3]
 
@@ -400,7 +400,7 @@
 
 ["function", "stc-go-component-activation-and-provided-service-implementat", "_emit_host_stubs", 22, 22]
 
-["function", "stc-go-component-activation-and-provided-service-implementat", "_emit_method_body", 60, 60]
+["function", "stc-go-component-activation-and-provided-service-implementat", "_emit_method_body", 64, 64]
 
 ["function", "stc-go-component-activation-and-provided-service-implementat", "_emit_provide_impl", 3, 3]
 

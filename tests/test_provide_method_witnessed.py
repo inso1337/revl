@@ -301,3 +301,58 @@ def test_wal_writes_no_discharge_on_abort(files, tmp_path, monkeypatch):
     assert len(descriptors) == len(files)
     discharges = [r for r in written["records"] if r.get("record") == "discharge"]
     assert discharges == [], "an aborted teardown must not write a discharge record"
+
+
+# ---------------------------------------------------------------------------
+# 5. a witnessed call may be BOUND in a provide-method body and its Result
+#    returned: the inverse still registers on Ok only, into the activation frame
+# ---------------------------------------------------------------------------
+
+_BOUND_SOURCE = _SOURCE.replace(
+    'service Ops { emission fn touch(p: Str) }',
+    'service Ops { emission fn touch(p: Str) -> Result[Stash, FsError] }',
+).replace(
+    '      effect stash_path(p)',
+    chr(10).join([
+        '      let r = effect stash_path(p)',
+        '      return r',
+    ]),
+)
+
+
+def _steps(node):
+    if isinstance(node, dict):
+        if 'step' in node:
+            yield node
+        for v in node.values():
+            yield from _steps(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _steps(v)
+
+
+def test_bound_witnessed_call_in_provide_method_lowers():
+    assert 'let r = effect stash_path(p)' in _BOUND_SOURCE
+    ir = compile_source(_BOUND_SOURCE, 'provide_method_witnessed_bound.rvl')
+    lets = [s for s in _steps(ir) if s.get('step') == 'let-effect']
+    assert len(lets) == 1
+    (step,) = lets
+    # the declared inverse is the accumulator's, never a site `undo`
+    assert 'undo' not in step
+    assert step['acquire'].get('name') == 'stash_path'
+
+
+@needs_cordis
+def test_bound_witnessed_call_returns_result_and_registers_on_ok(files):
+    session = _session()
+    session.load(copy.deepcopy(
+        compile_source(_BOUND_SOURCE, 'provide_method_witnessed_bound.rvl')))
+    frame = _sole_frame(session)
+    for path in files:
+        session.call('ops', 'touch', [path])
+        assert _mutated(path)
+    assert len(frame._transactional) == len(files)
+
+    frame.abort()
+    session.unload()
+    assert all(_pristine(p) for p in files)

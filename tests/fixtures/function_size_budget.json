@@ -4,7 +4,7 @@
   "src/revl/lower.py": {
    "_lower_provide": {
     "recorded": 1019,
-    "ceiling": 1081,
+    "ceiling": 1094,
     "raised": [
      {
       "to": 1053,
@@ -30,6 +30,11 @@
       "to": 1081,
       "why": "grew in #3970 (start an async call without awaiting it, #3968): a `Task[T]` may not cross the service signature, and the body is marked as a provide method",
       "pr": 3970
+     },
+     {
+      "to": 1094,
+      "why": "grew in #4320 (bind and return the Result of a witnessed call in a provide-method body); recorded at the measured size",
+      "pr": 4320
      }
     ]
    },
@@ -344,12 +349,17 @@
    },
    "_method_body_lines": {
     "recorded": 207,
-    "ceiling": 233,
+    "ceiling": 243,
     "raised": [
      {
       "to": 233,
       "why": "grew in #3769 (lang: register a bracket under an if arm in a provide method (slice 1 of #3339)); recorded at the measured size",
       "pr": 3769
+     },
+     {
+      "to": 243,
+      "why": "grew in #4320 (bind and return the Result of a witnessed call in a provide-method body); recorded at the measured size",
+      "pr": 4320
      }
     ]
    },
@@ -616,8 +626,14 @@
    },
    "_emit_method_body": {
     "recorded": 183,
-    "ceiling": 183,
-    "raised": []
+    "ceiling": 190,
+    "raised": [
+     {
+      "to": 190,
+      "why": "grew in #4320 (bind and return the Result of a witnessed call in a provide-method body); recorded at the measured size",
+      "pr": 4320
+     }
+    ]
    },
    "_emit_go_bridge": {
     "recorded": 180,

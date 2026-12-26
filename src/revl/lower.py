@@ -17057,8 +17057,21 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                 # extension).
                 with _acquire_position(env, mstmt.acquire):
                     acquire = _lower_expr(mstmt.acquire, env, mode="setup")
+                # A witnessed extern call is admitted bound too: like the
+                # result-declared host verb above, the bind names a checked
+                # VALUE (its `Result[W, E]`), not a request-scoped handle, and
+                # its declared inverse joins the activation frame's teardown
+                # accumulator on `Ok` only, exactly as the unbound statement
+                # form does (`_lower_effect_step` builds the same step, and the
+                # emitter's `_method_witnessed_step` already binds the Result).
+                witnessed = (acquire.get("kind") == "fn"
+                             and acquire.get("name")
+                             in getattr(env, "witnessed_externs", ()))
                 result_type = _host_result_type(acquire, env)
-                if result_type is None:
+                if result_type is None and witnessed:
+                    result_type = infer_ir(acquire, env.type_env, env.types,
+                                           env.services)
+                if result_type is None and not witnessed:
                     # issue #2972: `code`/`category` so the acquire class is
                     # the SAME one its value spelling is refused under
                     # (`_acquire_value_refusal`); the message is unchanged.
