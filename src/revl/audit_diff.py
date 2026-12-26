@@ -1069,6 +1069,183 @@ def diff_cardinality(prev: dict, new: dict) -> dict:
             "cardinality_tightened": sorted(tightened)}
 
 
+def _route_key(route: dict) -> tuple[str, str]:
+    return (str(route.get("method") or "").upper(), route.get("path") or "")
+
+
+def diff_routes(prev: dict, new: dict) -> dict:
+    """Diff the `routes` surface (issue #3851; finding #4492-F1).
+
+    A route is a reachable HTTP endpoint, so a route change is an authority
+    change the crossing set cannot see. A NEW route is a new endpoint (a
+    widening, above all an unauthenticated one); `auth` removed from a route
+    that stays drops the credential that guarded it (a widening); the
+    capabilities the handler can reach growing is a widening. The reverse
+    directions (a route removed, `auth` gained, capabilities tightened) are
+    narrowings. Routes are keyed by (method, path). Unlike a host-body digest,
+    the route table IS the authority surface, so a route present on only one
+    side is a real addition or removal, not a schema change.
+    """
+    def _by_key(audit: dict) -> dict[tuple[str, str], dict]:
+        return {_route_key(r): r for r in (audit.get("routes") or [])}
+
+    prev_r = _by_key(prev)
+    new_r = _by_key(new)
+    widened: list[str] = []
+    tightened: list[str] = []
+    for key in prev_r.keys() | new_r.keys():
+        method, path = key
+        before = prev_r.get(key)
+        after = new_r.get(key)
+        label = f"{method}:{path}"
+        if before is None:
+            widened.append(f"route-added:{label}")
+            continue
+        if after is None:
+            tightened.append(f"route-removed:{label}")
+            continue
+        b_auth = before.get("auth")
+        a_auth = after.get("auth")
+        if b_auth and not a_auth:
+            widened.append(f"route-auth-removed:{label}")
+        elif a_auth and not b_auth:
+            tightened.append(f"route-auth-added:{label}")
+        elif a_auth and b_auth and a_auth != b_auth:
+            widened.append(f"route-auth-changed:{label}")
+        b_caps = set(before.get("capabilities") or [])
+        a_caps = set(after.get("capabilities") or [])
+        if a_caps - b_caps:
+            widened.append(f"route-caps-widened:{label}")
+        if b_caps - a_caps:
+            tightened.append(f"route-caps-tightened:{label}")
+    return {"routes_widened": sorted(widened),
+            "routes_tightened": sorted(tightened)}
+
+
+def diff_distributability(prev: dict, new: dict) -> dict:
+    """Diff the `distributability` surface (finding #4492-F2).
+
+    `distributability[service].verdict` is `address-space-bound` or
+    `transport-safe`. A service that moves from address-space-bound to
+    transport-safe becomes deployable across a process boundary - a security
+    boundary change the crossing set cannot see. The reverse is a narrowing.
+    Only services present in both audits are compared; a brand-new service is
+    already a `diff_crossings` addition.
+    """
+    prev_d = prev.get("distributability") or {}
+    new_d = new.get("distributability") or {}
+    widened: list[str] = []
+    tightened: list[str] = []
+    for name in prev_d.keys() & new_d.keys():
+        before = (prev_d[name] or {}).get("verdict")
+        after = (new_d[name] or {}).get("verdict")
+        if before == after:
+            continue
+        if before == "address-space-bound" and after == "transport-safe":
+            widened.append(f"distributability:{name}:transport-safe")
+        elif before == "transport-safe" and after == "address-space-bound":
+            tightened.append(f"distributability:{name}:address-space-bound")
+        else:
+            widened.append(f"distributability:{name}:{after}")
+    return {"distributability_widened": sorted(widened),
+            "distributability_tightened": sorted(tightened)}
+
+
+def _retention_key(row: dict) -> tuple:
+    return (row.get("kind"), row.get("callee"), row.get("index"))
+
+
+def diff_retention(prev: dict, new: dict) -> dict:
+    """Diff the `retention` surface (item 308 F10; finding #4492-F3).
+
+    Each row is a declared position where a resource handle leaves revl's
+    sight - an information-flow frontier the crossing set cannot see. A NEW
+    row is a new retention point (a widening); a removed row is a narrowing. A
+    row that stays but carries a different `resource` or `type` is a change to
+    what is retained at that frontier (a widening). Rows are keyed by
+    (kind, callee, index).
+    """
+    def _by_key(audit: dict) -> dict[tuple, dict]:
+        return {_retention_key(r): r for r in (audit.get("retention") or [])}
+
+    prev_r = _by_key(prev)
+    new_r = _by_key(new)
+    widened: list[str] = []
+    tightened: list[str] = []
+    for key in prev_r.keys() | new_r.keys():
+        kind, callee, index = key
+        before = prev_r.get(key)
+        after = new_r.get(key)
+        label = f"{kind}:{callee}:{index}"
+        if before is None:
+            widened.append(f"retention-added:{label}")
+            continue
+        if after is None:
+            tightened.append(f"retention-removed:{label}")
+            continue
+        if (before.get("resource") != after.get("resource")
+                or before.get("type") != after.get("type")):
+            widened.append(f"retention-changed:{label}")
+    return {"retention_widened": sorted(widened),
+            "retention_tightened": sorted(tightened)}
+
+
+def diff_externs_idempotency(prev: dict, new: dict) -> dict:
+    """Diff the extern idempotency fields (finding #4492-F4).
+
+    `externs[*].undo_idempotent` says the inverse can be replayed safely on
+    recovery; dropping it (true -> absent) means the inverse can no longer be
+    trusted to replay - a widening. `externs[*].idempotency_key` is the
+    deduplication key for retries; changing or dropping it changes how retries
+    dedup - a widening. The reverse directions (gained) are safe. Only externs
+    present in both audits are compared; a brand-new extern is already a
+    `diff_crossings` addition.
+    """
+    def _by_name(audit: dict) -> dict[str, dict]:
+        return {e.get("name"): e for e in (audit.get("externs") or [])}
+
+    prev_e = _by_name(prev)
+    new_e = _by_name(new)
+    widened: list[str] = []
+    tightened: list[str] = []
+    for name in prev_e.keys() & new_e.keys():
+        before = prev_e[name]
+        after = new_e[name]
+        b_undo = bool(before.get("undo_idempotent"))
+        a_undo = bool(after.get("undo_idempotent"))
+        if b_undo and not a_undo:
+            widened.append(f"undo-idempotency-lost:{name}")
+        elif a_undo and not b_undo:
+            tightened.append(f"undo-idempotency-gained:{name}")
+        b_key = before.get("idempotency_key")
+        a_key = after.get("idempotency_key")
+        if b_key and a_key and b_key != a_key:
+            widened.append(f"idempotency-key-changed:{name}")
+        elif b_key and not a_key:
+            widened.append(f"idempotency-key-removed:{name}")
+        elif a_key and not b_key:
+            tightened.append(f"idempotency-key-added:{name}")
+    return {"externs_idempotency_widened": sorted(widened),
+            "externs_idempotency_tightened": sorted(tightened)}
+
+
+def diff_parallel_plan(prev: dict, new: dict) -> dict:
+    """Diff the `parallel_plan` surface (item 259; finding #4492-F5).
+
+    REPORT-ONLY for now: slice 1 is checker-only, so a changed plan is listed
+    but does not gate; it becomes significant when slice 2's runtime fan-out
+    lands. Each component whose derived parallelizable partition changed is
+    reported.
+    """
+    prev_p = prev.get("parallel_plan") or {}
+    new_p = new.get("parallel_plan") or {}
+    changed: list[str] = []
+    for comp in prev_p.keys() | new_p.keys():
+        if prev_p.get(comp) != new_p.get(comp):
+            changed.append(f"parallel-plan:{comp}")
+    return {"parallel_plan_changed": sorted(changed)}
+
+
 # issue #3182: the buckets the drift gate fails on, in report order. Each pair
 # is (the `widening_from_audits` key, the differ bucket it reads). This is the
 # one gated set: `evaluate` (`revl audit --diff`) and the MCP update path's
@@ -1086,16 +1263,21 @@ GATED_BUCKETS: tuple[tuple[str, str], ...] = (
     ("recoveryWeakened", "recovery_weakened"),
     ("registersWeakened", "registers_weakened"),
     ("cardinalityWidened", "cardinality_widened"),
+    ("routesWidened", "routes_widened"),
+    ("distributabilityWidened", "distributability_widened"),
+    ("retentionWidened", "retention_widened"),
+    ("externsIdempotencyWidened", "externs_idempotency_widened"),
 )
 
 
 def drift(prev: dict, new: dict) -> dict:
     """Every differ's buckets between two audits, merged into one dict.
 
-    The nine differs: the crossing set and its reach, inverse provenance,
-    per-emission capability scopes, host backends and body digests, recovery inverses,
-    capability registers and emission cardinality. Their bucket names are
-    disjoint, so the merge loses nothing.
+    The differs: the crossing set and its reach, inverse provenance,
+    per-emission capability scopes, host backends and body digests, recovery
+    inverses, capability registers, emission cardinality, the route table,
+    distributability, the retention frontier, extern idempotency and the
+    parallel plan. Their bucket names are disjoint, so the merge loses nothing.
     """
     return {
         **diff_crossings(prev, new),
@@ -1106,6 +1288,11 @@ def drift(prev: dict, new: dict) -> dict:
         **diff_recovery(prev, new),
         **diff_registers(prev, new),
         **diff_cardinality(prev, new),
+        **diff_routes(prev, new),
+        **diff_distributability(prev, new),
+        **diff_retention(prev, new),
+        **diff_externs_idempotency(prev, new),
+        **diff_parallel_plan(prev, new),
     }
 
 
@@ -1167,6 +1354,11 @@ _REPORTED_BUCKETS: tuple[str, ...] = (
     "recovery_dropped", "recovery_weakened", "recovery_added",
     "registers_weakened", "registers_strengthened",
     "cardinality_widened", "cardinality_tightened",
+    "routes_widened", "routes_tightened",
+    "distributability_widened", "distributability_tightened",
+    "retention_widened", "retention_tightened",
+    "externs_idempotency_widened", "externs_idempotency_tightened",
+    "parallel_plan_changed",
 )
 
 
@@ -1290,6 +1482,13 @@ _WIDENED_SECTIONS: tuple[tuple[str, str], ...] = (
      "floor dropped)"),
     ("cardinality_widened", "emission cardinality WIDENED (more crossings per "
      "activation)"),
+    ("routes_widened", "route WIDENED (an endpoint added, unguarded, or "
+     "reaching more)"),
+    ("distributability_widened", "distributability WIDENED (a service became "
+     "transport-safe)"),
+    ("retention_widened", "retention WIDENED (a new resource-handle frontier)"),
+    ("externs_idempotency_widened", "extern idempotency WEAKENED (replay or "
+     "dedup no longer safe)"),
 )
 
 _SAFE_SECTIONS: tuple[tuple[str, str], ...] = (
@@ -1298,6 +1497,11 @@ _SAFE_SECTIONS: tuple[tuple[str, str], ...] = (
     ("recovery_added", "recovery gained (safe)"),
     ("registers_strengthened", "idempotency register strengthened (safe)"),
     ("cardinality_tightened", "emission cardinality tightened (safe)"),
+    ("routes_tightened", "route tightened (safe)"),
+    ("distributability_tightened", "distributability tightened (safe)"),
+    ("retention_tightened", "retention removed (safe)"),
+    ("externs_idempotency_tightened", "extern idempotency gained (safe)"),
+    ("parallel_plan_changed", "parallel plan changed (report-only)"),
 )
 
 
