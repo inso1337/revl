@@ -1895,6 +1895,128 @@ def _is_shipped_stdlib(file: str) -> bool:
         return False
 
 
+def _shipped_auth_service_names(program: Program, filename: str) -> set[str]:
+    """The service names whose provide body may call a composition-supplied
+    validator (issue #3991): the `Auth` service declared in the shipped
+    `stdlib/auth.rvl` — never an application module's namesake, and never a
+    local `stdlib/` that shadows the shipped one."""
+    names: set[str] = set()
+    for svc in program.services:
+        if svc.name != "Auth":
+            continue
+        file = program.decl_files.get(id(svc), filename)
+        if not _is_shipped_stdlib(file):
+            continue
+        if os.path.basename(os.path.realpath(file)) != "auth.rvl":
+            continue
+        names.add(svc.name)
+    return names
+
+
+# Node kinds whose subtree runs LATER than the call that contains it — an
+# arrow body, a timer fire, a started task, an isolate, a stream iteration —
+# so a reference written inside one is not "behind `Auth.validate`" even when
+# it sits textually inside the provide body: the closure escapes and runs
+# wherever it is later invoked (issue #3991).
+_DEFERRED_REF_AST = (ExprArrow, TimerStmt, StartExpr, IsolateStmt,
+                     StreamIterStmt, SubscribeExpr)
+
+
+def _reference_sites(program: Program, filename: str) -> list[tuple]:
+    """Every module-level name reference in the program's bodies, as
+    `(kind, a, b, line, in_auth_provide, direct_call)` records:
+
+    * `("var", name, None, line, auth, direct)` — a bare `name` expression;
+      `direct` is True only when it is the callee of a call;
+    * `("ns", alias, field, line, auth, True)` — a qualified
+      `alias.field(...)` call, whether a module-namespace call or a method
+      call. The sanction matches these on the FIELD name, over-approximating
+      so no laundering spelling is ever missed (a false match refuses, it
+      never admits).
+
+    `auth` is True only inside the provide body of a component providing the
+    shipped stdlib `Auth` service — the one place a composition-supplied
+    validator may be called from. Deferred subtrees (arrows, timers, …) and
+    an effect's `undo` run later than the enclosing call, so they never
+    inherit it.
+    """
+    out: list[tuple] = []
+    auth_names = _shipped_auth_service_names(program, filename)
+
+    def walk(root, auth: bool) -> None:
+        stack = [(root, auth, False)]
+        seen: set[int] = set()
+        while stack:
+            node, a, direct = stack.pop()
+            if node is None or isinstance(node, (str, bytes, int, float, bool)):
+                continue
+            if isinstance(node, (list, tuple, set, frozenset)):
+                for item in node:
+                    stack.append((item, a, False))
+                continue
+            if isinstance(node, dict):
+                for item in node.values():
+                    stack.append((item, a, False))
+                continue
+            if not dataclasses.is_dataclass(node) or id(node) in seen:
+                continue
+            seen.add(id(node))
+            if isinstance(node, ExprVar):
+                out.append(("var", node.name, None, node.line, a, direct))
+                continue
+            if isinstance(node, ExprCall):
+                cal = node.callee
+                if isinstance(cal, ExprField) and isinstance(cal.target, ExprVar):
+                    out.append(("ns", cal.target.name, cal.name, cal.line,
+                                a, True))
+                    for arg in node.args:
+                        stack.append((arg, a, False))
+                    continue
+                stack.append((cal, a, True))
+                for arg in node.args:
+                    stack.append((arg, a, False))
+                continue
+            if isinstance(node, ExprOptCall):
+                if isinstance(node.target, ExprVar):
+                    out.append(("ns", node.target.name, node.method,
+                                node.line, a, True))
+                else:
+                    stack.append((node.target, a, False))
+                for arg in node.args:
+                    stack.append((arg, a, False))
+                continue
+            if isinstance(node, _DEFERRED_REF_AST):
+                for fld in dataclasses.fields(node):
+                    stack.append((getattr(node, fld.name), False, False))
+                continue
+            if isinstance(node, (EffectStmt, LetEffect)):
+                for fld in dataclasses.fields(node):
+                    stack.append((getattr(node, fld.name),
+                                  False if fld.name == "undo" else a, False))
+                continue
+            for fld in dataclasses.fields(node):
+                stack.append((getattr(node, fld.name), a, False))
+
+    for fld in dataclasses.fields(program):
+        if fld.name == "components":
+            continue
+        walk(getattr(program, fld.name), False)
+    for comp in program.components:
+        auth_keys = {key for (key, svc, _ln) in comp.provides
+                     if svc in auth_names}
+        for fld in dataclasses.fields(comp):
+            if fld.name != "body":
+                walk(getattr(comp, fld.name), False)
+        for stmt in comp.body:
+            if isinstance(stmt, ProvideStmt):
+                inner = stmt.key in auth_keys
+                for method in stmt.methods:
+                    walk(method, inner)
+            else:
+                walk(stmt, False)
+    return out
+
+
 def _check_principal_producers(program: Program, filename: str) -> None:
     """item 457 S2 (docs/design/457-endpoint-one-definition.md, "Authorization:
     explicit, and not derivable"): `Auth.validate` is the SOLE producer of a
@@ -1915,34 +2037,87 @@ def _check_principal_producers(program: Program, filename: str) -> None:
     `stdlib/auth.rvl` (the `Auth.validate` signature and the `host_validate`
     extern behind it). Every other module — including a local `stdlib/` that
     shadows the shipped one — is refused, and the refusal names the sole
-    producer so it reads as the missing authorization STEP."""
+    producer so it reads as the missing authorization STEP.
+
+    Issue #3991 adds the one sanctioned exception, the composition-supplied
+    validator: an application `fn`/`extern` whose result carries `Principal`
+    is ADMITTED when every use of it is a direct call inside the provide body
+    of a component providing the shipped `Auth` service — that body IS
+    `Auth.validate`'s implementation, so the minter stays behind
+    `Auth.validate` and a handler calling it directly stays refused. A service
+    method signature gets no sanction: it is a door every consumer walks
+    through by contract, not by a call site this check can see. Value
+    references (the minter escaping as a function value), deferred subtrees
+    (an arrow or timer that runs later) and uses anywhere else all stay
+    refused."""
     mentioning = _principal_mentioning_types(program)
 
     def produces(returns: str | None) -> bool:
         words = _type_words(returns)
         return PRINCIPAL in words or bool(words & mentioning)
 
-    def check(decl, line: int, what: str, returns: str | None) -> None:
+    sites: list[tuple] | None = None
+
+    def unsanctioned(name: str) -> str | None:
+        """None when `name` is admitted under the wiring sanction (issue
+        #3991): at least one use, and every use a direct call inside the
+        provide body of a component providing the shipped `Auth` service.
+        Otherwise a short phrase naming the offending site."""
+        nonlocal sites
+        if sites is None:
+            sites = _reference_sites(program, filename)
+        uses = [s for s in sites
+                if (s[0] == "var" and s[1] == name)
+                or (s[0] == "ns" and s[2] == name)]
+        if not uses:
+            return "it has no call site at all"
+        for kind, _a, _b, line, auth, direct in uses:
+            if not auth:
+                return f"its use on line {line} is outside that provide body"
+            if kind == "var" and not direct:
+                return (f"its reference on line {line} is a value, not a "
+                        f"direct call")
+        return None
+
+    def check(decl, line: int, what: str, returns: str | None,
+              sanctionable: bool) -> None:
         if not produces(returns):
             return
         file = program.decl_files.get(id(decl), filename)
         if _is_shipped_stdlib(file):
             return
-        raise RevlError(
-            file, line,
+        base = (
             f"{what} declares a result carrying `Principal`, the reserved "
             f"opaque authorization principal — only the shipped "
             f"`Auth.validate` (stdlib/auth.rvl) may produce one, and a second "
-            f"producer hands a body an authorization it never obtained",
+            f"producer hands a body an authorization it never obtained")
+        if sanctionable:
+            why = unsanctioned(decl.name)
+            if why is None:
+                return
+            raise RevlError(
+                file, line,
+                base + f", and the composition-validator wiring (issue #3991) "
+                f"admits it only when every use is a direct call inside the "
+                f"provide body of a component providing the shipped `Auth` "
+                f"service — {why}",
+                hint=PRINCIPAL_PRODUCER_HINT, code="G4", category="route")
+        raise RevlError(
+            file, line, base,
             hint=PRINCIPAL_PRODUCER_HINT, code="G4", category="route")
 
     for fn in program.fn_decls:
-        check(fn, fn.line, f"`fn {fn.name}`", fn.returns)
+        check(fn, fn.line, f"`fn {fn.name}`", fn.returns, sanctionable=True)
     for ext in program.externs:
-        check(ext, ext.line, f"`extern {ext.name}`", ext.returns)
+        check(ext, ext.line, f"`extern {ext.name}`", ext.returns,
+              sanctionable=True)
     for svc in program.services:
         for m in svc.methods.values():
-            check(svc, m.line, f"`{svc.name}.{m.name}`", m.returns)
+            # a service signature is a door every consumer walks through by
+            # contract, not by a call site this check can see, so it gets no
+            # sanction (issue #3991)
+            check(svc, m.line, f"`{svc.name}.{m.name}`", m.returns,
+                  sanctionable=False)
 
 
 def _lower_type_decls(program: Program, filename: str) -> dict:
