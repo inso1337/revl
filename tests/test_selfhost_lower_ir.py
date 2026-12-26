@@ -697,6 +697,45 @@ def test_native_ir_stamps_operands_over_a_generic_call(lower_to_ir):
     assert native["components"] == reference["components"]
 
 
+def test_native_ir_stamps_expected_on_a_component_let(lower_to_ir):
+    """An annotated provide-method `let`/`var` pins its value the way
+    `_lower_provide` does: an empty `List[..]` literal and an empty `Map` take
+    the declared type as `expected` (`_pin_empty_literal`, an alias resolved
+    first), a generic record literal takes it too (`_pin_record_expected`), and
+    a non-empty list takes nothing. The binding also holds the declared type,
+    so `m[k] + 1` stamps `operands`. The native producer dropped the
+    annotation, which left the go tier guessing `[]int64{}` for a
+    `List[Str]`."""
+    source = (
+        "type Names = List[Str]\n"
+        "type Bx[T] = { v: T }\n"
+        "service Dup { fn dup(k: Str) -> Int }\n"
+        "component D provides dup: Dup {\n"
+        "  provide dup {\n"
+        "    fn dup(k) {\n"
+        "      let xs: List[Str] = []\n"
+        "      var m: Map[Str, Int] = Map.empty()\n"
+        "      let c: Names = []\n"
+        "      let d: List[Int] = [1]\n"
+        "      let b: Bx[List[Int]] = { v: [] }\n"
+        "      let w = m[k] + 1\n"
+        "      return w\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+    reference = compile_source(source)
+    native = json.loads(lower_to_ir(source))
+    body = reference["components"][0]["body"][0]["methods"][0]["body"]
+    assert body[0]["value"]["expected"] == "List[Str]"
+    assert body[1]["value"]["expected"] == "Map[Str, Int]"
+    assert body[2]["value"]["expected"] == "List[Str]"
+    assert "expected" not in body[3]["value"]
+    assert body[4]["value"]["expected"] == "Bx[List[Int]]"
+    assert body[5]["value"]["operands"] == "Int"
+    assert native["components"] == reference["components"]
+
+
 @pytest.mark.parametrize("source", [
     "fn caller(x: Int) -> Int { let f = later return f(x) + 1 }\n"
     "pub fn later(x: Int) -> Int { return x }\n",
