@@ -1219,6 +1219,16 @@ def _component_config(ir: dict, config: dict, name: str) -> dict:
     return component_config(ir or {}, config, name)
 
 
+def _plug_config(ir: dict, config: dict, name: str, module) -> dict:
+    """The table a plug hands the component: `_component_config` with any
+    variant wire tags rebuilt into case instances (issue #4262) — the same
+    decode `run._Driver._load` applies, so a swap or turn successor boots with
+    the case its code matches instead of the raw wire dict."""
+    from ..run import _decode_wire_config  # noqa: PLC0415 (lazy: run imports cordis)
+
+    return _decode_wire_config(_component_config(ir, config, name), module)
+
+
 def _configure_rows_from_host(ir: dict, config: dict | None) -> dict:
     """`composition.configure_rows_from_host` (issue #3484)."""
     from ..composition import configure_rows_from_host  # noqa: PLC0415
@@ -4938,7 +4948,7 @@ class Session:
                 f"the composition has no component `{name}` to load — the plan "
                 "artifact is inconsistent with its resulting IR")
         fiber = driver.root.plugin(body,
-                                   _component_config(ir, driver.config, name))
+                                   _plug_config(ir, driver.config, name, module))
         driver.fibers[name] = fiber
         await driver._flush()
         if fiber.state == driver.FiberState.LOADING:
@@ -7063,7 +7073,7 @@ class Session:
                 name = comp["name"]
                 fiber = runtime_mod.plug(
                     driver.root, getattr(module, name),
-                    _component_config(driver.ir, driver.config, name))
+                    _plug_config(driver.ir, driver.config, name, module))
                 driver.fibers[name] = fiber
                 await driver._flush()
                 if fiber.state == driver.FiberState.LOADING:
