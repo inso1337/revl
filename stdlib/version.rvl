@@ -162,6 +162,15 @@
 //        socket opens, and redirects are still never followed. A vendored copy
 //        under the old stamp refuses every plain-http call, so its author is
 //        still hand-writing the local service's HTTP body.
+//  21 -> adds `stdlib/derived.rvl` (derived values that go stale): the
+//        versioned input store and the derived-value record --
+//        `InputVersion`, `InputStore`, `InputUse`, `InputChange`, `Derived`,
+//        `Reading` (`Current` / `Stale` / `Retracted`), `inputs_empty`,
+//        `input_version`, `supersede_in`, `retract_in`, `unsupersede_in`,
+//        `derive` and `derived_get`. Same reason as item 104: a vendored copy
+//        under the old stamp has no way to say which input versions a
+//        derived value used, so a corrected input leaves its conclusion
+//        reading as current.
 pub fn stdlib_version() -> Str {
-  return "20"
+  return "21"
 }
