@@ -1139,6 +1139,62 @@ def test_in_file_test_sections_agree(emitted, reference, tmp_path, source, refer
     assert got == want
 
 
+# issue #3139: a user `fn test_<i>` beside a test block. The generated test
+# function took the module-scope name `test_<i>`, so the later `def` replaced
+# the user's function and a host calling the `pub fn` by its source name ran
+# the test body and got None. Both emitters now name the generated function
+# `_revl_test_<i>`, inside the `_revl*` namespace `_ident` refuses a user
+# identifier from entering; REVL_TESTS registration is unchanged in shape.
+CLASH_TEST_SRC = ('pub fn test_0() -> Int = 41\n'
+                  'pub fn answer() -> Int = test_0() + 1\n'
+                  'test "first" { assert answer() == 42 }\n')
+
+CLASH_LIFECYCLE_SRC = ('pub fn test_0() -> Int = 41\n'
+                       'service Box { fn n() -> Int }\n'
+                       'component BoxC provides box: Box {\n'
+                       '  provide box {\n'
+                       '    fn n() = 1\n'
+                       '  }\n'
+                       '}\n'
+                       'lifecycle test "life" {\n'
+                       '  load BoxC\n'
+                       '  let k = call box.n()\n'
+                       '  assert k == 1\n'
+                       '  unload BoxC\n'
+                       '}\n')
+
+
+def test_generated_test_name_cannot_replace_a_user_fn(emitted, reference, tmp_path):
+    path = tmp_path / "clash3139.rvl"
+    path.write_text(CLASH_TEST_SRC)
+    ir = compile_files([str(path)])
+    want, got = reference.emit(ir), emitted["emit_py_src"](ir)
+    assert got == want
+    lines = want.splitlines()
+    assert sum(1 for l in lines if l.startswith("def test_0(")) == 1
+    assert any(l.startswith("def _revl_test_0():") for l in lines)
+    ns: dict = {}
+    exec(compile(want, "<clash3139>", "exec"), ns)
+    assert ns["test_0"]() == 41
+    assert ns["answer"]() == 42
+    (name, fn), = ns["REVL_TESTS"]
+    assert name == "first"
+    assert fn.__name__ == "_revl_test_0"
+    fn()
+
+
+def test_generated_lifecycle_test_name_cannot_replace_a_user_fn(emitted, reference, tmp_path):
+    path = tmp_path / "clash3139life.rvl"
+    path.write_text(CLASH_LIFECYCLE_SRC)
+    ir = compile_files([str(path)])
+    want, got = reference.emit(ir), emitted["emit_py_src"](ir)
+    assert got == want
+    lines = want.splitlines()
+    assert sum(1 for l in lines if l.startswith("def test_0(")) == 1
+    assert any(l.startswith("def _revl_test_0():") for l in lines)
+    assert "REVL_TESTS.append(('life', _revl_test_0))" in want
+
+
 # item 560 / issue #1914: the one key pair the injective mangling cannot split
 # ---------------------------------------------------------------------------
 # `tests/fixtures/emit_py_refusals/host_identifier_collision.rvl` is the only
