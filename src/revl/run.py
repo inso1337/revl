@@ -1402,6 +1402,18 @@ def _cap_host_trace_detail(detail: str) -> str:
             f"… [{len(detail)} chars total]")
 
 
+# The settle loop's fast path and backoff (PERF-42, issue #4391). A
+# well-behaved body resolves its provision in the first turn, so the first
+# _SETTLE_FAST_TURNS turns keep the original `sleep(0)` yield untouched; a
+# provision that has not landed by then backs off by _SETTLE_BACKOFF_STEP per
+# turn up to _SETTLE_BACKOFF_MAX, so a stuck provision costs the event loop
+# mostly sleep instead of a pure CPU spin. The 1000-turn budget itself is
+# unchanged.
+_SETTLE_FAST_TURNS = 16
+_SETTLE_BACKOFF_STEP = 0.0001
+_SETTLE_BACKOFF_MAX = 0.001
+
+
 class _Driver:
     """Boots and holds one composition on a cordis.Context, with a compact
     trace, an interactive REPL, and a no-residue teardown. Modeled on
@@ -2478,17 +2490,36 @@ class _Driver:
         a well-behaved body resolves in the first turn (zero for a sync body),
         and one that never resolves falls through to the loud FIBERS/ROOT
         consistency check in the caller. A `CancelledError` (the loop closing
-        underneath the deferred task) propagates to be named there."""
+        underneath the deferred task) propagates to be named there.
+
+        The first `_SETTLE_FAST_TURNS` turns yield with `sleep(0)` exactly as
+        before; after that each turn backs off by `_SETTLE_BACKOFF_STEP` up to
+        `_SETTLE_BACKOFF_MAX` (PERF-42, issue #4391), so a provision that never
+        lands no longer burns all 1000 turns as a pure CPU spin. The turn
+        budget is unchanged: a body that would have resolved on any turn still
+        resolves, only later in wall time."""
         while getattr(fiber, "inertia", None) is not None:
             await fiber.inertia
         if not provided:
             return
         isolate = comp.get("isolate") or {}
-        for _ in range(1000):
+        delay = 0.0
+        for turn in range(1000):
             if all(self._resolve_provision(key, isolate.get(key)) is not None
                    for key in provided):
                 return
-            await asyncio.sleep(0)
+            if turn < _SETTLE_FAST_TURNS:
+                await asyncio.sleep(0)
+            else:
+                # PERF-42/#4391: a provision that never lands used to burn all
+                # 1000 turns as a pure CPU spin (sleep(0) yields but resolves
+                # nothing). Back off once the fast path is exhausted: the turn
+                # budget and the fall-through to the caller's consistency check
+                # are unchanged, so a body that would have resolved on any turn
+                # still resolves — just later in wall time — while a stuck
+                # provision costs the loop mostly sleep instead of CPU.
+                delay = min(delay + _SETTLE_BACKOFF_STEP, _SETTLE_BACKOFF_MAX)
+                await asyncio.sleep(delay)
 
     def _resolve_provision(self, key: str, realm):
         """Resolve one provided key in `realm` (see :func:`resolve_provision`)."""
