@@ -504,6 +504,11 @@ async function teardown(): Promise<void> {
     try {
       assertNoResidue(ctx, baseline)
       if (children.length > 0) throw new Error(`${children.length} child process group(s) killed at teardown`)
+      // REVL_WAL record mode: the clean unload is the commit, so stamp the
+      // terminal marker before the proof line (docs/crash-recovery.md)
+      const complete = (mod as { revlRecordActivationComplete?: () => void })
+        .revlRecordActivationComplete
+      if (typeof complete === 'function') complete()
       console.log(`[${proofName}] NO-RESIDUE — the composition left nothing behind`)
     } catch (error) {
       console.log(`[${proofName}] RESIDUE-LEFT — ${String(error).split('\n')[0]}`)

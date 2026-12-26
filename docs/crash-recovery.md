@@ -26,8 +26,11 @@ Write and flush failures still propagate. This option forfeits the durability
 guarantee. The flag applies only to the single-process Python backend; the
 other tiers use the environment variable below.
 
-The go, rust and java recording sinks (emitted with `--record`, writing to
-`$REVL_WAL`) and the wasm host drain fail the same way: a WAL that cannot be
+The go, rust, java and TypeScript recording sinks (emitted with `--record`,
+writing to `$REVL_WAL`; `revl run --backend ts` emits the TypeScript module in
+record mode whenever `REVL_WAL` is set, and its sink writes the header when
+the module loads, so a failed header fsync stops the run before any component
+body) and the wasm host drain fail the same way: a WAL that cannot be
 opened, written or fsynced stops the process instead of running on. The go
 sink writes its header from the package `init` and the java sink when the
 `Components` class loads, so a failed header fsync stops the run before any

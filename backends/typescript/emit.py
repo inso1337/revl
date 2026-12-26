@@ -6332,8 +6332,150 @@ def _ui_crossing_wrapper(ext: dict, name: str, impl: str, params: str,
     ]
 
 
+# The one sentence a WAL header claims; byte-identical to src/revl/wal.py
+# WAL_GUARANTEE (pinned by tests/test_ts_crash_recovery.py).
+_TS_WAL_GUARANTEE = (
+    "the WAL records each committed effect's step identity, boundary "
+    "classification and inverse DESCRIPTOR (not its closure). On restart, "
+    "recovery runs the reconstructible boundary inverses newest-first (LIFO); "
+    "in-process inverses are moot (their captured memory died with the "
+    "process) and closure-only boundary inverses are reported as residue, "
+    "never silently claimed to have run."
+)
+
+# REVL_WAL record mode: the durable WAL sink, the ts mirror of the go sink
+# (backends/go/emit.py `revlWAL`). It opens `$REVL_WAL` at module load and
+# writes the shared JSON Lines schema src/revl/wal.py reads. Every record is
+# fsynced before it returns; a failed open, write or fsync throws, so the run
+# stops (module load fails before any component boots for the header). Only
+# REVL_WAL_ALLOW_UNSYNCED=1 lets a failed fsync through, and it marks the log.
+_TS_WAL_PREAMBLE = """// ---- durable write-ahead log (REVL_WAL, docs/crash-recovery.md) ----
+const _revlFs: any = (process as any).getBuiltinModule('node:fs')
+
+function revlWalCut(fd: number, start: number): void {
+  // drop a record whose write or fsync failed, then make the cut durable;
+  // best effort, the caller throws either way
+  if (start < 0) return
+  try { _revlFs.ftruncateSync(fd, start) } catch { return }
+  try { _revlFs.fsyncSync(fd) } catch { /* the run is stopping */ }
+}
+
+function revlWalWrite(w: any, rec: Record<string, unknown>): void {
+  const line = JSON.stringify(rec) + String.fromCharCode(10)
+  let start = -1
+  try { start = _revlFs.fstatSync(w.fd).size } catch { start = -1 }
+  try {
+    _revlFs.writeSync(w.fd, line)
+  } catch (error) {
+    revlWalCut(w.fd, start)
+    throw new Error('revl: write-ahead log write failed: ' + String(error))
+  }
+  try {
+    _revlFs.fsyncSync(w.fd)
+  } catch (error) {
+    if (!w.unsynced) {
+      revlWalCut(w.fd, start)
+      throw new Error('revl: write-ahead log fsync failed: ' + String(error))
+    }
+  }
+}
+
+function revlWalOpen(): any {
+  const path = process.env.REVL_WAL
+  if (path === undefined) return null
+  const unsynced = process.env.REVL_WAL_ALLOW_UNSYNCED === '1'
+  let fd = -1
+  try {
+    fd = _revlFs.openSync(path, 'w')
+  } catch (error) {
+    throw new Error('revl: write-ahead log could not be opened: ' + String(error))
+  }
+  const w = { fd, seq: 0, unsynced }
+  const header: Record<string, unknown> = {
+    record: 'header', walVersion: 1, generation: 1, guarantee: __GUARANTEE__,
+  }
+  if (unsynced) {
+    console.error('warning: REVL_WAL_ALLOW_UNSYNCED=1 disables the WAL fsync guarantee')
+    header.durability = 'unsynced-opt-out'
+  }
+  revlWalWrite(w, header)
+  if (unsynced) revlWalWrite(w, { record: 'durability-opt-out', fromSeq: 0 })
+  return w
+}
+
+const revlWALSink: any = revlWalOpen()
+
+// journals one host-extern emission BEFORE its body runs, the record the py
+// tier writes for the same crossing; returns its seq, or -1 when REVL_WAL is
+// unset. A record that cannot be made durable throws, so the body never runs.
+function revlRecordEmissionStart(key: string, method: string, service: string): number {
+  if (revlWALSink === null) return -1
+  const seq = revlWALSink.seq++
+  revlWalWrite(revlWALSink, {
+    record: 'effect', seq, component: null, stepIndex: null,
+    kind: 'emission', label: method === key ? key : key + '.' + method,
+    site: null, source: null, origin: {},
+    boundary: {
+      class: 'emission', referent: 'process-crossing', compensated: false,
+      detail: { key, method, service: service === '' ? null : service, args: [] },
+    },
+    inverse: {
+      reconstructible: false,
+      reason: 'an emission is a one-way crossing; it has no inverse',
+    },
+  })
+  return seq
+}
+
+// settles a journalled emission: `emission-complete`, or `emission-failed`
+// (only the error type is kept, as on the go tier) when the body threw
+function revlRecordEmissionOutcome(seq: number, outcome: string): void {
+  if (revlWALSink === null ? true : seq < 0) return
+  const rec: Record<string, unknown> = { record: outcome, seq }
+  if (outcome === 'emission-failed') rec.error = { type: 'throw' }
+  revlWalWrite(revlWALSink, rec)
+}
+
+// the terminal marker: its presence is roll-forward, its absence (a crash) is
+// roll-back. The runner calls it only after a clean, residue-free unload.
+export function revlRecordActivationComplete(): void {
+  if (revlWALSink === null) return
+  revlWalWrite(revlWALSink, { record: 'discharge', discharged: [] })
+  revlWalWrite(revlWALSink, { record: 'activation-complete', generation: 1, components: [] })
+}""".replace("__GUARANTEE__", json.dumps(_TS_WAL_GUARANTEE))
+
+def _ts_journalled_emission(public: str, inner: str, name: str, params: str,
+                             arg_list: str, returns: str, is_async: bool,
+                             exported: bool) -> list[str]:
+    """REVL_WAL record mode: an `extern emission fn` is journalled before its
+    body runs (the ts mirror of backends/go/emit.py
+    `_emit_v3_go_journalled_emission`). `public` writes the durable start
+    record (`revlRecordEmissionStart`, which throws when the record cannot be
+    made durable), calls the body under `inner`, then settles the record with
+    `emission-complete`, or `emission-failed` when the body throws."""
+    kw = "export " if exported else ""
+    head = (f"{kw}async function {public}({params}): Promise<{returns}> {{"
+            if is_async else f"{kw}function {public}({params}): {returns} {{")
+    call = f"{'await ' if is_async else ''}{inner}({arg_list})"
+    return [
+        head,
+        f"  const _revlEm = revlRecordEmissionStart({_string(name)}, {_string(name)}, '')",
+        "  let _revlOk = false",
+        "  try {",
+        f"    const _revlOut = {call}",
+        "    _revlOk = true",
+        "    revlRecordEmissionOutcome(_revlEm, 'emission-complete')",
+        "    return _revlOut",
+        "  } finally {",
+        "    if (!_revlOk) revlRecordEmissionOutcome(_revlEm, 'emission-failed')",
+        "  }",
+        "}",
+        "",
+    ]
+
 def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None,
-                     reached: Optional[set] = None) -> list[str]:
+                     reached: Optional[set] = None,
+                     record: bool = False) -> list[str]:
     """Emit the externs. *reached* is the set of extern names the document's
     selected tests can reach (issue #3454); when it is given, an extern with no
     `@ts` body outside that set emits a throwing stub instead of refusing the
@@ -6413,6 +6555,16 @@ def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None,
             public = f"_revl_ui_{name}"
             lines.extend(_ui_crossing_wrapper(ext, name, public, params,
                                               arg_list, returns))
+        if record and ext.get("class") == "emission":
+            # REVL_WAL record mode: the name every call site reaches writes
+            # the durable `effect` start record before the body runs and
+            # settles it after (`_ts_journalled_emission`), as the go, rust
+            # and java sinks do (docs/crash-recovery.md).
+            inner = f"_revl_emission_{name}"
+            lines.extend(_ts_journalled_emission(
+                public, inner, name, params, arg_list, returns,
+                bool(ext.get("async")), public == name))
+            public = inner
         impl = f"_revl_secret_{name}" if secret_return else public
         export_kw = "" if secret_return or public != name else "export "
         if ext.get("async"):
@@ -6946,7 +7098,8 @@ def _emit_v1(ir: dict, *, runtime_import: str) -> str:
 
 
 def _emit_v3(ir: dict, *, runtime_import: str,
-             tolerate_unreached_externs: bool = False) -> str:
+             tolerate_unreached_externs: bool = False,
+             record: bool = False) -> str:
     """Emit an IR v3 module: types, pure functions, externs, tests, and any
     v1-shaped component bodies carried alongside them.
 
@@ -7004,6 +7157,13 @@ def _emit_v3(ir: dict, *, runtime_import: str,
         out.extend(_emit_ts_ref_runtime())
 
     out.extend(_revl_helpers(ir))
+    if record:
+        # REVL_WAL record mode (docs/crash-recovery.md): the durable WAL sink
+        # the journalled emission wrappers write through, and the terminal
+        # marker the runner stamps on a clean unload. Emitted only in record
+        # mode, so every other module is byte-identical.
+        out.append(_TS_WAL_PREAMBLE)
+        out.append("")
     if _uses_lifecycle_tests(ir):
         out.append("const _revl_settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0))")
         # issue #1112: per-test async-context isolation. The py reference tier
@@ -7032,7 +7192,8 @@ def _emit_v3(ir: dict, *, runtime_import: str,
     if externs:
         out.extend(_emit_ts_externs(
             externs, doc_ctx.ui_externs,
-            _reached_extern_names(ir) if tolerate_unreached_externs else None))
+            _reached_extern_names(ir) if tolerate_unreached_externs else None,
+            record=record))
     if functions:
         out.extend(_emit_ts_functions(functions, types, externs))
     if tests:
@@ -7297,7 +7458,8 @@ def _module_value_names(ir: dict) -> frozenset:
 
 def emit(ir: dict, *, runtime_import: str = "../runtime.ts",
          target: str = "cordis",
-         tolerate_unreached_externs: bool = False) -> str:
+         tolerate_unreached_externs: bool = False,
+         record: bool = False) -> str:
     """Emit one TypeScript module for an IR document (docs/backend-ir.md).
 
     `target` selects the RENDERING of this emitter (roadmap item 253 §4), a
@@ -7340,7 +7502,8 @@ def emit(ir: dict, *, runtime_import: str = "../runtime.ts",
             return _emit_v1(ir, runtime_import=runtime_import)
         if version == 3:
             return _emit_v3(ir, runtime_import=runtime_import,
-                            tolerate_unreached_externs=tolerate_unreached_externs)
+                            tolerate_unreached_externs=tolerate_unreached_externs,
+                            record=record)
     finally:
         _MODULE_NAMES.reset(token)
     raise EmitError(f"unsupported ir_version: {version!r}")
@@ -7349,6 +7512,13 @@ def emit(ir: dict, *, runtime_import: str = "../runtime.ts",
 def _main(argv: list[str]) -> int:
     args = argv[1:]
     runtime_import = "../runtime.ts"
+    # REVL_WAL record mode (docs/crash-recovery.md): `--record` journals every
+    # `extern emission fn` to the durable WAL; `revl run` passes it when the
+    # caller set REVL_WAL. Without it the module is byte-identical.
+    record = False
+    if args[:1] == ["--record"]:
+        record = True
+        args = args[1:]
     if args[:1] == ["--runtime"]:
         if len(args) < 2:
             print("--runtime requires a value", file=sys.stderr)
@@ -7376,7 +7546,7 @@ def _main(argv: list[str]) -> int:
     # with a nonzero exit. `EmitError` and nothing wider -- an internal emitter
     # fault keeps its traceback, which is what it is.
     try:
-        rendered = emit(ir, runtime_import=runtime_import)
+        rendered = emit(ir, runtime_import=runtime_import, record=record)
     except EmitError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
