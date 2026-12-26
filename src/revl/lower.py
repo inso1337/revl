@@ -411,6 +411,13 @@ _BUILTIN_METHODS = {
     # equivalent below (`_VALUE_ACCESSORS`), so it emits byte-identically to the
     # nested free-function form and needs NO new IR expr-kind.
     "field": 1, "str": 0, "list": 0,
+    # The specified Float math surface (docs/arithmetic.md, "Float math"):
+    # Float -> Float operations, the three named Float -> Int conversions and
+    # the explicit Int -> Float widening.
+    "sqrt": 0, "abs": 0, "floor": 0, "ceil": 0, "round": 0, "trunc": 0,
+    "min": 1, "max": 1,
+    "floor_to_int": 0, "trunc_to_int": 0, "round_to_int": 0,
+    "to_float": 0,
 }
 
 

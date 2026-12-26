@@ -2158,7 +2158,95 @@ def _render_builtin(method, target: str, args: list, recv: str | None = None) ->
             # other spelling of the same conversion is `'3'`.
             return f"_revl_opt_to_str({target})"
         return f"str({target})"
+    # The specified Float math surface (docs/arithmetic.md, "Float math").
+    # python's `math` functions raise on NaN/infinity/negative input and
+    # return an `int` from floor/ceil/trunc, so each goes through a preamble
+    # helper that answers the IEEE value every other tier answers.
+    if method in _FLOAT_MATH_HELPERS:
+        return f"{_FLOAT_MATH_HELPERS[method]}({target}{''.join(', ' + a for a in args)})"
+    if method == "abs":
+        return f"abs({target})"
+    if method == "to_float":
+        return f"float({target})"
     raise EmitError(f"unknown builtin method {method!r}")
+
+
+#: Float math builtin -> its python preamble helper (docs/arithmetic.md).
+_FLOAT_MATH_HELPERS = {
+    "sqrt": "_revl_fsqrt", "floor": "_revl_ffloor", "ceil": "_revl_fceil",
+    "trunc": "_revl_ftrunc", "round": "_revl_fround",
+    "min": "_revl_fmin", "max": "_revl_fmax",
+    "floor_to_int": "_revl_floor_to_int", "trunc_to_int": "_revl_trunc_to_int",
+    "round_to_int": "_revl_round_to_int",
+}
+
+#: The python preamble behind `_FLOAT_MATH_HELPERS` (docs/arithmetic.md,
+#: "Float math"). Float -> Float keeps IEEE meaning: NaN and infinity pass
+#: through floor/ceil/trunc/round, a negative sqrt is NaN, a zero result keeps
+#: the operand's sign, `round` rounds a half away from zero, and `min`/`max`
+#: answer NaN when either operand is NaN and prefer -0.0 / +0.0 respectively.
+#: Float -> Int faults with one message on NaN, infinity and out-of-range.
+_FLOAT_MATH_PRELUDE = (
+    "import math as _revl_fm",
+    "",
+    "def _revl_fsqrt(x):",
+    "    return _revl_fm.sqrt(x) if x >= 0.0 or x != x else float('nan')",
+    "",
+    "def _revl_fwhole(x, f):",
+    "    if x != x or x in (float('inf'), float('-inf')):",
+    "        return x",
+    "    return _revl_fm.copysign(float(f(x)), x)",
+    "",
+    "def _revl_round_half_away(x):",
+    "    t = _revl_fm.trunc(x)",
+    "    if abs(x - t) >= 0.5:",
+    "        t += 1 if x > 0 else -1",
+    "    return t",
+    "",
+    "def _revl_ffloor(x):",
+    "    return _revl_fwhole(x, _revl_fm.floor)",
+    "",
+    "def _revl_fceil(x):",
+    "    return _revl_fwhole(x, _revl_fm.ceil)",
+    "",
+    "def _revl_ftrunc(x):",
+    "    return _revl_fwhole(x, _revl_fm.trunc)",
+    "",
+    "def _revl_fround(x):",
+    "    return _revl_fwhole(x, _revl_round_half_away)",
+    "",
+    "def _revl_fmin(a, b):",
+    "    if a != a or b != b:",
+    "        return float('nan')",
+    "    if a == b:",
+    "        return a if _revl_fm.copysign(1.0, a) < 0 else b",
+    "    return a if a < b else b",
+    "",
+    "def _revl_fmax(a, b):",
+    "    if a != a or b != b:",
+    "        return float('nan')",
+    "    if a == b:",
+    "        return a if _revl_fm.copysign(1.0, a) > 0 else b",
+    "    return a if a > b else b",
+    "",
+    "def _revl_f2i(x, f):",
+    "    if x != x or x in (float('inf'), float('-inf')):",
+    "        raise OverflowError('revl: Float to Int out of range')",
+    "    v = f(x)",
+    "    if v < -(2 ** 63) or v > 2 ** 63 - 1:",
+    "        raise OverflowError('revl: Float to Int out of range')",
+    "    return int(v)",
+    "",
+    "def _revl_floor_to_int(x):",
+    "    return _revl_f2i(x, _revl_fm.floor)",
+    "",
+    "def _revl_trunc_to_int(x):",
+    "    return _revl_f2i(x, _revl_fm.trunc)",
+    "",
+    "def _revl_round_to_int(x):",
+    "    return _revl_f2i(x, _revl_round_half_away)",
+    "",
+)
 
 
 # item 397: a compare-and-set host verb (`insert_if_absent`) whose site-spelled
@@ -8178,6 +8266,17 @@ def emit(ir: dict) -> str:
         out.add(0, "        return 0.0 * a")
         out.add(0, "    return r if a > 0 else -r")
         out.add(0)
+    if _scan.builtins & set(_FLOAT_MATH_HELPERS):
+        # The Float math surface (docs/arithmetic.md, "Float math"): python's
+        # `math` raises on NaN, infinity and a negative sqrt, and floor/ceil/
+        # trunc answer an `int`, so each operation is a helper that answers
+        # the IEEE value the other tiers answer. Emitted whole: the helpers
+        # are small and share the import.
+        for _line in _FLOAT_MATH_PRELUDE:
+            if _line:
+                out.add(0, _line)
+            else:
+                out.add(0)
     if "div_trunc" in _scan.builtins:
         out.add(0, "def _revl_div_trunc(a, b):")
         out.add(0, '    """Division that TRUNCATES toward zero '

@@ -83,6 +83,11 @@ _REDACTED_SECRET = "<redacted:secret>"
 # otherwise. `checked_add/sub/mul` answer the overflow; the division forms
 # answer a zero divisor too (and the one overflowing quotient).
 _CHECKED_ARITH = ("checked_add", "checked_sub", "checked_mul")
+#: The Float -> Float builtins of the specified Float math surface
+#: (docs/arithmetic.md, "Float math"). All but `round` are one f64 instruction.
+_WASM_FLOAT_MATH = ("sqrt", "abs", "floor", "ceil", "round", "trunc",
+                    "min", "max")
+
 _CHECKED_DIVS = ("checked_div_trunc", "checked_div_floor",
                  "checked_div_euclid", "checked_mod")
 _CHECKED_FORMS = _CHECKED_ARITH + _CHECKED_DIVS
@@ -3101,6 +3106,8 @@ _ARITH_TOKENS = (
     "$int_add", "$int_sub", "$int_mul",
     "$int_div_floor", "$int_div_euclid", "$int_mod",
     "$int32_add", "$int32_sub", "$int32_mul", "$int32_narrow",
+    # Float `round` / `round_to_int` (docs/arithmetic.md, "Float math").
+    "$f64_round",
 )
 
 
@@ -3889,7 +3896,22 @@ class _V3Emitter:
             self._helper_int32_sub(),
             self._helper_int32_mul(),
             self._helper_int32_narrow(),
+            self._helper_f64_round(),
         ]
+
+    def _helper_f64_round(self) -> str:
+        # Float `round` (docs/arithmetic.md, "Float math"): a half rounds away
+        # from zero, which `f64.nearest` (ties to even) does not. Truncate, and
+        # step one away from zero when the dropped fraction is at least 0.5;
+        # `f64.copysign` keeps the operand's sign on a zero result, and NaN and
+        # the infinities pass through (their fraction is NaN, so no step).
+        return """  (func $f64_round (param $x f64) (result f64)
+    (local $t f64)
+    (local.set $t (f64.trunc (local.get $x)))
+    (if (f64.ge (f64.abs (f64.sub (local.get $x) (local.get $t))) (f64.const 0.5))
+      (then (local.set $t (f64.add (local.get $t)
+        (f64.copysign (f64.const 1) (local.get $x))))))
+    (f64.copysign (local.get $t) (local.get $x)))"""
 
     def _helper_alloc(self) -> str:
         # `$n` is a byte count and the result is an address: both stay i32,
@@ -5424,6 +5446,19 @@ class _V3Emitter:
             return "Int32"
         if method in ("div_trunc", "div_floor", "div_euclid", "mod"):
             return "Int"
+        # The specified Float math surface (docs/arithmetic.md, "Float math").
+        if method in _WASM_FLOAT_MATH:
+            if target_ty != "Float":
+                raise EmitError(f"{method} is only lowerable on Float values")
+            return "Float"
+        if method in ("floor_to_int", "trunc_to_int", "round_to_int"):
+            if target_ty != "Float":
+                raise EmitError(f"{method} is only lowerable on Float values")
+            return "Int"
+        if method == "to_float":
+            if target_ty != "Int":
+                raise EmitError("to_float is only lowerable on Int values")
+            return "Float"
         if method == "push":
             if not _is_list_type(target_ty):
                 raise EmitError("push is only lowerable on List values")
@@ -6167,6 +6202,36 @@ class _V3Emitter:
                     "div_euclid": "$int_div_euclid",
                     "mod": "$int_mod"}[method]
             return _E(f"(call {call} {target.wat} {arg.wat})", "Int")
+        # The specified Float math surface (docs/arithmetic.md, "Float math").
+        # f64.sqrt/abs/floor/ceil/trunc/min/max are the IEEE operations the
+        # other tiers compute (NaN through, -0.0 below +0.0 for min/max).
+        # `round` is half away from zero, which f64.nearest is not, so it is a
+        # helper. Float -> Int is i64.trunc_f64_s, which traps on NaN, an
+        # infinity and a value outside the i64 range: the specified fault,
+        # without the message a wasm trap cannot carry.
+        if method in _WASM_FLOAT_MATH:
+            if target_ty != "Float":
+                raise EmitError(f"{where}: {method} is only lowerable on Float")
+            target = self._expr(target_node, scope, where, "Float")
+            if method in ("min", "max"):
+                arg = self._expr(args[0], scope, where, "Float")
+                return _E(f"(f64.{method} {target.wat} {arg.wat})", "Float")
+            if method == "round":
+                return _E(f"(call $f64_round {target.wat})", "Float")
+            return _E(f"(f64.{method} {target.wat})", "Float")
+        if method in ("floor_to_int", "trunc_to_int", "round_to_int"):
+            if target_ty != "Float":
+                raise EmitError(f"{where}: {method} is only lowerable on Float")
+            target = self._expr(target_node, scope, where, "Float")
+            whole = {"floor_to_int": f"(f64.floor {target.wat})",
+                     "trunc_to_int": target.wat,
+                     "round_to_int": f"(call $f64_round {target.wat})"}[method]
+            return _E(f"(i64.trunc_f64_s {whole})", "Int")
+        if method == "to_float":
+            if target_ty != "Int":
+                raise EmitError(f"{where}: to_float is only lowerable on Int")
+            target = self._expr(target_node, scope, where, "Int")
+            return _E(f"(f64.convert_i64_s {target.wat})", "Float")
         if method == "to_str":
             # The rendering builtin (docs/stdlib-2.0.md §Int.to_str). The Int
             # helper renders Int.MIN exactly by dividing the negated bit pattern

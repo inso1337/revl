@@ -67,9 +67,21 @@ pub(crate) const EXCLUDED_KEYWORDS: &[&str] = &[];
 /// differently in the two compilers, so the crate refuses to decide the
 /// program at all rather than risk deciding it wrongly.
 pub(crate) const EXCLUDED_BUILTINS: &[&str] = &[
+    "abs",
     "cancel",
+    "ceil",
     "done",
+    "floor",
+    "floor_to_int",
+    "max",
+    "min",
     "result",
+    "round",
+    "round_to_int",
+    "sqrt",
+    "to_float",
+    "trunc",
+    "trunc_to_int",
 ];
 
 /// Reserved capability namespace roots whose admission rules the self-host
