@@ -1,0 +1,75 @@
+// The keys of a `Secret` Map leave an equal number as it is in a record, so its
+// refund is made again after a crash. The text of a key of at least four characters
+// is hidden, so that refund is left to do by hand. Run by
+// tests/test_recover_placement_1477.py, also with Str keys in `ints`. HOST writes a
+// line to the log that REVL_R_LOG names.
+extern emission[vault.mint] fn ints() -> Secret[Map[Int, Str]] = @py { return {1000: "v", 12: "v"} }
+extern emission[vault.mint] fn int32s() -> Secret[Map[Int32, Str]] = @py { return {2000: "v"} }
+extern emission[vault.mint] fn floats() -> Secret[Map[Float, Str]] = @py { return {12.0: "v", -0.0: "v", 3000.0: "v"} }
+extern emission[desk] fn pay_host(line: Str) -> Unit = @py {
+    import os
+    open(os.environ["REVL_R_LOG"], "a").write(line + "\n")
+}
+extern emission[desk] fn own(n: Int) -> Unit = @py { return None }
+extern pure fn own_back(n: Int) -> Unit = @py {
+    import os
+    open(os.environ["REVL_R_LOG"], "a").write(f"own {n!r}\n")
+}
+type Gone = { at: Str }
+type Down = { code: Str }
+extern pure fn back(g: Gone) -> Unit = @py { return None }
+extern witnessed[proc] fn die() -> Result[Gone, Down] undo back(result) = @py {
+    import os, signal
+    os.killpg(os.getpgrp(), signal.SIGKILL)
+}
+service Bank {
+  emission[desk] fn keep(a: Secret[Map[Int, Str]], b: Secret[Map[Int32, Str]], c: Secret[Map[Float, Str]]) -> Int
+  emission[desk] fn pay(n: Int) -> Int
+  emission[desk] fn refund(n: Int)
+  emission[desk] fn weigh(x: Float) -> Int
+  emission[desk] fn unweigh(x: Float)
+  emission[desk] fn name(t: Str) -> Int
+  emission[desk] fn unname(t: Str)
+}
+service Purses {
+  emission[bank, vault.mint] fn fill(k: Int) -> Int
+}
+component Store provides bank: Bank {
+  provide bank {
+    fn keep(a, b, c) { return 1 }
+    fn pay(n) {
+      emit own(n) compensate own_back(n)
+      return n
+    }
+    fn refund(n) { emit pay_host(`refund ${n}`) }
+    fn weigh(x) { return 1 }
+    fn unweigh(x) { emit pay_host(`unweigh ${x}`) }
+    fn name(t) { return 1 }
+    fn unname(t) { emit pay_host(`unname ${t}`) }
+  }
+}
+component Purse requires bank: Bank provides purse: Purses {
+  provide purse {
+    fn fill(k) {
+      let a = emit ints()
+      let b = emit int32s()
+      let c = emit floats()
+      emit bank.keep(a, b, c)
+      return k
+    }
+  }
+}
+component Teller requires bank: Bank, purse: Purses {
+  emit purse.fill(1)
+  emit bank.pay(1000) compensate bank.refund(1000)
+  emit bank.pay(2000) compensate bank.refund(2000)
+  emit bank.pay(3000) compensate bank.refund(3000)
+  emit bank.pay(12) compensate bank.refund(12)
+  emit bank.pay(0) compensate bank.refund(0)
+  emit bank.weigh(12.0) compensate bank.unweigh(12.0)
+  emit bank.weigh(1000.0) compensate bank.unweigh(1000.0)
+  emit bank.weigh(3000.0) compensate bank.unweigh(3000.0)
+  emit bank.name("1000") compensate bank.unname("1000")
+  emit bank.name("12") compensate bank.unname("12")
+  effect die()
+}

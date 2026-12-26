@@ -1,0 +1,38 @@
+// For tests/test_secret_externalization.py.
+// A composition with both leak surfaces in it: a `Secret[Str]` config field, and
+// an emission whose receiver declares `Secret[Str]` at position 0. `vault.note`
+// is the control — same receiver, same crossing machinery, no `Secret[T]` — so a
+// redaction that blanket-erased the timeline would fail on it.
+//
+// Written so it compiles BEFORE the fix as well as after, which is what makes
+// these regressions rather than compile checks: the confidential value comes from
+// a `Secret[Str]`-returning extern (§7a) and lands on the declared receiver (§7b),
+// both of which the checker already admitted.
+extern emission[payment.charge] fn charge(a: Str) -> Secret[Str]
+  = @py { return "SEKRIT-CANARY-123" }
+
+service Vault { emission fn store(x: Secret[Str]) -> Int
+                emission fn note(m: Str) -> Int }
+service Ops { emission fn go(u: Str) -> Int }
+
+component VaultImpl provides vault: Vault {
+  provide vault { fn store(x) = 1
+                  fn note(m) = 1 }
+}
+
+component Agent requires vault: Vault provides ops: Ops {
+  config { api_token: Secret[Str]
+           plain_note: Str = "PUBLIC-NOTE-456" }
+  provide ops {
+    fn go(u) {
+      let t = emit charge(u)
+      emit vault.store(t)
+      emit vault.note("PUBLIC-NOTE-456")
+      return 1
+    }
+  }
+}
+
+component Driver requires ops: Ops {
+  emit ops.go("u1")
+}

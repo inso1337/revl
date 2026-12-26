@@ -1,0 +1,56 @@
+// A Map key, and a value inside another, is read by its declared type (issue
+// #4237). `show` prints the host classes the other process got. Run by
+// tests/test_placement_async_forward.py, as floats.rvl is.
+//=py ops.m(3) => found
+//=py ops.arg_deep(3) => {3: [2.0, -0.0]} {True: 1} Pro(4) {'n': 1.0, 'next': None} 5
+//=py ops.reply_deep(3) => {3: [2.0, -0.0]} {True: 1} Pro(4) {'n': 1.0, 'next': None} 5
+// A tag that is no case of the declared type is refused by a text without it.
+//=py ops.arg_odd(3) => ERROR RuntimeError: SeamTagError: argument 1 of s.arg_odd (`h`): acc: expected one of Pro(Int), Sta
+//=py ops.reply_odd(3) => ERROR SeamTagError: the reply of s.reply_odd: Ok: a list item: expected one of Pro(Int), Sta
+type Acc = Pro(Int) | Sta
+type Nest[T] = { n: T, next: Opt[Nest[List[T]]] }
+type Id = Int
+type Deep = { xs: Map[Id, List[Float]], bs: Map[Bool, Int], acc: Opt[Acc], nest: Nest[Float], any: Any }
+type Held = { acc: Acc }
+extern pure fn mk(k: Int) -> Map[Int, Str] = @py { return {k: "v"} }
+extern pure fn has(m: Map[Int, Str], k: Int) -> Str = @py { return "found" if k in m else "absent" }
+// Whole numbers without a point, as a go process writes them.
+extern pure fn deep(k: Int) -> Deep = @py {
+  return {"xs": {k: [2, -0.0]}, "bs": {True: 1}, "acc": Pro(4), "nest": {"n": 1, "next": None}, "any": 5}
+}
+extern pure fn show(d: Deep) -> Str = @py {
+  return f"{d['xs']} {d['bs']} {type(d['acc']).__name__}({d['acc'].value}) {d['nest']} {d['any']}"
+}
+extern pure fn odd() -> Acc = @py { return {"$kind": "odd case"} }
+service S {
+  fn m(a: Map[Int, Str]) -> Str
+  fn arg_deep(d: Deep) -> Str
+  fn reply_deep(k: Int) -> Deep
+  fn arg_odd(k: Int, h: Held) -> Str
+  fn reply_odd(k: Int) -> Result[List[Acc], Str]
+}
+service Ops {
+  fn m(k: Int) -> Str
+  fn arg_deep(k: Int) -> Str
+  fn reply_deep(k: Int) -> Str
+  fn arg_odd(k: Int) -> Str
+  fn reply_odd(k: Int) -> Str
+}
+component P provides s: S {
+  provide s {
+    fn m(a) { return has(a, 3) }
+    fn arg_deep(d) { return show(d) }
+    fn reply_deep(k) { return deep(k) }
+    fn arg_odd(k, h) { return "taken" }
+    fn reply_odd(k) { return Ok([odd()]) }
+  }
+}
+component C requires s: S provides ops: Ops {
+  provide ops {
+    fn m(k) { return s.m(mk(k)) }
+    fn arg_deep(k) { return s.arg_deep(deep(k)) }
+    fn reply_deep(k) { return show(s.reply_deep(k)) }
+    fn arg_odd(k) { return s.arg_odd(k, { acc: odd() }) }
+    fn reply_odd(k) { let got = s.reply_odd(k) return "taken" }
+  }
+}

@@ -214,14 +214,19 @@ the IR derives is refused at `policy`, so the projection stays a checked
 artifact rather than a decorative one, without ever being the thing the ceiling
 is measured against.
 
-### The Ed25519 prerequisite is recorded, not papered over
+### Cross-domain deploy needs a public key
 
-Item 127's signature is symmetric, so a verifier that can check is a verifier
-that can forge. That is fine inside one trust domain, which is exactly what
-Slice 1 is. It is not fine across domains, so a `TrustStore` that declares
-itself `cross_domain=True` under `hmac-sha256` is **refused outright** with the
-reason naming the Ed25519 upgrade. Shipping cross-domain deploy on HMAC would
-make `signer-untrusted` a fiction; refusing says so instead.
+Item 127's default signature is symmetric, so a verifier that can check is a
+verifier that can forge. That is fine inside one trust domain, which is exactly
+what Slice 1 is. Across domains the signer signs with an ECDSA key pair
+(`sign_alg = ecdsa-p256-sha256`, the `peer_identity` primitive) and the
+receiver pins only its public key (`peer_identity.PublicIdentity`). The
+algorithm is chosen by the kind of key the receiver pins, never by the record:
+a public-key verifier checks ECDSA and nothing else, so an ECDSA record
+re-labelled `hmac-sha256` is refused. A `TrustStore` that declares itself
+`cross_domain=True` but pins a shared `hmac-sha256` secret for the signer is
+**refused outright** at `signer-untrusted`, because a symmetric verifier would
+make that link a fiction.
 
 ### One canonicalisation, one key rule
 
@@ -770,6 +775,4 @@ separate step from the deploy verdict.
 * a **seam-carrying container target**, blocked on the per-rung seam transport
   (item 411's next sub-slice); until it lands, a container target must be
   seam-free;
-* the **Ed25519 upgrade** to `attest.py`, a hard prerequisite for the
-  cross-trust-domain deploy, refused explicitly rather than faked;
 * **hardware remote attestation** (TPM/TEE) of the loaded image.

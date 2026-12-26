@@ -33,8 +33,8 @@ is not measured here.
 |---|---:|---:|---:|---:|---:|
 | turns | 304 | 136 | -55.3% | 3 | 1 |
 | emitted tokens | 85184 | 53730 | -36.9% | 841 | 384.5 |
-| received tokens | 280973 | 215833 | -23.2% | 2370.5 | 1584.5 |
-| **emitted + received** | **366157** | **269563** | **-26.4%** | | |
+| received tokens | 192138 | 159512 | -17.0% | 1507.5 | 1162 |
+| **emitted + received** | **277322** | **213242** | **-23.1%** | | |
 
 Over all 136 briefs: 84 planned, 51 stopped:check, 1 stopped:gate; 0 where the arms disagree on the outcome. B emits or receives more than A on 52 of them.
 
@@ -44,8 +44,8 @@ Over all 136 briefs: 84 planned, 51 stopped:check, 1 stopped:gate; 0 where the a
 |---|---:|---:|---:|---:|---:|
 | turns | 252 | 84 | -66.7% | 3 | 1 |
 | emitted tokens | 75861 | 31979 | -57.8% | 904 | 381 |
-| received tokens | 208602 | 139697 | -33.0% | 2492 | 1685 |
-| **emitted + received** | **284463** | **171676** | **-39.6%** | | |
+| received tokens | 130951 | 95448 | -27.1% | 1562 | 1152 |
+| **emitted + received** | **206812** | **127427** | **-38.4%** | | |
 
 ### refused before planning (52 briefs)
 
@@ -53,8 +53,8 @@ Over all 136 briefs: 84 planned, 51 stopped:check, 1 stopped:gate; 0 where the a
 |---|---:|---:|---:|---:|---:|
 | turns | 52 | 52 | +0.0% | 1 | 1 |
 | emitted tokens | 9323 | 21751 | +133.3% | 163.5 | 402.5 |
-| received tokens | 72371 | 76136 | +5.2% | 1404 | 1482 |
-| **emitted + received** | **81694** | **97887** | **+19.8%** | | |
+| received tokens | 61187 | 64064 | +4.7% | 1187 | 1247 |
+| **emitted + received** | **70510** | **85815** | **+21.7%** | | |
 
 ## handle: `revl_fmt` then `revl_check`
 
@@ -69,8 +69,8 @@ it does not pay on a text of a few tokens.
 |---|---:|---:|---:|---:|---:|
 | turns | 271 | 271 | +0.0% | 2 | 2 |
 | emitted tokens | 42131 | 23932 | -43.2% | 289 | 165.5 |
-| received tokens | 170120 | 150970 | -11.3% | 1075.5 | 900.5 |
-| **emitted + received** | **212251** | **174902** | **-17.6%** | | |
+| received tokens | 121472 | 102351 | -15.7% | 631.5 | 467 |
+| **emitted + received** | **163603** | **126283** | **-22.8%** | | |
 
 Over all 136 briefs: 84 checked:ok, 51 checked:refused, 1 stopped:fmt; 0 where the arms disagree on the outcome. B emits or receives more than A on 5 of them.
 
@@ -80,8 +80,8 @@ Over all 136 briefs: 84 checked:ok, 51 checked:refused, 1 stopped:fmt; 0 where t
 |---|---:|---:|---:|---:|---:|
 | turns | 168 | 168 | +0.0% | 2 | 2 |
 | emitted tokens | 23733 | 13583 | -42.8% | 283 | 162 |
-| received tokens | 84949 | 74211 | -12.6% | 999 | 871 |
-| **emitted + received** | **108682** | **87794** | **-19.2%** | | |
+| received tokens | 48551 | 37817 | -22.1% | 567.5 | 438 |
+| **emitted + received** | **72284** | **51400** | **-28.9%** | | |
 
 ### refused or not formattable (52 briefs)
 
@@ -89,8 +89,8 @@ Over all 136 briefs: 84 checked:ok, 51 checked:refused, 1 stopped:fmt; 0 where t
 |---|---:|---:|---:|---:|---:|
 | turns | 103 | 103 | +0.0% | 2 | 2 |
 | emitted tokens | 18398 | 10349 | -43.7% | 323 | 183.5 |
-| received tokens | 85171 | 76759 | -9.9% | 1642.5 | 1494 |
-| **emitted + received** | **103569** | **87108** | **-15.9%** | | |
+| received tokens | 72921 | 64534 | -11.5% | 1404 | 1256 |
+| **emitted + received** | **91319** | **74883** | **-18.0%** | | |
 
 ## Reading it
 

@@ -196,7 +196,13 @@ store.insert_if_absent(k, v) undo store.remove(k)`, and the undo is
 result-guarded (a `false` CAS registers no inverse). Per tier the test and the
 insert are one atomic step: a lock spanning both on go/rust, ConcurrentHashMap
 `putIfAbsent` on java, run-to-completion of a synchronous op on py/ts. See
-docs/design/397-insert-if-absent.md. The two
+docs/design/397-insert-if-absent.md. A provide method's
+`effect store.insert(k, v)` and `effect store.remove(k)` each register an undo.
+On py, removing a key that was absent before the `insert` lets go of both, so a
+component that files a value and takes it out again does not grow, unless another
+method-body effect that is not such a write runs between the two. On ts both stay
+until the component unloads. See docs/design/teardown-contract.md, "Records a
+frame does not keep". The two
 namespaces stay collision-free **by construction**: every new value-side
 name (`empty`, `set`, `lookup`, `has`) was chosen disjoint from the host
 verb set (`open/close/query/execute/new/get/insert/remove/drop/run`; `run`
@@ -755,14 +761,17 @@ is dropped (the call's own cleanup runs later, see below), and a swapped-in
 replacement starts with its own empty `Map`.
 
 Each `effect` on the `Map` keeps a teardown entry until the component unloads,
-as any method-body step does. Removing the handle releases nothing: the
+as any method-body step does. On ts removing the handle releases nothing: the
 `effect tasks.remove(..)` adds an entry of its own, and the handle stays
-reachable from it. A long-lived component that stores one handle per piece of
+reachable from it. A long-lived ts component that stores one handle per piece of
 work therefore grows for as long as it stays loaded, by up to about ten
-kilobytes per piece of work plus whatever its result holds. On ts that is so
-for every insert and remove. Python has one exception: inserting again under
-the same literal or variable key, with nothing but other such inserts in
-between, keeps one entry per key and drops the overwritten handle. The frame's
+kilobytes per piece of work plus whatever its result holds. Python lets go in
+two cases, when nothing but such inserts and removes ran in between. Inserting
+again under the same literal or variable key keeps one entry per key and drops
+the overwritten handle. Removing a handle drops both entries and the handle, so
+the component does not grow, if the key was absent before the insert and the
+`undo` puts back a value the method already holds
+(docs/design/teardown-contract.md, "Records a frame does not keep"). The frame's
 own list of tasks does not grow this way: it releases a task once it has
 settled, except that a failure nobody has read is kept until it is read or the
 component unloads.
