@@ -586,6 +586,103 @@ def _valueless(error: Exception) -> str:
     return said + (", and the --config table supplies something else" if cut else "")
 
 
+def _nested_config_notes(ir: dict, component: str, path: str, value: Any,
+                         declared: str | None) -> list[str]:
+    """Notes for a supplied config value that does not fit INSIDE its
+    declared type — inside a record, a variant payload, a list or a map
+    (issue #4294). The boot refusal (`_unbootable`) sees a top-level field's
+    shape but not into its parts, so a nested misfit was either used
+    verbatim or surfaced only as a failed compensation, naming neither the
+    call nor the field.
+
+    Each note names the component and the field path (`b.w`; a variant
+    payload keeps its field's own path, `p`) and the declared type, never
+    the value and never a map key — a config field may be a credential. The
+    top-level field's own shape is left to the boot refusal, which already
+    names it; a scalar whose surface type this walk cannot name, and a type
+    `types` does not resolve, are let through, as `config_misfit` lets
+    them. These are notes, not refusals: which compensations run does not
+    change (`revl run` does not check these values either)."""
+    from .lower import _config_default_type  # noqa: PLC0415
+    from .typecheck import (compatible, parse_type, substitute,  # noqa: PLC0415
+                            _CONFIG_DATA_CONTAINERS, _CONFIG_DATA_SCALARS)
+
+    types = ir.get("types") or {}
+    notes: list[str] = []
+
+    def note(at: str, said: str) -> None:
+        notes.append(f"config field `{at}` of `{component}` {said}")
+
+    def walk(value: Any, declared: str | None, at: str, nested: bool) -> None:
+        head, args = parse_type(declared or "")
+        if head in ("Opt", "Secret") and args:
+            if value is None and head == "Opt":
+                return
+            walk(value, args[0], at, nested)
+            return
+        entry = types.get(head) or {}
+        if not entry and head not in _CONFIG_DATA_SCALARS | _CONFIG_DATA_CONTAINERS:
+            return                      # unresolvable: let through
+        bind = dict(zip(entry.get("params") or [], args))
+        if value is None:
+            if nested and head != "Unit":
+                note(at, f"is `null`, which does not fit `{declared}`")
+            return
+        if isinstance(value, list):
+            if head == "List" and args:
+                for item in value:
+                    walk(item, substitute(args[0], bind), at, True)
+            elif nested:
+                note(at, f"supplies a list, which does not fit `{declared}`")
+            return
+        if not isinstance(value, dict):
+            actual = _config_default_type(value)
+            if nested and actual is not None and not compatible(declared, actual):
+                note(at, f"does not fit its declared type `{declared}`")
+            return
+        if head == "Map" and len(args) == 2:
+            for item in value.values():
+                walk(item, substitute(args[1], bind), at, True)
+            return
+        if entry.get("kind") == "record":
+            for name, ftype in (entry.get("fields") or {}).items():
+                ftype = substitute(ftype, bind)
+                if name in value:
+                    walk(value[name], ftype, f"{at}.{name}", True)
+                elif parse_type(ftype)[0] != "Opt":
+                    # a supplied record's missing field is nested by
+                    # construction, so it is noted at any depth
+                    note(f"{at}.{name}", f"is missing, declared `{ftype}`")
+            return
+        if entry.get("kind") == "variant" or (head == "Result" and len(args) == 2):
+            cases = entry.get("cases") or (
+                [{"name": "Ok", "payload": args[0]},
+                 {"name": "Err", "payload": args[1]}]
+                if head == "Result" and len(args) == 2 else [])
+            case = next((c for c in cases
+                         if c.get("name") == value.get("$kind")), None)
+            if case is None:
+                if nested:
+                    note(at, f"supplies a variant tag no case of `{declared}`"
+                             " declares")
+                return
+            payload = case.get("payload")
+            if payload:
+                if "$value" in value:
+                    # the payload is inside the supplied value, so its own
+                    # shape is nested by construction — noted at any depth
+                    walk(value["$value"], substitute(payload, bind), at, True)
+                elif nested:
+                    note(at, f"is missing the `{case.get('name')}` payload,"
+                             f" declared `{payload}`")
+            return
+        if nested:
+            note(at, f"supplies a table, which does not fit `{declared}`")
+
+    walk(value, declared, path, False)
+    return notes
+
+
 def config_notes(ir: dict, config: dict, booted: list) -> list:
     """What a run could object to in a `--config` table and recovery, which
     boots only ``booted``, does not refuse (issue #4185): each names a
@@ -613,6 +710,21 @@ def config_notes(ir: dict, config: dict, booted: list) -> list:
         notes += [f"`{f}` is not a config field of `{name}`" for f in table if f not in fields]
         notes += [f"config field `{f}` of `{name}` does not fit its type"
                   for f in _misfits({**ir, "components": [externs[name]]}, config, externs[name])]
+    # issue #4294: a wrong value INSIDE a record or variant of a booted
+    # component's table. The boot refusal sees only the top-level field's
+    # shape, so a nested misfit was used verbatim or surfaced only as a
+    # failed compensation; these are notes, and which compensations run
+    # does not change.
+    for name in booted:
+        comp = components.get(name)
+        if comp is None:
+            continue
+        table = config.get(name) or {}
+        for field in comp.get("config") or []:
+            if field.get("name") in table:
+                notes += _nested_config_notes(ir, name, field["name"],
+                                              table[field["name"]],
+                                              field.get("type"))
     return notes
 
 
