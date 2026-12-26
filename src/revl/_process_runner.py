@@ -1093,7 +1093,15 @@ async def run(spec: dict, spec_path=None) -> None:
 
     async def _activate(component: str):
         config = (spec.get("config") or {}).get(component, {})
-        fiber = runtime_mod.plug(root, getattr(module, component), config)
+        # issue #4262: the placement file's `[config.<component>]` table
+        # arrives in the wire form, and the child handed it to the component
+        # undecoded, so a variant config value matched no case. Rebuild the
+        # case instances here, at plug, through the same decode the single
+        # run's driver uses; the bridge is already imported above (it stays
+        # in sys.modules after the loader path is dropped).
+        from revl.run import _decode_wire_config  # noqa: PLC0415
+        fiber = runtime_mod.plug(root, getattr(module, component),
+                                 _decode_wire_config(config, module))
         await fiber
         await _flush()
         log("load", component, f"state={FiberState(fiber.state).name}")

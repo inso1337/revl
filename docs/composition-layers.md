@@ -103,8 +103,9 @@ map): scalars and lists type as their JSON shape, and a field declared as a
 variant (`type Colour = Red | Green`) takes the wire tag `{"$kind": "Green"}`
 (`"$value"` added for a payload case) — the load-time check accepts exactly the
 declared cases and the runtime rebuilds the case instance, so `config.c ==
-Green` compares like with like. Any other shape for a variant field is refused
-at load, naming the field and the declared type (issue #3595).
+Green` compares like with like. A tag nested inside a record field or a list
+element decodes the same way (issue #4262). Any other shape for a variant field
+is refused at load, naming the field and the declared type (issue #3595).
 
 `null` fits only an `Opt` (or `Unit`) field, and a table only a `Map`, a record,
 or a variant or `Result` as its wire tag; list elements, map values, record
