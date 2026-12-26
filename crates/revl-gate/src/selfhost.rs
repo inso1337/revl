@@ -29695,6 +29695,9 @@ fn effect_no_undo_scan(ts: &[Token]) -> Verd {
                 if ((atk(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "ident") && atk(ts, (i).checked_add(2i64).expect("revl: Int overflow"), "(")) && contains__m2(&locals, &tkc(ts, (i).checked_add(1i64).expect("revl: Int overflow")).text)) {
                     return mk_verd(tagged("G4", &((String::from("effect has no `undo` and `").revl_concat(&tkc(ts, (i).checked_add(1i64).expect("revl: Int overflow")).text)).revl_concat("` is a `local` extern"))), tkc(ts, h).line);
                 }
+                if ((((atk(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "ident") && (!atk(ts, (i).checked_add(2i64).expect("revl: Int overflow"), "("))) && (!atk(ts, (i).checked_add(2i64).expect("revl: Int overflow"), "."))) && is_host_root(&tkc(ts, (i).checked_add(1i64).expect("revl: Int overflow")).text)) && (((((((i).checked_add(2i64).expect("revl: Int overflow") >= ((spans)[(s) as usize].shi.clone()).checked_add(1i64).expect("revl: Int overflow")) || (tkc(ts, (i).checked_add(2i64).expect("revl: Int overflow")).line != tkc(ts, i).line)) || atk(ts, (i).checked_add(2i64).expect("revl: Int overflow"), "}")) || atk(ts, (i).checked_add(2i64).expect("revl: Int overflow"), ";")) || atw(ts, (i).checked_add(2i64).expect("revl: Int overflow"), "undo")) || ati(ts, (i).checked_add(2i64).expect("revl: Int overflow"), "replay"))) {
+                    return mk_verd(tagged("G4", &es_no_undo_msg(&((String::from("`").revl_concat(&tkc(ts, (i).checked_add(1i64).expect("revl: Int overflow")).text)).revl_concat("`")))), tkc(ts, h).line);
+                }
             }
             i = (i).checked_add(1i64).expect("revl: Int overflow");
         }
