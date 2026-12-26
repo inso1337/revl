@@ -518,6 +518,31 @@ fn mangle(name: Str) -> Str { return mangle_extra(name, []) }
 // roles), and a type/service/component name is refused by the reference, not
 // renamed.
 fn ident_binding(name: Str) -> Str { return mangle_extra(name, emitter_reserved()) }
+
+// `_ident` at the non-renamable `case name` / `adt case` roles (issue #4232).
+// The reference REFUSES a variant case name that collides with
+// `_EMITTER_RESERVED` — `case name identifier collides with Java/reserved
+// name: 'Void'` — at the declaration, the match pattern and the construction
+// alike; a case name is keyed by its raw spelling in `case_owners`, so it is
+// never renamed. A pure self-host emitter fn cannot fail, so the port names
+// the collision with a marker in place of the name, the same channel as
+// `<<UNSUPPORTED-fn-type>>`: the emitted unit says which case it did not
+// carry instead of silently emitting the wrong Java. Non-colliding names keep
+// their site's spelling — mangled at the declaration and pattern sites, raw
+// at construction, exactly as the reference emits them.
+fn case_ident(name: Str) -> Str {
+  if (list_contains(emitter_reserved(), name)) {
+    return `<<UNSUPPORTED-CASE-NAME:${name}>>`
+  }
+  return mangle(name)
+}
+fn case_ident_raw(name: Str) -> Str {
+  if (list_contains(emitter_reserved(), name)) {
+    return `<<UNSUPPORTED-CASE-NAME:${name}>>`
+  }
+  return name
+}
+
 // `_method_name` (issue #1512): the one Java spelling of a service method, at
 // the interface, the provider and every call. The service table stays keyed by
 // the contract name.
@@ -1195,11 +1220,13 @@ fn render_list(node: Any, ctx: Ctx, counter: Int) -> Rendered {
 
 // `adt`: a user variant construction (`new Owner.Case(args)`), used for both the
 // `adt` node and a `call`/`var` callee naming a case. The case name is used RAW
-// (only the owner interface is mangled), exactly as the reference does. Built-in
+// (only the owner interface is mangled), exactly as the reference emits it — but
+// the reference VALIDATES it there (`_ident(case, "adt case")`), so a colliding
+// name is marked here too rather than emitted raw. Built-in
 // Ok/Err (the sealed RevlResult) are DEFERRED.
 fn render_adt(case: Str, args: List[Str], ctx: Ctx) -> Str {
   let owner = map_get(ctx.ca, case)
-  if (resolved(owner)) { return `new ${mangle(owner)}.${case}(${args.join(", ")})` }
+  if (resolved(owner)) { return `new ${mangle(owner)}.${case_ident_raw(case)}(${args.join(", ")})` }
   if (case == "Ok" || case == "Err") { return `<<UNSUPPORTED-result-ctor:${case}>>` }
   return `<<UNSUPPORTED-ADT:${case}>>`
 }
@@ -1813,7 +1840,7 @@ fn match_expr(node: Any, ctx: Ctx, counter: Int) -> Rendered {
       has_wild = true
     } else {
       patterns = patterns.push(pattern)
-      let case_m = mangle(pattern)
+      let case_m = case_ident(pattern)
       let owner = map_get(ctx.ca, pattern)
       var qualified = case_m
       if (resolved(owner)) { qualified = `${mangle(owner)}.${case_m}` }
@@ -2337,7 +2364,7 @@ fn emit_v3_types(types: Any) -> List[Str] {
       let cases = value_list(value_field(spec, "cases"))
       var permits = []
       for (case of cases) {
-        permits = permits.push(`${mn}.${mangle(value_str(value_field(case, "name")))}`)
+        permits = permits.push(`${mn}.${case_ident(value_str(value_field(case, "name")))}`)
       }
       // A generic variant declares its parameters on the interface and on
       // every case (issue #2325).
@@ -2345,7 +2372,7 @@ fn emit_v3_types(types: Any) -> List[Str] {
       let owner = `${mn}${tparams}`
       out = out.push(`public sealed interface ${owner} permits ${permits.join(", ")} {`)
       for (case of cases) {
-        let cname = mangle(value_str(value_field(case, "name")))
+        let cname = case_ident(value_str(value_field(case, "name")))
         let payload = value_field(case, "payload")
         if (value_is_null(payload)) {
           out = out.push(`    final class ${cname}${tparams} implements ${owner} {`)
