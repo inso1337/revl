@@ -19,7 +19,8 @@ use "../stdlib/value.rvl" {
   value_str,
   value_int,
   value_bool,
-  value_keys
+  value_keys,
+  value_has
 }
 use "../stdlib/list.rvl" { list_sort }
 use "../stdlib/str.rvl" { trim }
@@ -439,10 +440,174 @@ pub fn resolved(name: Str) -> Bool { return name != "" && name != "<<AMBIG>>" }
 // (the list kit) is exactly the codepoint `sorted(..)` the reference uses.
 pub fn rs_sorted_key(names: List[Str]) -> Str { return list_sort(names).join(",") }
 
+// `_inline_cycle_target`: the bare user type a declared field/case type reaches
+// with NO heap indirection in between, or "" when the type cannot make its
+// owner infinite-size. Rust stores `Vec`/`HashMap` payloads on the heap, so a
+// `List[T]`/`Map[K, T]` wrapper already breaks a containment cycle;
+// `Option`/`Result` store their payload INLINE, so `Opt[Node]` is exactly as
+// infinite as a bare `Node` field (E0072/E0391, issue #919). A wrapper chain is
+// unwrapped all the way down (`Opt[Opt[Node]]` is still inline) and the first
+// heap-backed wrapper on the way stops the walk. Returns the RAW name as it
+// appears in `types`, matching the boxed-edge keys.
+fn inline_cycle_target(ftype: Str, types: Any) -> Str {
+  var t = ftype
+  var seen = 0
+  while (true) {
+    let lb = t.indexOf("[")
+    if (!t.endsWith("]") || lb <= 0) {
+      // A bare name is direct containment exactly when it is a declared type.
+      if (value_has(types, t)) { return t }
+      return ""
+    }
+    let head = t.slice(0, lb)
+    let inner = t.slice(lb + 1, t.length() - 1)
+    if (head == "Opt") {
+      t = strip_spaces(inner)
+    } else {
+      if (head == "Result") {
+        // Both payloads are inline; an edge exists if EITHER one recurses.
+        for (part of split_generic(inner)) {
+          let target = inline_cycle_target(part, types)
+          if (target != "") { return target }
+        }
+        return ""
+      } else {
+        // `List`/`Map`/anything else: heap-backed (or unknown), no edge.
+        return ""
+      }
+    }
+    seen = seen + 1
+    if (seen > 64) { return "" }
+  }
+  return ""
+}
+
+// A containment edge the boxing pass reasons over: `owner` reaches `target`
+// through a variant `case` payload or a record `field`, with no heap-backed
+// wrapper in between.
+pub type BoxEdge = { owner: Str, kind: Str, member: Str, target: Str }
+
+// `_recursive_boxed_edges` result: the case edges and field edges to
+// Box-indirect, keyed by the RAW owner name and the RAW case/field name so the
+// declaration, the constructor and the record literal all agree.
+pub type BoxedEdges = { cases: Map[Str, Map[Str, Bool]], fields: Map[Str, Map[Str, Bool]] }
+
+pub fn edge_is_boxed(m: Map[Str, Map[Str, Bool]], owner: Str, member: Str) -> Bool {
+  if (!m.has(owner)) { return false }
+  return match m.lookup(owner) { Some(v) => v.has(member), None => false }
+}
+
+fn edge_box(m: Map[Str, Map[Str, Bool]], owner: Str, member: Str) -> Map[Str, Map[Str, Bool]] {
+  var members: Map[Str, Bool] = Map.empty()
+  if (m.has(owner)) {
+    members = match m.lookup(owner) { Some(v) => v, None => Map.empty() }
+  }
+  return m.set(owner, members.set(member, true))
+}
+
+fn edges_of(adj: Map[Str, List[BoxEdge]], node: Str) -> List[BoxEdge] {
+  return match adj.lookup(node) { Some(v) => v, None => [] }
+}
+
+// Can `goal` be reached from `start` with the already-boxed (now-indirected)
+// edges removed? Breadth-first, so a visited set bounds a cyclic graph.
+fn boxed_reaches(start: Str, goal: Str, adj: Map[Str, List[BoxEdge]],
+                 cases: Map[Str, Map[Str, Bool]],
+                 fields: Map[Str, Map[Str, Bool]]) -> Bool {
+  var seen: Map[Str, Bool] = Map.empty()
+  var queue = [start]
+  var cursor = 0
+  while (cursor < queue.length()) {
+    let node = queue[cursor]
+    cursor = cursor + 1
+    for (e of edges_of(adj, node)) {
+      if (e.kind == "case") {
+        if (edge_is_boxed(cases, node, e.member)) { continue }
+      } else {
+        if (edge_is_boxed(fields, node, e.member)) { continue }
+      }
+      if (e.target == goal) { return true }
+      if (!seen.has(e.target)) {
+        seen = seen.set(e.target, true)
+        queue = queue.push(e.target)
+      }
+    }
+  }
+  return false
+}
+
+// `_recursive_boxed_edges`: the case/field edges that must be `Box`-indirected
+// so a recursive ADT is finite-sized on the Rust tier (E0072), which also
+// breaks the drop-check cycle those types otherwise trigger (E0391).
+//
+// Greedy feedback-edge selection. An edge owner -> target lies on a cycle iff
+// `target` can still reach `owner`; box the first such edge, preferring enum
+// payloads (in declaration order) over struct fields, then repeat until no
+// cycle remains. Each pass boxes at most one edge, so this terminates.
+pub fn recursive_boxed_edges(types: Any) -> BoxedEdges {
+  var adj: Map[Str, List[BoxEdge]] = Map.empty()
+  var enum_edges: List[BoxEdge] = []
+  var field_edges: List[BoxEdge] = []
+  for (name of value_keys(types)) {
+    let spec = value_field(types, name)
+    let kind = value_str(value_field(spec, "kind"))
+    var edges: List[BoxEdge] = []
+    if (kind == "record") {
+      let fields = value_field(spec, "fields")
+      for (field of value_keys(fields)) {
+        let target = inline_cycle_target(value_str(value_field(fields, field)), types)
+        if (target != "") {
+          let e: BoxEdge = { owner: name, kind: "field", member: field, target: target }
+          edges = edges.push(e)
+          field_edges = field_edges.push(e)
+        }
+      }
+    } else {
+      if (kind == "variant") {
+        for (case of value_list(value_field(spec, "cases"))) {
+          let target = inline_cycle_target(value_str(value_field(case, "payload")), types)
+          if (target != "") {
+            let e: BoxEdge = { owner: name, kind: "case", member: value_str(value_field(case, "name")), target: target }
+            edges = edges.push(e)
+            enum_edges = enum_edges.push(e)
+          }
+        }
+      }
+    }
+    adj = adj.set(name, edges)
+  }
+  var cases: Map[Str, Map[Str, Bool]] = Map.empty()
+  var fields: Map[Str, Map[Str, Bool]] = Map.empty()
+  var changed = true
+  while (changed) {
+    changed = false
+    for (e of enum_edges) {
+      if (edge_is_boxed(cases, e.owner, e.member)) { continue }
+      if (boxed_reaches(e.target, e.owner, adj, cases, fields)) {
+        cases = edge_box(cases, e.owner, e.member)
+        changed = true
+        break
+      }
+    }
+    if (changed) { continue }
+    for (e of field_edges) {
+      if (edge_is_boxed(fields, e.owner, e.member)) { continue }
+      if (boxed_reaches(e.target, e.owner, adj, cases, fields)) {
+        fields = edge_box(fields, e.owner, e.member)
+        changed = true
+        break
+      }
+    }
+  }
+  let result: BoxedEdges = { cases: cases, fields: fields }
+  return result
+}
+
 // `_V3Ctx`'s type-table construction: fold the document `types` into the case /
 // record lookups. Ambiguity (a case name / field set shared by two decls) is
 // marked `<<AMBIG>>`, exactly where the reference stores `None`.
 pub fn rs_build_type_tables(types: Any) -> RsTypeTables {
+  let boxed = recursive_boxed_edges(types)
   var ca: Map[Str, Str] = Map.empty()
   var cp: Map[Str, Str] = Map.empty()
   var rbf: Map[Str, Str] = Map.empty()
@@ -464,7 +629,15 @@ pub fn rs_build_type_tables(types: Any) -> RsTypeTables {
     tn = tn.set(name, entry)
     if (kind == "record") {
       let fields = value_field(spec, "fields")
-      for (f of value_keys(fields)) { ft = ft.set(`${name}.${f}`, value_str(value_field(fields, f))) }
+      for (f of value_keys(fields)) {
+        ft = ft.set(`${name}.${f}`, value_str(value_field(fields, f)))
+        // `field_is_boxed`: a recursive struct-field edge the declaration
+        // `Box`es; `#` never occurs in a field name, so no field read collides.
+        if (edge_is_boxed(boxed.fields, name, f)) { ft = ft.set(`${name}#box.${f}`, "1") }
+      }
+      // `declaration_params`: a field typed as one of these is a parameter,
+      // not the erased `Value`.
+      for (p of params) { ft = ft.set(`${name}#param.${value_str(p)}`, "1") }
       let key = rs_sorted_key(value_keys(fields))
       if (rbf.has(key)) { rbf = rbf.set(key, "<<AMBIG>>") } else { rbf = rbf.set(key, name) }
     }
@@ -1526,14 +1699,50 @@ fn render_record(node: Any, ctx: RsCtx) -> Str {
   var names = []
   for (f of fields) { names = names.push(value_str(value_at(f, 0))) }
   let tn = record_type_for_fields(ctx, names)
+  let raw = map_get(ctx.rbf, rs_sorted_key(names))
   var body = []
   for (f of fields) {
     let k = value_str(value_at(f, 0))
     let vnode = value_at(f, 1)
     let r = by_value_arg(vnode, render_expr(vnode, ctx), ctx)
-    body = body.push(`${rs_mangle(k)}: ${r}`)
+    body = body.push(`${rs_mangle(k)}: ${record_field_value(ctx, raw, k, vnode, r)}`)
   }
   return `${tn} { ${body.join(", ")} }`
+}
+
+// `_record_field_value`'s per-field rule, shared by the record literal and the
+// record update: a concrete value flowing into an erased `Any`/`Value` field is
+// boxed as a call argument is (`_coerce_any_arg`, issue #3019), unless the
+// field is typed as the record's own type parameter; and the value of a
+// recursive field the declaration `Box`es (E0072) moves onto the heap.
+pub fn record_field_value(ctx: RsCtx, raw: Str, field: Str, vnode: Any, rendered: Str) -> Str {
+  var r = rendered
+  let declared = map_get(ctx.ft, `${raw}.${field}`)
+  if (declared != "" && !ctx.ft.has(`${raw}#param.${declared}`)) {
+    r = coerce_any_arg(vnode, r, declared, ctx)
+  }
+  if (ctx.ft.has(`${raw}#box.${field}`)) { r = `Box::new(${r})` }
+  return r
+}
+
+// `_coerce_any_arg`: box a concrete scalar (or a `List[Any]`) flowing into a
+// slot whose declared type erases to the opaque `Value`, into the same boxed
+// `serde_json::Value` the reader recovers. A non-finite `Float` has no faithful
+// image, so it refuses at the boxing site instead of becoming `Null`.
+pub fn coerce_any_arg(vnode: Any, rendered: Str, declared: Str, ctx: RsCtx) -> Str {
+  if (is_fn_type(declared)) { return rendered }
+  let ty = v3_infer_type(vnode, ctx)
+  let scalar = ty == "Str" || ty == "Int" || ty == "Int32" || ty == "Float" || ty == "Bool"
+  let list = ty == "List[Any]" || ty == "List[Value]"
+  if (!scalar && !list) { return rendered }
+  if (rust_type_t(declared, ctx.tn) != "Value") { return rendered }
+  if (ty == "Float") {
+    return `Value::new(match serde_json::Number::from_f64(${rendered}) { Some(_n) => serde_json::Value::Number(_n), None => panic!("a non-finite Float has no representation in a dynamic value") })`
+  }
+  if (list) {
+    return `Value::new(serde_json::Value::Array((${rendered}).iter().map(|_e| _e.downcast::<serde_json::Value>().map(|_j| (*_j).clone()).unwrap_or(serde_json::Value::Null)).collect::<Vec<serde_json::Value>>()))`
+  }
+  return `Value::new(serde_json::Value::from(${rendered}))`
 }
 
 // `_v3_match_expr`: a `match` as Rust. Arms carry a literal FOUR-space indent

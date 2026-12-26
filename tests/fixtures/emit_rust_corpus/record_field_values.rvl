@@ -1,0 +1,30 @@
+// A record literal's field values take the same per-field rule as the
+// reference `_record_field_value`: a concrete scalar flowing into an `Any`
+// field is boxed into the erased `Value`, and the value of a recursive field
+// the rust tier `Box`-indirects (E0072) is moved onto the heap.
+pub type Chain = { label: Str, rest: Opt[Chain] }
+pub type Slot = { tag: Str, payload: Any }
+
+pub fn chain_end(label: Str) -> Chain {
+  return { label: label, rest: None }
+}
+
+pub fn chain_link(label: Str, next: Str) -> Chain {
+  return { label: label, rest: Some(chain_end(next)) }
+}
+
+pub fn chain_label(c: Chain) -> Str {
+  return c.label
+}
+
+pub fn int_slot(n: Int) -> Slot {
+  return { tag: "int", payload: n }
+}
+
+pub fn str_slot(s: Str) -> Slot {
+  return { tag: "str", payload: s }
+}
+
+pub fn slot_tag(s: Slot) -> Str {
+  return s.tag
+}

@@ -1,3 +1,7 @@
+["reason", "any-coercion-record-field-port-float-and-list-arms", "Any-coercion port for record field values: `coerce_any_arg` mirrors the reference `_coerce_any_arg` so a concrete scalar flowing into an erased `Any`/`Value` record field boxes as `Value::new(serde_json::Value::from(..))`. emit_rust_corpus/record_field_values.rvl reaches the Int and Str scalar arms. Left unexecuted: the non-finite-`Float` arm (`serde_json::Number::from_f64` match, 1 statement) and the `List[Any]`/`List[Value]` arm (JSON array boxing, 2 statements). The Float arm is structurally unreachable from any static corpus document: a non-finite Float has no literal spelling (the frontend refuses it, item 312) and arises only at runtime through IEEE true division. The List arm needs a corpus document with a `List[Any]` value flowing into an `Any` field; adding one is a follow-up."]
+
+["function", "any-coercion-record-field-port-float-and-list-arms", "coerce_any_arg", 3, 3]
+
 ["reason", "async-activation-remains-outside-the-self-host-rust", "Async activation remains outside the self-host Rust slice: component_uses_await only selects a DEFER marker and erase_async_ret handles the legacy async function-color spelling rather than generating a Rust future."]
 
 ["function", "async-activation-remains-outside-the-self-host-rust", "erase_async_ret", 1, 1]
@@ -166,7 +170,7 @@
 
 ["reason", "rust-port-uncalled-helpers-and-ambiguity", "`rs_ind` (an indentation helper) and `rs_is_word_char` (the identifier-character test) have no caller on any path a rust corpus document drives. `rs_build_type_tables` marks a constructor name that two variant types declare as `<<AMBIG>>`, and no rust corpus document declares one."]
 
-["function", "rust-port-uncalled-helpers-and-ambiguity", "rs_build_type_tables", 1, 1]
+["function", "rust-port-uncalled-helpers-and-ambiguity", "rs_build_type_tables", 3, 3]
 
 ["function", "rust-port-uncalled-helpers-and-ambiguity", "rs_ind", 1, 1]
 
@@ -210,7 +214,7 @@
 
 ["function", "type-table-and-validated-ir-fallbacks-residuals-mark", "constructor", 2, 2]
 
-["function", "type-table-and-validated-ir-fallbacks-residuals-mark", "emit_v3_types", 1, 1]
+["function", "type-table-and-validated-ir-fallbacks-residuals-mark", "emit_v3_types", 3, 3]
 
 ["function", "type-table-and-validated-ir-fallbacks-residuals-mark", "match_pattern", 1, 1]
 
@@ -229,3 +233,15 @@
 ["function", "type-table-and-validated-ir-fallbacks-residuals-mark", "split_fn_ret", 2, 2]
 
 ["function", "type-table-and-validated-ir-fallbacks-residuals-mark", "v3_infer_type", 2, 2]
+
+["reason", "value-carrying-derives-transitive-closure-iterations", "Value-carrying derive reduction (ports the reference `_value_carrying_types`): `value_carrying_types` computes the transitive closure of declarations whose emitted Rust item contains the opaque `Value`, so their derive set shrinks to `Clone, Debug` (#3019). emit_rust_corpus/record_field_values.rvl reaches the direct-containment scan and one closure pass. Left unexecuted: the multi-pass closure iteration (a chain of two or more declarations where only the outermost directly names `Value`) and the empty-result early exit, which need a corpus document with a chain of records where an inner record holds `Any` and an outer record holds the inner one."]
+
+["function", "value-carrying-derives-transitive-closure-iterations", "value_carrying_types", 3, 3]
+
+["reason", "value-carrying-derives-transitive-surface-edge-cases", "Value-carrying derive reduction (ports the reference `_surface_reaches_carrying`): `surface_reaches_carrying` resolves whether a surface type names a declaration that carries the erased `Value`, transitively through generic arguments. emit_rust_corpus/record_field_values.rvl reaches the direct-name path. Left unexecuted: the generic-argument recursion (`Opt[Slot]`-style nested surfaces) and the type-parameter shadowing path, which need a corpus document with a generic record or variant whose payload reaches a `Value`-carrying type through a type argument."]
+
+["function", "value-carrying-derives-transitive-surface-edge-cases", "surface_reaches_carrying", 2, 2]
+
+["reason", "value-carrying-derives-word-boundary-edge-cases", "Value-carrying derive reduction (ports the reference `_VALUE_WORD`): `names_value_word` detects whether a rendered Rust type names the opaque `Value` as a whole word, so a record or variant holding it derives only `Clone, Debug` (#3019). emit_rust_corpus/record_field_values.rvl reaches the match and non-match paths for `Value` and `String`. Left unexecuted: the word-boundary edge cases where `Value` appears as a substring of a longer identifier (`ValueX`, `MyValue`), which no corpus document declares."]
+
+["function", "value-carrying-derives-word-boundary-edge-cases", "names_value_word", 2, 2]
