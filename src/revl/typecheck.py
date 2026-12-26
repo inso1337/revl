@@ -2308,6 +2308,25 @@ def builtin_check(method: str, target_type: str | None, arg_types: list,
             "builtin `indexOf` takes a start index only on a Str or List "
             f"receiver, got `{render_type(target_type)}`",
             code="T1", category="type-mismatch")
+    # The one-argument form on a Bytes receiver is admitted by the "sized"
+    # family row while no tier implements it (docs/stdlib-2.0.md lists Str and
+    # List receivers, the py helper answers "a Str receiver or a List one",
+    # and ts silently returns -1) and the `@member` needle placeholder
+    # resolves to None there, so any needle type compiled — P5-TC-003
+    # (#4474). Refuse it in check position; the two-argument refusal above
+    # keeps its pinned message. Byte search goes through `byte_at` over
+    # `bytes_to_list(b)`, or decode with `b.text()` first. (If Bytes
+    # `indexOf` is wanted it is a feature to implement on every tier plus a
+    # docs entry, not a checker patch.)
+    if method == "indexOf" and len(arg_types) == 1 and filename \
+            and thead == "Bytes":
+        raise RevlError(
+            filename, line,
+            "builtin `indexOf` has no Bytes receiver, got "
+            f"`{render_type(target_type)}`",
+            hint="search bytes with `byte_at` over `bytes_to_list(b)`, or "
+                 "decode with `b.text()` and search the text",
+            code="T1", category="type-mismatch")
     for spec, actual in zip(params, arg_types):
         expected = {"@elem": elem, "@member": elem if thead == "List" else ("Str" if thead == "Str" else None), "@self": target_type}.get(spec, spec)
         if filename and expected and actual \
