@@ -5660,7 +5660,11 @@ def _tool_explain(arguments: dict) -> dict:
 _AFFECTED_TESTS_MAX_PATHS = 256
 _AFFECTED_TESTS_MAX_PATH_LENGTH = 4096
 _AFFECTED_TESTS_ROOT_LIMIT = 8
-_AFFECTED_TESTS_SELECTOR_TIMEOUT = 10
+# issue #4280: the selector needs more than 10 s for many changes (a leaf
+# module measures ~9-15 s), and on a loaded machine even that goes past the
+# old limit, so the caller was told to run the whole suite. 60 s covers the
+# selector's measured range with headroom; exceeding it still fails safe.
+_AFFECTED_TESTS_SELECTOR_TIMEOUT = 60
 _AFFECTED_TESTS_SELECTOR_PROGRAM = """\
 import json
 import runpy

@@ -794,7 +794,7 @@ which tests and pre-merge gates cover the paths.
   exact `FULL`, `REASON`, `PYTEST`, `BACKENDS` and `GATES` lines.
 - Selection runs from a Git worktree discovered under the operator-sanctioned
   roots. A worktree outside those roots, a path outside the roots, a missing
-  test file, no merge base, or a selector that exceeds its 10-second limit
+  test file, no merge base, or a selector that exceeds its 60-second limit
   returns `FULL` with a reason.
 
 It reports a plan; it does not execute tests. Run the selected targets or
