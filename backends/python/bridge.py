@@ -58,6 +58,7 @@ import functools
 import inspect
 import json
 import math
+import os
 import re
 import socket
 import ssl
@@ -555,7 +556,27 @@ def _signature(typing: dict | None, key, method) -> dict:
     return ((typing or {}).get("signatures", {}).get(key) or {}).get(method) or {}
 
 
-def _connect(path: str, attempts: int = 100, delay: float = 0.05) -> socket.socket:
+def _default_connect_attempts(delay: float) -> int:
+    """Default connect retry count, honoring ``BRIDGE_DEADLINE_MS`` (issue #4257).
+
+    Without the env var the historical fixed window applies (100 attempts).
+    With ``BRIDGE_DEADLINE_MS=<ms>`` set, the retry loop keeps trying for
+    roughly that many milliseconds instead of giving up after the fixed
+    window — a provider on a loaded machine gets the whole deadline to come
+    up, matching the TypeScript bridge's ``BRIDGE_DEADLINE_MS`` semantics.
+    """
+    raw = os.environ.get("BRIDGE_DEADLINE_MS")
+    if raw:
+        try:
+            ms = float(raw)
+            if ms > 0:
+                return max(1, int(ms / (delay * 1000)))
+        except ValueError:
+            pass
+    return 100
+
+
+def _connect(path: str, attempts: int | None = None, delay: float = 0.05) -> socket.socket:
     """Connect to a Unix socket, retrying while the provider comes up. Under
     placement the provider and consumer processes start concurrently, so the
     socket may not exist yet; retrying makes start order irrelevant.
@@ -565,6 +586,8 @@ def _connect(path: str, attempts: int = 100, delay: float = 0.05) -> socket.sock
     block here and neither ever listens. What makes that unreachable is a
     plan-time gate, not this loop — `placement.process_cycle_refusal` proves
     the process graph acyclic before any child is spawned (item 171)."""
+    if attempts is None:
+        attempts = _default_connect_attempts(delay)
     last: OSError | None = None
     for _ in range(attempts):
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -578,12 +601,14 @@ def _connect(path: str, attempts: int = 100, delay: float = 0.05) -> socket.sock
     raise last if last is not None else ConnectionError(path)
 
 
-def _connect_tcp(endpoint: Endpoint, attempts: int = 100, delay: float = 0.05) -> socket.socket:
+def _connect_tcp(endpoint: Endpoint, attempts: int | None = None, delay: float = 0.05) -> socket.socket:
     """Connect to a network seam over TCP and wrap it in mutual TLS. The retry
     loop mirrors `_connect`: a *TCP* refusal (the provider process is still
     coming up) is retried, so start order stays irrelevant. A completed TCP
     connect whose **TLS handshake** then fails is a real fault — a bad cert, the
     wrong CA, a hostname mismatch — and is raised, never retried away."""
+    if attempts is None:
+        attempts = _default_connect_attempts(delay)
     if endpoint.tls is None:
         raise ValueError(
             f"network seam tcp://{endpoint.host}:{endpoint.port} has no TLS "
@@ -610,8 +635,10 @@ def _connect_tcp(endpoint: Endpoint, attempts: int = 100, delay: float = 0.05) -
     raise last if last is not None else ConnectionError(f"{endpoint.host}:{endpoint.port}")
 
 
-def _connect_endpoint(endpoint: Endpoint, attempts: int = 100, delay: float = 0.05) -> socket.socket:
+def _connect_endpoint(endpoint: Endpoint, attempts: int | None = None, delay: float = 0.05) -> socket.socket:
     """Dial an endpoint by its shape: TCP+mTLS for a network seam, UDS otherwise."""
+    if attempts is None:
+        attempts = _default_connect_attempts(delay)
     if endpoint.is_network:
         return _connect_tcp(endpoint, attempts, delay)
     return _connect(endpoint.path, attempts, delay)
