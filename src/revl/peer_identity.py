@@ -77,16 +77,18 @@ made is not.
 Exposure: host side only
 ------------------------
 ``stdlib/crypto.rvl`` publishes ``sha256``, ``hmac_sha256``, ``ct_equal`` and
-``random_token``. Nothing asymmetric is published and this module does not
-publish one. The reasoning is in
+``random_token``, plus the web-push doors (P-256 key generation and ECDH,
+deterministic ES256 signing, AES-128-GCM encryption, random bytes) that a
+later ticket argued into the module with the private key typed
+``Secret[Bytes]`` — see the module header and
+``tests/test_crypto_stdlib.py`` for that argument and its differential. This
+module still publishes no asymmetric primitive of its own. The original
+reasoning is in
 ``docs/design/555-asymmetric-peer-identity.md``; the short form is that signing
 requires a program to hold a private scalar, which is the secret-bearing shape
-the pool ladder refuses to send to a pool peer at any tier, and that publishing
-a verifier alone would mean a second and a third implementation of P-256 (the
-``@py`` and ``@ts`` bodies the module's tier bar requires) sitting beside the
-one that OpenSSL is differentially tested against. Admitting a peer is an
-operator decision taken by the ``revl pool`` host, not a computation inside a
-revl program.
+the pool ladder refuses to send to a pool peer at any tier. Admitting a peer
+is an operator decision taken by the ``revl pool`` host, not a computation
+inside a revl program.
 """
 
 from __future__ import annotations
