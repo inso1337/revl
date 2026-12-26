@@ -109,7 +109,6 @@ __all__ = [
     "require_signing_backend",
     "SigningBackendUnavailable",
     "derive_public_key",
-    "private_key_from_seed",
     "public_key_id",
     "TdxQuote",
     "SevSnpReport",

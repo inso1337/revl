@@ -753,7 +753,18 @@ def write_private_identity(path, identity: PeerIdentity, *,
 def load_private_identity(path) -> PeerIdentity:
     from pathlib import Path  # noqa: PLC0415
 
-    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    source = Path(path)
+    # Issue #4456 (P3-PP-008): refuse a private key file that is group or
+    # world readable. A key another local user can read is a key they can
+    # use; the write path already creates 0o600, so this only fires on a file
+    # whose permissions were loosened after the fact.
+    mode = source.stat().st_mode & 0o777
+    if mode & 0o077:
+        raise IdentityError(
+            f"{path} is readable by group or world (mode {oct(mode)}); a "
+            f"private identity key must be 0o600 — fix it with "
+            f"`chmod 600 {path}`")
+    payload = json.loads(source.read_text(encoding="utf-8"))
     if payload.get("kind") != PRIVATE_KIND:
         raise IdentityError(
             f"{path} is {payload.get('kind')!r}, not a {PRIVATE_KIND!r} file")
