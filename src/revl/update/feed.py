@@ -34,6 +34,11 @@ DEFAULT_API = "https://api.github.com"
 MANIFEST_ASSET = "release.json"
 USER_AGENT = "revl-update/1"
 
+#: Cap on one feed response body (issue #3111, P6-9 of #4489). The providers
+#: transport caps at the same 4 MiB; an uncapped `response.read()` lets one
+#: reply allocate without bound.
+MAX_FEED_BYTES = 4 * 1024 * 1024
+
 
 @dataclass(frozen=True)
 class ResolvedRelease:
@@ -193,7 +198,15 @@ def _request(url: str, token: str | None, *, accept: str,
              timeout: float) -> bytes:
     try:
         with open_response(url, token, accept=accept, timeout=timeout) as response:
-            return response.read()
+            body = response.read(MAX_FEED_BYTES + 1)
+            if len(body) > MAX_FEED_BYTES:
+                raise UpdateError(
+                    "FEED_RESPONSE",
+                    f"the release feed at {url} answered more than "
+                    f"{MAX_FEED_BYTES} bytes; the reply was not read",
+                    fix="check the feed repository or point the feed at a "
+                        "smaller mirror") from None
+            return body
     except urllib.error.HTTPError as error:
         remaining = error.headers.get("X-RateLimit-Remaining") if error.headers else None
         details = {"status": error.code}
@@ -233,7 +246,7 @@ def _get_json(url: str, token: str | None, *, timeout: float) -> object:
                     timeout=timeout)
     try:
         return json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+    except (UnicodeDecodeError, ValueError, RecursionError) as error:
         raise UpdateError(
             "FEED_RESPONSE",
             f"the release feed at {url} did not answer JSON: {error}") from None
