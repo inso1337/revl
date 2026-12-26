@@ -54,6 +54,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional, Sequence
@@ -482,8 +483,11 @@ def _stop_group(process) -> None:
         pass
 
 
-def _run_probe(argv: Sequence[str], cwd: str, timeout: float) -> dict:
-    """Run one probe in its own process group and judge it by its exit code.
+def _start_probe(argv: Sequence[str], cwd: str, timeout: float):
+    """Spawn one probe in its own process group. Returns (handle, error): exactly
+    one is None. The handle carries the process, the two unnamed temporary
+    files its output goes to, and its deadline: set at SPAWN, so probes that
+    run concurrently each get their own full timeout window (issue #4403).
 
     The probe's own exit is what is waited for. Its output goes to unnamed
     temporary files rather than pipes, so a child it leaves behind holding
@@ -494,20 +498,43 @@ def _run_probe(argv: Sequence[str], cwd: str, timeout: float) -> dict:
     terminal, a `--json` pipeline or a log, and a probe's output may carry a
     credential the operator never meant to publish.
     """
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        try:
-            process = subprocess.Popen(  # noqa: S603 (argv list, no shell)
-                list(argv), cwd=cwd, stdin=subprocess.DEVNULL,
-                stdout=out, stderr=err, start_new_session=True)
-        except FileNotFoundError as error:
-            return {"ok": False, "exit": None,
-                    "reason": f"the probe could not be started: {error}"}
-        except OSError as error:
-            return {"ok": False, "exit": None,
-                    "reason": f"the probe could not be run: {error}"}
+    out = tempfile.TemporaryFile()
+    err = tempfile.TemporaryFile()
+    try:
+        process = subprocess.Popen(  # noqa: S603 (argv list, no shell)
+            list(argv), cwd=cwd, stdin=subprocess.DEVNULL,
+            stdout=out, stderr=err, start_new_session=True)
+    except FileNotFoundError as error:
+        out.close()
+        err.close()
+        return None, {"ok": False, "exit": None,
+                      "reason": f"the probe could not be started: {error}"}
+    except OSError as error:
+        out.close()
+        err.close()
+        return None, {"ok": False, "exit": None,
+                      "reason": f"the probe could not be run: {error}"}
+    handle = {"process": process, "out": out, "err": err, "timeout": timeout,
+              "deadline": time.monotonic() + timeout}
+    return handle, None
+
+
+def _reap_probe(handle: dict) -> dict:
+    """Wait for one spawned probe and judge it by its exit code.
+
+    The wait is bounded by the handle's deadline (spawn + timeout), so reaping
+    in order never lets a slow earlier probe eat a later probe's window. On
+    every way out (exit, timeout, an interrupt) the whole group goes, so
+    nothing the probe started keeps running.
+    """
+    process = handle["process"]
+    out = handle["out"]
+    err = handle["err"]
+    try:
         timed_out = False
         try:
-            process.wait(timeout=timeout)
+            remaining = handle["deadline"] - time.monotonic()
+            process.wait(timeout=max(0.0, remaining))
         except subprocess.TimeoutExpired:
             timed_out = True
         finally:
@@ -516,9 +543,13 @@ def _run_probe(argv: Sequence[str], cwd: str, timeout: float) -> dict:
             _stop_group(process)
             process.wait()
         size = os.fstat(out.fileno()).st_size + os.fstat(err.fileno()).st_size
+    finally:
+        out.close()
+        err.close()
     if timed_out:
         return {"ok": False, "exit": None,
-                "reason": (f"the probe did not finish within {timeout:g}s; "
+                "reason": (f"the probe did not finish within "
+                           f"{handle['timeout']:g}s; "
                            "its process group was killed")}
     code = process.returncode
     if code == 0:
@@ -535,10 +566,17 @@ def run_health_probes(plan: Mapping, *, timeout: float = 30.0) -> list[dict]:
 
     A probe is an argv list run in the plan's own directory, in a process
     group of its own: exit 0 is healthy and anything else is a failed probe. A
-    probe that runs past `timeout` is failed and its whole group is killed. It
-    is deliberately not a shell string; a plan is unauthenticated operator
-    input, so it may name a program and its arguments but not splice a command
-    language into the conductor.
+    probe that runs past `timeout` (counted from its own spawn) is failed and
+    its whole group is killed. It is deliberately not a shell string; a plan
+    is unauthenticated operator input, so it may name a program and its
+    arguments but not splice a command language into the conductor.
+
+    The declared probes are independent, so they all START before any is
+    reaped: they overlap as OS processes instead of queueing behind each
+    other's blocking wait (issue #4403, PERF-54). Reaping then only collects
+    verdicts, in the same sorted composition order as before, and each
+    deadline runs from that probe's own spawn. An interrupt while probes run
+    kills every spawned group before the error propagates.
 
     A composition that declares no probe reports `declared: false` and does not
     fail the update: the probe is an invitation to verify, not a requirement
@@ -547,19 +585,39 @@ def run_health_probes(plan: Mapping, *, timeout: float = 30.0) -> list[dict]:
     Anything this function raises (an interrupt while a probe hangs, say)
     propagates; :func:`apply_federation_plan` then aborts the update.
     """
-    rows: list[dict] = []
+    rows: dict[str, dict] = {}
     base = plan.get("base") or "."
+    running: list[tuple[str, Sequence[str], dict]] = []
     for composition_id in sorted(plan["compositions"]):
         argv = plan["compositions"][composition_id]["health_probe"]
         if not argv:
-            rows.append({"composition": composition_id, "declared": False,
-                         "ok": True, "reason": "no health probe declared"})
+            rows[composition_id] = {"composition": composition_id,
+                                    "declared": False, "ok": True,
+                                    "reason": "no health probe declared"}
             continue
-        row = {"composition": composition_id, "declared": True,
-               "argv": list(argv)}
-        row.update(_run_probe(argv, base, timeout))
-        rows.append(row)
-    return rows
+        handle, error = _start_probe(argv, base, timeout)
+        if error is not None:
+            rows[composition_id] = {"composition": composition_id,
+                                    "declared": True, "argv": list(argv),
+                                    **error}
+            continue
+        running.append((composition_id, argv, handle))
+    try:
+        while running:
+            composition_id, argv, handle = running.pop(0)
+            row = {"composition": composition_id, "declared": True,
+                   "argv": list(argv)}
+            row.update(_reap_probe(handle))
+            rows[composition_id] = row
+    except BaseException:
+        # An interrupt while probes run: every still-running group goes before
+        # the error propagates, so no probe outlives the abort it causes.
+        for _composition_id, _argv, handle in running:
+            _stop_group(handle["process"])
+            handle["out"].close()
+            handle["err"].close()
+        raise
+    return [rows[composition_id] for composition_id in sorted(rows)]
 
 
 def _abort_committed(participants: Sequence, report: Mapping) -> dict:
@@ -730,33 +788,53 @@ def apply_federation_plan(plan: Mapping, *, state_dir: str | os.PathLike,
 
     state = Path(state_dir)
     state.mkdir(parents=True, exist_ok=True)
-    with _generation_lock(state) as held:
-        if not held:
-            report.update(_refused_before_launch("lock", (
-                f"another apply holds {state / LOCK_FILE}; two applies on one "
-                "generation directory would interleave its decision file and "
-                "world files")))
+    participants: list = []
+    try:
+        with _generation_lock(state) as held:
+            if not held:
+                report.update(_refused_before_launch("lock", (
+                    f"another apply holds {state / LOCK_FILE}; two applies on one "
+                    "generation directory would interleave its decision file and "
+                    "world files")))
+                return report
+            decision_path = state / deploy.DECISION_FILE
+            # `lexists`, not `exists`: a dangling symlink in the decision file's
+            # place would otherwise read as fresh and be written through.
+            if os.path.lexists(decision_path):
+                report.update(_refused_before_launch("generation", (
+                    f"{decision_path} already holds a decision record, so "
+                    f"{state} was already used by an apply. A generation "
+                    "directory is used once, or a new update would write into an "
+                    "earlier generation's WAL and world files: give the plan a new "
+                    "`generation`, or a new state directory")))
+                return report
+            report.update(_apply_locked(plan, admitted, state,
+                                        str(decision_path),
+                                        probe_timeout=probe_timeout,
+                                        on_event=on_event,
+                                        participants=participants))
             return report
-        decision_path = state / deploy.DECISION_FILE
-        # `lexists`, not `exists`: a dangling symlink in the decision file's
-        # place would otherwise read as fresh and be written through.
-        if os.path.lexists(decision_path):
-            report.update(_refused_before_launch("generation", (
-                f"{decision_path} already holds a decision record, so "
-                f"{state} was already used by an apply. A generation "
-                "directory is used once, or a new update would write into an "
-                "earlier generation's WAL and world files: give the plan a new "
-                "`generation`, or a new state directory")))
-            return report
-        report.update(_apply_locked(plan, admitted, state, str(decision_path),
-                                    probe_timeout=probe_timeout,
-                                    on_event=on_event))
-        return report
+    finally:
+        # Teardown runs OUTSIDE the generation lock (issue #4403, PERF-54):
+        # the protocol ends with the final decision record, and holding the
+        # lock through the children's exit waits would only stretch the window
+        # a settle or a second apply is refused for. The probe window itself
+        # stays INSIDE the lock on purpose: settle_stranded reads a held lock
+        # as "this apply is still running, its decision is not final", and
+        # releasing it there would let a concurrent settle roll back
+        # participants the conductor is about to approve.
+        for participant in participants:
+            participant.stop()
 
 
 def _apply_locked(plan: Mapping, admitted: Mapping, state: Path,
                   decision_path: str, *, probe_timeout: float,
-                  on_event) -> dict:
+                  on_event, participants: list) -> dict:
+    """The locked half of one apply: pending record, launch, commit, probes,
+    final decision. `participants` is the caller's list: the children are
+    appended to it as they launch and the CALLER stops them after the
+    generation lock releases (issue #4403), so this function never tears down.
+    """
     federation, generation = plan["federation"], plan["generation"]
     plans = admitted["plans"]
     # Issue #2725, as `revl deploy` applies it: from here on this run owns the
@@ -778,79 +856,74 @@ def _apply_locked(plan: Mapping, admitted: Mapping, state: Path,
         if on_event is not None:
             on_event(phase, identity, detail)
 
-    participants: list = []
+    for composition_id in sorted(plans):
+        components = [component.get("name")
+                      for component in plans[composition_id].get("components")
+                      or [] if component.get("name")]
+        spec_path = deploy._local_participant_spec(
+            composition_id, components, state, generation=generation)
+        target = deploy.DeployTarget(process=composition_id,
+                                     via=deploy.VIA_LOCAL, raw={})
+        participant, error = deploy.launch_local_participant(
+            target, spec_path=spec_path)
+        if error is not None:
+            return {
+                "verdict": deploy.DEPLOY_REFUSED,
+                "phase": "launch",
+                "refusedBy": composition_id,
+                "reason": error,
+                "participants": {},
+                "proof": ("a participant that could not be spawned is a "
+                          "PREPARE-time refusal: nothing committed, so every "
+                          "composition is still on its prior generation."),
+            }
+        participants.append(participant)
+
+    report = deploy.run_deploy(
+        participants, approval_path=None, federation_id=federation,
+        generation=generation, on_event=event)
+    report.update({"federation": federation, "generation": generation,
+                   "widened": admitted["widened"],
+                   "notCompared": admitted["notCompared"],
+                   "deferred": admitted["deferred"]})
+    if report.get("verdict") != deploy.DEPLOY_APPLIED:
+        return report
+
     try:
-        for composition_id in sorted(plans):
-            components = [component.get("name")
-                          for component in plans[composition_id].get("components")
-                          or [] if component.get("name")]
-            spec_path = deploy._local_participant_spec(
-                composition_id, components, state, generation=generation)
-            target = deploy.DeployTarget(process=composition_id,
-                                         via=deploy.VIA_LOCAL, raw={})
-            participant, error = deploy.launch_local_participant(
-                target, spec_path=spec_path)
-            if error is not None:
-                return {
-                    "verdict": deploy.DEPLOY_REFUSED,
-                    "phase": "launch",
-                    "refusedBy": composition_id,
-                    "reason": error,
-                    "participants": {},
-                    "proof": ("a participant that could not be spawned is a "
-                              "PREPARE-time refusal: nothing committed, so every "
-                              "composition is still on its prior generation."),
-                }
-            participants.append(participant)
-
-        report = deploy.run_deploy(
-            participants, approval_path=None, federation_id=federation,
-            generation=generation, on_event=event)
-        report.update({"federation": federation, "generation": generation,
-                       "widened": admitted["widened"],
-                       "notCompared": admitted["notCompared"],
-                       "deferred": admitted["deferred"]})
-        if report.get("verdict") != deploy.DEPLOY_APPLIED:
-            return report
-
-        try:
-            probes = run_health_probes(plan, timeout=probe_timeout)
-        except BaseException as error:
-            # Ctrl-C on a hung probe, or a probe the OS could not be handed:
-            # the update's health is unknown, so it is not kept. Decision
-            # first, then the unwind, then the error goes on up.
-            deploy.write_abort_decision(
-                decision_path, writer=WRITER, federation_id=federation,
-                generation=generation,
-                reason=(f"the health probes did not finish: "
-                        f"{type(error).__name__}: {error}"),
-                failed=None)
-            _abort_committed(participants, report)
-            raise
-        report["probes"] = probes
-        failed = [probe for probe in probes if not probe.get("ok")]
-        if not failed:
-            deploy.write_commit_approval(
-                decision_path, writer=WRITER, federation_id=federation,
-                generation=generation,
-                participants=[p.identity for p in participants])
-            return report
-
-        # Durable decision FIRST, exactly as the protocol's abort path does, so a
-        # participant stranded from here on settles against a record.
+        probes = run_health_probes(plan, timeout=probe_timeout)
+    except BaseException as error:
+        # Ctrl-C on a hung probe, or a probe the OS could not be handed:
+        # the update's health is unknown, so it is not kept. Decision
+        # first, then the unwind, then the error goes on up.
         deploy.write_abort_decision(
             decision_path, writer=WRITER, federation_id=federation,
             generation=generation,
-            reason=("health probe failed for `" + failed[0]["composition"] + "`: "
-                    + str(failed[0].get("reason") or "the probe failed")),
-            failed=failed[0]["composition"])
-        report.update(_abort_committed(participants, report))
-        report["phase"] = "health"
-        report["failedProbe"] = failed[0]
+            reason=(f"the health probes did not finish: "
+                    f"{type(error).__name__}: {error}"),
+            failed=None)
+        _abort_committed(participants, report)
+        raise
+    report["probes"] = probes
+    failed = [probe for probe in probes if not probe.get("ok")]
+    if not failed:
+        deploy.write_commit_approval(
+            decision_path, writer=WRITER, federation_id=federation,
+            generation=generation,
+            participants=[p.identity for p in participants])
         return report
-    finally:
-        for participant in participants:
-            participant.stop()
+
+    # Durable decision FIRST, exactly as the protocol's abort path does, so a
+    # participant stranded from here on settles against a record.
+    deploy.write_abort_decision(
+        decision_path, writer=WRITER, federation_id=federation,
+        generation=generation,
+        reason=("health probe failed for `" + failed[0]["composition"] + "`: "
+                + str(failed[0].get("reason") or "the probe failed")),
+        failed=failed[0]["composition"])
+    report.update(_abort_committed(participants, report))
+    report["phase"] = "health"
+    report["failedProbe"] = failed[0]
+    return report
 
 
 # ---------------------------------------------------------------------------
