@@ -106,14 +106,17 @@ def test_a_task_dated_in_the_future_beyond_clock_skew_is_refused(tmp_path,
     skew_ok = NOW + timedelta(seconds=29)
     assert runner.handle(task_at(record, skew_ok, task_id="skew-ok"))["ok"]
     # 31 seconds ahead, still well within the window: refused. The old abs()
-    # check accepted this (abs(31) <= window).
-    skew_out = NOW + timedelta(seconds=31)
-    assert runner.handle(task_at(record, skew_out, task_id="skew-out"))["link"] \
-        == pd.LINK_STALE_TASK
+    # check accepted this (abs(31) <= window), so on the base tree the first
+    # assertion below fails: the task runs when it should not.
+    answer = runner.handle(task_at(record, NOW + timedelta(seconds=31),
+                                   task_id="skew-out"))
+    assert answer["ok"] is False, answer
+    assert answer["link"] == pd.LINK_STALE_TASK
     # Half a window in the future: the old abs() accepted this too.
-    half_ahead = NOW + timedelta(seconds=window // 2)
-    assert runner.handle(task_at(record, half_ahead, task_id="half-ahead"))["link"] \
-        == pd.LINK_STALE_TASK
+    answer = runner.handle(task_at(record, NOW + timedelta(seconds=window // 2),
+                                   task_id="half-ahead"))
+    assert answer["ok"] is False, answer
+    assert answer["link"] == pd.LINK_STALE_TASK
 
 
 def test_a_wider_charter_window_admits_an_older_task(tmp_path, clock):

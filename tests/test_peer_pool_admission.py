@@ -305,17 +305,16 @@ def test_a_join_dated_in_the_future_beyond_clock_skew_is_refused():
         now + timedelta(seconds=29)), nonce="n-skew-ok")
     assert run_admit(record, skew_ok, now=now)["verdict"] == pp.ADMIT
     # 31 seconds ahead, still well within the window: refused. The old abs()
-    # check accepted this (abs(31) <= window).
-    skew_out = make_join(record, issued_at=pp._iso(
-        now + timedelta(seconds=31)), nonce="n-skew-out")
-    receipt = run_admit(record, skew_out, now=now)
-    assert receipt["verdict"] == pp.REFUSE
+    # check accepted this (abs(31) <= window), so on the base tree the first
+    # assertion below fails: the join is admitted when it should not be.
+    receipt = run_admit(record, make_join(record, issued_at=pp._iso(
+        now + timedelta(seconds=31)), nonce="n-skew-out"), now=now)
+    assert receipt["verdict"] == pp.REFUSE, receipt
     assert receipt["link"] == pp.LINK_STALE_JOIN
     # Half a window in the future: the old abs() accepted this too.
-    half_ahead = make_join(record, issued_at=pp._iso(
-        now + timedelta(seconds=window // 2)), nonce="n-half-ahead")
-    receipt = run_admit(record, half_ahead, now=now)
-    assert receipt["verdict"] == pp.REFUSE
+    receipt = run_admit(record, make_join(record, issued_at=pp._iso(
+        now + timedelta(seconds=window // 2)), nonce="n-half-ahead"), now=now)
+    assert receipt["verdict"] == pp.REFUSE, receipt
     assert receipt["link"] == pp.LINK_STALE_JOIN
 
 
