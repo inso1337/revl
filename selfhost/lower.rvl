@@ -8571,7 +8571,16 @@ fn a6_param_msg(pm: ProvM, decl: MSig, svcName: Str, i: Int,
   if (i >= pm.ps.length() || i >= decl.ps.length()) { return "" }
   // an alias and its expansion are the SAME type to the reference, and this walk
   // cannot tell them apart, so a spelling it cannot resolve is not compared.
-  let ann = tk_solid(taint_strip(pm.ps[i].ty), gtys)
+  // The DECLARED side is compared stripped: the reference's taint extraction
+  // normalises a service operation's parameter types in place
+  // (`extract_and_normalize` rewrites `method.params` to `strip_qualifiers`
+  // of each) before `_lower_provide` reads them. The ANNOTATION is compared as
+  // written — the reference hands `method.param_types` to `compatible`
+  // unchanged — so a qualifier the author wrote on the provide method is a
+  // disagreement even when the service declared the same qualified type
+  // (issue #4453: stripping both sides admitted `v: Secret[Str]` against a
+  // `v: Str` operation).
+  let ann = tk_solid(pm.ps[i].ty, gtys)
   let dt = tk_solid(taint_strip(decl.ps[i].ty), gtys)
   if (ann != "" && dt != ""
       && !(tk_compatible(dt, ann) && tk_compatible(ann, dt))) {
