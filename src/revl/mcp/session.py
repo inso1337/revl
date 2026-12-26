@@ -1540,7 +1540,7 @@ class Session:
         # `snapshot` is a persist re-admittable bundle (None when the generation
         # was loaded without sources — an undo to it is then refused, never
         # rehydrated past the gate). See docs/generation-history.md.
-        self._history: list[dict] = []
+        self._history, self._former_realms = [], {}  # #2586: _record_generation
         # the server-side working source an agent edits with `revl_edit`
         # (deltas, not documents — docs/mcp-bridge.md, roadmap item 50). None
         # means "no uncommitted edits": the working source re-derives from
@@ -2457,7 +2457,7 @@ class Session:
         # issue #2690: a fresh load is a fresh unit of work, so the attempt
         # count restarts even though the generation number does not.
         self._load_epoch += 1
-        self._history = []
+        self._history, self._former_realms = [], {}
         # item 473: a fresh driver has recorded nothing and a fresh session has
         # sealed nothing, so the producer starts at the origin of both
         # populations. Armed here, before activation, because the load's own
@@ -4096,7 +4096,8 @@ class Session:
         from ..errors import RevlError  # noqa: PLC0415
 
         try:
-            check_no_realm_removal(self.ir, target, profile)
+            check_no_realm_removal(self.ir, target, profile, None,
+                                   self._former_realms)
         except RevlError as error:
             message = error.message + (f" ({error.hint})" if error.hint else "")
             raise SessionError(
@@ -4542,6 +4543,12 @@ class Session:
         if offered is not None:
             entry["renderOffered"] = offered
         self._history.append(entry)
+        # issue #2586: each component's realm set as last admitted, kept past
+        # its withdrawal, so a later change cannot add the name back outside
+        # the realms a rule written by realm selected it by. Not bounded by
+        # the retention below: aging out must not reopen the gap.
+        from ..admit_profile import _realm_sets  # noqa: PLC0415 — lazy
+        self._former_realms.update(_realm_sets(self.ir or {}))
         # bounded retention: the oldest generations age out. `undo --to` below
         # the floor is refused (see `undo`) instead of reaching for one gone.
         if len(self._history) > HISTORY_LIMIT:
@@ -4831,7 +4838,8 @@ class Session:
             # refused like any target that no longer admits, before it goes
             # live.
             from ..admit_profile import check_no_realm_removal  # noqa: PLC0415
-            check_no_realm_removal(self.ir, target_ir, profile)
+            check_no_realm_removal(self.ir, target_ir, profile, None,
+                                   self._former_realms)
         except RevlError as error:
             diag = classify(error)
             # nothing ran, so no state was dropped: the lists (`components`
@@ -6796,7 +6804,7 @@ class Session:
         # is at 0, and the next `load` moves it to 1 alongside the generation
         # (design 460 §3).
         self._surface_epoch = 0
-        self._history = []
+        self._history, self._former_realms = [], {}
         # item 246: the class map, the outstanding-ticket table, and the approval
         # ledger are session-scoped — a new session starts with none, so a token
         # minted in one session can never be replayed in a later one over the same
