@@ -1,0 +1,255 @@
+// The export-area path rule and the operator-text split, the pure parts of
+// src/revl/export_area.py and src/revl/operator_text.py (issue #84, wave 2).
+//
+// export_area: whether a path lies inside a `.revl/export` directory, as
+// named (absolute, `..` folded away), compared case-folded; the placeholder
+// test on a `<...>` name; the stderr notes the compile rule prints; and the
+// per-root profile choice. The reference stays the one that runs until the
+// reference is deleted; tests/test_selfhost_export_area.py holds the two
+// byte-equal.
+//
+// operator_text: the multiset match that decides which declarations of
+// transport-carried text are still the operator's, over the declarations'
+// position-free shapes as keys; the delta's kept indices; which Program
+// fields are declaration lists; which fields carry a source position.
+//
+// Not here (they need the disk, a running process or the reference's own
+// parse tree, which the self-host has no declaration-level form of): realpath
+// and isfile (`in_export_area`, `CliRule.exported`), `read_exact`,
+// `exported_texts`, `author_profile`, the `CliRule.compile_files` loop,
+// `cli_rule` / `server_door`, and operator_text's `shape`, `_parse`,
+// `delta_program`'s node copy, `operator_placements`, `operator_uses`.
+//
+// Case folding: the reference folds with NFC and `str.casefold`, which needs
+// the Unicode tables revl does not have yet (#4083). `fold_ascii` is exact on ASCII
+// text only. `under_export_dir` is exact on every input all the same: a part
+// holding any non-ASCII character never folds to `.revl` or `export` (pinned
+// over every code point by the oracle test), so such a part is simply not one.
+use "../stdlib/str.rvl" { lower }
+use "../stdlib/list.rvl" { list_sort, list_dedup, list_contains }
+
+// ------------------------------------------------------------ export_area
+
+// `EXPORT_DIR` on a POSIX host.
+pub fn export_dir() -> Str { return ".revl/export" }
+
+// Every character is ASCII (code below 128).
+pub fn is_ascii(text: Str) -> Bool {
+  var i = 0
+  let n = text.length()
+  while (i < n) {
+    if (text.charCodeAt(i) > 127) { return false }
+    i += 1
+  }
+  return true
+}
+
+// `fold(text)` for ASCII text: NFC leaves it alone and casefold is A-Z to a-z.
+pub fn fold_ascii(text: Str) -> Str { return lower(text) }
+
+// One path part folds to `want` (`want` is lower-case ASCII).
+fn part_is(part: Str, want: Str) -> Bool {
+  if (!is_ascii(part)) { return false }
+  return fold_ascii(part) == want
+}
+
+// `under_export_dir(path)`: some `.revl` part is followed by an `export`
+// part, compared case-folded. Reads nothing from the disk.
+pub fn under_export_dir(path: Str) -> Bool {
+  let parts = path.split("/")
+  let n = parts.length()
+  var i = 0
+  while (i + 1 < n) {
+    if (part_is(parts[i], ".revl") && part_is(parts[i + 1], "export")) {
+      return true
+    }
+    i += 1
+  }
+  return false
+}
+
+// `posixpath.normpath(path)`.
+pub fn normpath(path: Str) -> Str {
+  if (path == "") { return "." }
+  var initial = 0
+  if (path.startsWith("/")) {
+    initial = 1
+    if (path.startsWith("//") && !path.startsWith("///")) { initial = 2 }
+  }
+  var comps = []
+  for (comp of path.split("/")) {
+    if (comp == "" || comp == ".") { continue }
+    let n = comps.length()
+    if (comp != ".." || (initial == 0 && n == 0) || (n > 0 && comps[n - 1] == "..")) {
+      comps = comps.push(comp)
+    } else {
+      if (n > 0) { comps = comps.slice(0, n - 1) }
+    }
+  }
+  var out = comps.join("/")
+  if (initial == 1) { out = "/".concat(out) }
+  if (initial == 2) { out = "//".concat(out) }
+  if (out == "") { return "." }
+  return out
+}
+
+// `posixpath.join(a, b)` for one tail.
+fn join2(a: Str, b: Str) -> Str {
+  if (b.startsWith("/")) { return b }
+  if (a == "" || a.endsWith("/")) { return a.concat(b) }
+  return a.concat("/").concat(b)
+}
+
+// `os.path.abspath(path)` with the working directory `cwd` given.
+pub fn abspath(path: Str, cwd: Str) -> Str {
+  if (path.startsWith("/")) { return normpath(path) }
+  return normpath(join2(cwd, path))
+}
+
+// `named_in_export_area(path)` with the working directory `cwd` given.
+pub fn named_in_export_area(path: Str, cwd: Str) -> Bool {
+  return under_export_dir(abspath(path, cwd))
+}
+
+// `os.path.basename(path)`.
+pub fn basename(path: Str) -> Str {
+  var cut = 0
+  var i = 0
+  let n = path.length()
+  while (i < n) {
+    if (path.charCodeAt(i) == 47) { cut = i + 1 }
+    i += 1
+  }
+  return path.slice(cut, n)
+}
+
+// A `<...>` name is a placeholder, never a file.
+pub fn is_placeholder(path: Str) -> Bool { return basename(path).startsWith("<") }
+
+pub fn profiled_line() -> Str {
+  return "note: {} lies under .revl/export/, so it is author-written and compiles under the authoring profile"
+}
+pub fn profiled_flag() -> Str { return "; pass --trust-exported to compile it as your own" }
+pub fn profiled_copy() -> Str {
+  return "; to compile it as your own, copy it out of the export directory"
+}
+pub fn trusted_line() -> Str { return "--trust-exported: compiled as the operator's own: {}" }
+
+// `CliRule._profiled_line()`.
+pub fn profiled_note(offer_flag: Bool) -> Str {
+  if (offer_flag) { return profiled_line().concat(profiled_flag()) }
+  return profiled_line().concat(profiled_copy())
+}
+
+// The paths `CliRule._say` names: `sorted(set(paths) - said)`, the paths
+// already absolute.
+pub fn fresh_paths(paths: List[Str], said: List[Str]) -> List[Str] {
+  var out = []
+  for (p of list_dedup(paths)) {
+    if (!list_contains(said, p)) { out = out.push(p) }
+  }
+  return list_sort(out)
+}
+
+// The line `CliRule._say` prints for `fresh` under `template`; "" when it
+// prints nothing.
+pub fn say_line(template: Str, fresh: List[Str]) -> Str {
+  if (fresh.length() == 0) { return "" }
+  let at = template.indexOf("{}")
+  if (at < 0) { return template }
+  return template.slice(0, at).concat(fresh.join(", "))
+    .concat(template.slice(at + 2, template.length()))
+}
+
+// `CliRule.applies(profile)`: no profile, or one that trusts the author.
+pub fn rule_applies(has_profile: Bool, untrusted: Bool) -> Bool {
+  return !has_profile || !untrusted
+}
+
+// `_profile_exported`: a root moves to the authoring profile when it is
+// exported and would otherwise compile as the operator's.
+pub fn moves_to_author(exported: Bool, has_profile: Bool, untrusted: Bool) -> Bool {
+  return exported && rule_applies(has_profile, untrusted)
+}
+
+// ------------------------------------------------------------ operator_text
+
+// `_position_field(name)`.
+pub fn position_field(name: Str) -> Bool {
+  return name == "line" || name.endsWith("_line")
+}
+
+// Whether a Program field is a declaration list (`_DECL_LISTS`).
+pub fn is_decl_list(name: Str) -> Bool {
+  return !list_contains(["filename", "fn_scopes", "fn_alias_scopes", "module_private",
+                         "decl_files", "has_realm_placeholder"], name)
+}
+
+fn re_space(x: Int) -> Bool {
+  return x == 32 || (x >= 9 && x <= 13)
+}
+
+// Whether `rest` (the run after `tuple[` up to the first bracket) matches
+// `.*,\s*int` to its end.
+fn ends_comma_int(rest: Str) -> Bool {
+  if (!rest.endsWith("int")) { return false }
+  var i = rest.length() - 3
+  while (i > 0 && re_space(rest.charCodeAt(i - 1))) { i -= 1 }
+  return i > 0 && rest.charCodeAt(i - 1) == 44
+}
+
+// `_LINE_TUPLE.search(annotation)`: some `tuple[` is followed by a run with
+// no bracket that ends `, int` and closes with `]`.
+pub fn line_tuple(annotation: Str) -> Bool {
+  let n = annotation.length()
+  var from = 0
+  while (from < n) {
+    let at = annotation.indexOf("tuple[", from)
+    if (at < 0) { return false }
+    let j = at + 6
+    var k = j
+    while (k < n && annotation.charCodeAt(k) != 91 && annotation.charCodeAt(k) != 93) {
+      k += 1
+    }
+    if (k < n && annotation.charCodeAt(k) == 93 && ends_comma_int(annotation.slice(j, k))) {
+      return true
+    }
+    from = at + 1
+  }
+  return false
+}
+
+// One declaration list of `trusted_indices`: the indices of `agent`'s items
+// whose shape key one of `operator`'s matches, each operator item used once.
+pub fn trusted_matches(agent: List[Str], operator: List[Str]) -> List[Int] {
+  var available: Map[Str, Int] = Map.empty()
+  for (key of operator) {
+    let have = match available.lookup(key) { Some(v) => v, None => 0 }
+    available = available.set(key, have + 1)
+  }
+  var kept = []
+  var index = 0
+  for (key of agent) {
+    let have = match available.lookup(key) { Some(v) => v, None => 0 }
+    if (have > 0) {
+      available = available.set(key, have - 1)
+      kept = kept.push(index)
+    }
+    index += 1
+  }
+  return kept
+}
+
+// `delta_program`'s choice for one list of `count` items: the indices not
+// trusted, in order.
+pub fn delta_indices(count: Int, trusted: List[Int]) -> List[Int] {
+  var out = []
+  var i = 0
+  while (i < count) {
+    var held = false
+    for (t of trusted) { if (t == i) { held = true } }
+    if (!held) { out = out.push(i) }
+    i += 1
+  }
+  return out
+}

@@ -1,0 +1,81 @@
+// docs/arithmetic.md's TOTAL division forms on the wasm tier:
+// `checked_div_trunc` / `checked_div_floor` / `checked_div_euclid` /
+// `checked_mod`. A zero divisor answers `Err("revl: division by zero")`, and
+// `Int.MIN / -1` (2^63, one past Int.MAX) answers `Err("revl: Int overflow")`
+// instead of the `i64.div_s` trap; `checked_mod` has an answer there (0), so it
+// carries the zero test only. Each call evaluates its operands once into its
+// own `cdiv_<n>_a` / `cdiv_<n>_b` i64 locals, numbered in pre-order across the
+// function together with the arithmetic forms (which take a third, `_r`).
+fn safe_trunc(a: Int, b: Int) -> Result[Int, Str] { return a.checked_div_trunc(b) }
+fn safe_floor(a: Int, b: Int) -> Result[Int, Str] { return a.checked_div_floor(b) }
+fn safe_euclid(a: Int, b: Int) -> Result[Int, Str] { return a.checked_div_euclid(b) }
+fn safe_mod(a: Int, b: Int) -> Result[Int, Str] { return a.checked_mod(b) }
+
+// Operands that are expressions, evaluated once each.
+fn scaled(a: Int, b: Int, k: Int) -> Result[Int, Str] { return (a + 1).checked_div_floor(b * k) }
+
+// Two calls in one expression, a division form beside an arithmetic one: the
+// ids follow source order, and only the arithmetic call declares `_r`.
+fn first_of(x: Result[Int, Str], y: Result[Int, Str]) -> Result[Int, Str] { return x }
+fn mixed(a: Int, b: Int) -> Result[Int, Str] { return first_of(a.checked_mod(b), a.checked_add(b)) }
+fn twice(a: Int, b: Int) -> Result[Int, Str] { return first_of(a.checked_div_trunc(b), a.checked_div_trunc(b)) }
+
+// The calls under a list literal, a `Some` payload and an `if` statement: the
+// Ok/Err cells are built one scratch level below the enclosing value.
+fn listed(a: Int, b: Int) -> List[Result[Int, Str]] { return [a.checked_div_euclid(b), a.checked_mod(b)] }
+fn wrapped(a: Int, b: Int) -> Opt[Result[Int, Str]] { return Some(a.checked_div_trunc(b)) }
+fn pick(c: Bool, a: Int, b: Int) -> Result[Int, Str] {
+  if (c) { return a.checked_div_floor(b) }
+  return a.checked_mod(b)
+}
+
+// A call site that reads the Result back.
+fn quotient_or(a: Int, b: Int, fallback: Int) -> Int {
+  return match a.checked_div_trunc(b) { Ok(q) => q, Err(e) => fallback }
+}
+
+// Only `checked_mod` in a module: the overflow reason is never pooled.
+fn mod_or(a: Int, b: Int, fallback: Int) -> Int {
+  return match a.checked_mod(b) { Ok(r) => r, Err(e) => fallback }
+}
+
+// Where the reference does not infer a type, a total form lowers inside a
+// record too: under a list field, as a `??` default, in a functional update,
+// and in the arms of a `match` whose scrutinee is not one. (Directly in a
+// record literal field it is a named refusal: emit_wasm_refusals/.)
+type Outcome = { q: Result[Int, Str], n: Int }
+type Batch = { qs: List[Result[Int, Str]] }
+
+fn batch(a: Int, b: Int) -> Batch { return { qs: [a.checked_div_trunc(b), a.checked_mod(b)] } }
+fn fallback(a: Int, b: Int, o: Opt[Result[Int, Str]]) -> Outcome { return { q: o ?? a.checked_div_floor(b), n: 1 } }
+fn updated(r: Outcome, a: Int) -> Outcome { return { r | q = a.checked_div_euclid(r.n) } }
+fn batchIf(a: Int, b: Int, o: Opt[Int]) -> Batch {
+  return { qs: match o { Some(v) => [a.checked_div_trunc(v)], None => [a.checked_mod(b)] } }
+}
+
+// More places nothing is inferred over the call: an argument, a list argument,
+// a list in each branch of an `if`, a nested list, a pushed element, a bare
+// statement, a `!` operand, an interpolated part and a nested `match`.
+fn ok_count(r: Result[Int, Str]) -> Int { return 1 }
+fn all_count(rs: List[Result[Int, Str]]) -> Int { return rs.length() }
+fn passed(a: Int, b: Int) -> Int { return ok_count(a.checked_div_trunc(b)) + all_count([a.checked_mod(b)]) }
+fn either(c: Bool, a: Int, b: Int) -> List[Result[Int, Str]] { return if (c) { [a.checked_div_floor(b)] } else { [] } }
+fn rows(a: Int, b: Int) -> List[List[Result[Int, Str]]] { return [[a.checked_div_euclid(b)], []] }
+fn pushed(a: Int, b: Int) -> List[Result[Int, Str]] {
+  var qs: List[Result[Int, Str]] = []
+  qs = qs.push(a.checked_mod(b))
+  return qs
+}
+fn dropped(a: Int, b: Int) -> Int {
+  a.checked_div_trunc(b)
+  return 1
+}
+fn refused(a: Int, b: Int) -> Bool { return !(match a.checked_mod(b) { Ok(v) => v > 0, Err(e) => false }) }
+fn shown(a: Int, b: Int) -> Str { return `q=${match a.checked_div_floor(b) { Ok(v) => v, Err(e) => 0 }}` }
+fn chained(a: Int, b: Int) -> Int {
+  return match a.checked_div_trunc(b) { Ok(v) => match v.checked_mod(b) { Ok(w) => w, Err(e) => 1 }, Err(e) => 0 }
+}
+// a `!` operand is expected Bool, so the `match` under it infers no arm
+fn none_left(o: Opt[Int], b: Int) -> Bool {
+  return !(match o { Some(v) => match v.checked_mod(b) { Ok(w) => w > 0, Err(e) => false }, None => false })
+}

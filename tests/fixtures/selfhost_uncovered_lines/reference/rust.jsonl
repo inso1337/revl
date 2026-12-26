@@ -274,6 +274,10 @@
 
 ["function", "render-expr-residuals-in-two-families-no-mirrored", "_render_expr", 52, 52]
 
+["reason", "rust-binop-unknown-operator", "`_binop`, the bin arm moved out of `_render_expr`: its unknown-operator refusal is frontend-invariant, since the checker admits only known operators."]
+
+["function", "rust-binop-unknown-operator", "_binop", 1, 1]
+
 ["reason", "standalone-transport-boundary-the-oracle-imports-emit-direct", "Standalone transport boundary: the oracle imports emit directly, so module execution, argparse/stdin/file output, and separately requested Cargo manifest generation are not entered."]
 
 ["function", "standalone-transport-boundary-the-oracle-imports-emit-direct", "<module>", 1, 1]
