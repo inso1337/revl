@@ -100,6 +100,43 @@ def _reply_header(headers: list, name: str):
     return None
 
 
+_CHUNKED = [("Transfer-Encoding", "chunked")]
+
+#: path -> (status, headers, bytes after the headers), sent as written.
+RAW_REPLIES = {
+    "/empty": (200, [("Content-Length", "0")], b""),
+    "/no-content": (204, [], b""),
+    # a 304 may declare the length of the body it does not send
+    "/not-modified": (304, [("Content-Length", "40")], b""),
+    "/no-length": (200, [], b"until close"),
+    "/chunked": (200, _CHUNKED, b"5\r\nhello\r\n0\r\n\r\n"),
+    "/chunked-cut-inside": (200, _CHUNKED, b"a\r\nhello"),
+    "/chunked-cut-between": (200, _CHUNKED, b"5\r\nhello\r\n"),
+    "/chunked-cut-big": (200, _CHUNKED, b"1388\r\n" + b"x" * 200),
+    "/length-twice-equal": (200, [("Content-Length", "5")] * 2, b"hello"),
+    "/chunked-bad-length": (200, [*_CHUNKED, ("Content-Length", "abc")],
+                            b"5\r\nhello\r\n0\r\n\r\n"),
+    # a complete body whose last character is incomplete
+    "/bad-tail": (200, [("Content-Length", "4")], b"012\xc3"),
+}
+
+#: Content-Length values that are not one decimal length, each with a body.
+BAD_LENGTHS = {
+    "negative": ["-5"],
+    "word": ["abc"],
+    "blank": [""],
+    "huge": ["9" * 5000],
+    "long": ["9" * 20],
+    "list": ["5, 40"],
+    "conflict": ["5", "40"],
+    "plus": ["+5"],
+    "underscore": ["0_5"],
+}
+RAW_REPLIES.update({
+    "/bad-length-" + name: (200, [("Content-Length", v) for v in values], b"hello")
+    for name, values in BAD_LENGTHS.items()})
+
+
 class _Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -158,6 +195,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             pass
         self.close_connection = True
 
+    def _send_raw(self, status: int, headers, body: bytes = b"") -> None:
+        """Exactly these headers and bytes, then the connection ends: nothing
+        is added to make the response complete."""
+        try:
+            self.send_response(status)
+            for name, value in headers:
+                self.send_header(name, value)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        self.close_connection = True
+
     def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler spelling
         self._dispatch()
 
@@ -173,6 +224,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             "headers": dict(self.headers.items()),
             "body": body,
         })
+        path = path.partition("?")[0]
         if path == "/json":
             self._send(201, b'{"received":true}',
                        [("Content-Type", "application/json"),
@@ -204,6 +256,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self._send_cut(b"0123456789", declared=40)
         elif path == "/cut-empty":
             self._send_cut(b"", declared=40)
+        elif path == "/cut-char":
+            # the cut falls inside a two-byte character
+            self._send_cut(b"012\xc3", declared=40)
+        elif path == "/cut-big":
+            self._send_cut(b"x" * 200, declared=5000)
+        elif path in RAW_REPLIES:
+            self._send_raw(*RAW_REPLIES[path])
         else:
             self._send(200, b"hello")
 
@@ -660,6 +719,69 @@ def test_oversized_response_is_refused(live):
     assert refusal["code"] == "response_too_large"
 
 
+@pytest.mark.parametrize("path", [
+    "/cut", "/cut-empty", "/cut-char",
+    "/chunked-cut-inside", "/chunked-cut-between"])
+def test_a_body_cut_short_is_a_protocol_error(live, path):
+    """Issue #4197: a body that ends before its declared end is a refusal, not
+    an `Ok` carrying the part that arrived."""
+    loopback, _path, _ir, ns = live
+    url = loopback.url(path + "?token=DO-NOT-LEAK")
+    refusal = _err(ns, ns["do_get"](loopback.host, url, []))
+    assert refusal["code"] == "protocol_error"
+    assert loopback.host in refusal["message"]
+    for hidden in ("DO-NOT-LEAK", path, "012", "hello", str(loopback.port)):
+        assert hidden not in refusal["message"]
+
+
+@pytest.mark.parametrize("name", BAD_LENGTHS)
+def test_a_malformed_length_is_a_protocol_error(live, name):
+    loopback, _path, _ir, ns = live
+    refusal = _err(ns, ns["do_get"](
+        loopback.host, loopback.url("/bad-length-" + name), []))
+    assert refusal["code"] == "protocol_error"
+
+
+def test_a_complete_body_with_a_cut_character_is_not_utf8(live):
+    loopback, _path, _ir, ns = live
+    refusal = _err(ns, ns["do_get"](loopback.host, loopback.url("/bad-tail"), []))
+    assert refusal["code"] == "response_not_utf8"
+
+
+def test_a_post_reply_cut_short_is_a_protocol_error(live):
+    loopback, _path, _ir, ns = live
+    refusal = _err(ns, ns["do_post_json"](
+        loopback.host, loopback.url("/cut"), "{}", []))
+    assert refusal["code"] == "protocol_error"
+    refusal = _err(ns, ns["do_post_form"](
+        loopback.host, loopback.url("/cut"), [], []))
+    assert refusal["code"] == "protocol_error"
+
+
+@pytest.mark.parametrize("path, status, body", [
+    ("/", 200, "hello"),
+    ("/empty", 200, ""),
+    ("/no-content", 204, ""),
+    ("/not-modified", 304, ""),
+    ("/no-length", 200, "until close"),
+    ("/chunked", 200, "hello"),
+    ("/length-twice-equal", 200, "hello"),
+    ("/chunked-bad-length", 200, "hello"),
+])
+def test_a_complete_body_stays_ok(live, path, status, body):
+    loopback, _path, _ir, ns = live
+    reply = _ok(ns, ns["do_get"](loopback.host, loopback.url(path), []))
+    assert (reply["status"], reply["body"]) == (status, body)
+
+
+@pytest.mark.parametrize("path", ["/cut-big", "/chunked-cut-big"])
+def test_an_oversized_body_cut_short_is_still_too_large(live, path):
+    loopback, _path, _ir, ns = live
+    refusal = _err(ns, ns["do_get_with"](
+        loopback.host, loopback.url(path), [], ns["tiny_bound"]()))
+    assert refusal["code"] == "response_too_large"
+
+
 def test_redirect_is_returned_not_followed(live):
     loopback, _path, _ir, ns = live
     mark = len(RECORDS)
@@ -768,6 +890,46 @@ def test_mid_body_close_is_a_distinguishable_error(live_stream):
     assert empty["bytes"] == 0
     assert empty["chunks"] == []
     assert cut["code"] != empty["code"]
+
+
+@pytest.mark.parametrize("path", ["/chunked-cut-inside", "/chunked-cut-between"])
+def test_a_streamed_chunked_body_cut_short_is_truncated(live_stream, path):
+    loopback, _path, _ir, ns = live_stream
+    cut = _err(ns, ns["stream_get"](
+        loopback.host, loopback.url(path), 2000, 10000, 1000000))
+    assert cut["code"] == "body_truncated"
+    assert cut["chunks"] == ["hello"]
+
+
+@pytest.mark.parametrize("name", BAD_LENGTHS)
+def test_a_streamed_malformed_length_is_a_protocol_error(live_stream, name):
+    loopback, _path, _ir, ns = live_stream
+    refusal = _err(ns, ns["stream_get"](
+        loopback.host, loopback.url("/bad-length-" + name), 2000, 10000, 1000000))
+    assert refusal["code"] == "protocol_error"
+    assert (refusal["bytes"], refusal["chunks"]) == (0, [])
+
+
+def test_a_stream_cut_inside_a_character_is_truncated(live_stream):
+    loopback, _path, _ir, ns = live_stream
+    cut = _err(ns, ns["stream_get"](
+        loopback.host, loopback.url("/cut-char"), 2000, 10000, 1000000))
+    assert (cut["code"], cut["bytes"], cut["chunks"]) == ("body_truncated", 4, ["012"])
+    # the whole declared body arrived, so the fault is its text
+    whole = _err(ns, ns["stream_get"](
+        loopback.host, loopback.url("/bad-tail"), 2000, 10000, 1000000))
+    assert whole["code"] == "response_not_utf8"
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/empty", ""), ("/no-content", ""), ("/not-modified", ""),
+    ("/no-length", "until close"), ("/chunked", "hello"),
+    ("/length-twice-equal", "hello"), ("/chunked-bad-length", "hello")])
+def test_a_streamed_complete_body_stays_ok(live_stream, path, body):
+    loopback, _path, _ir, ns = live_stream
+    reply = _ok(ns, ns["stream_get"](
+        loopback.host, loopback.url(path), 2000, 10000, 1000000))
+    assert reply["body"] == body
 
 
 def test_streamed_call_shares_the_preflight_rules(live_stream):
