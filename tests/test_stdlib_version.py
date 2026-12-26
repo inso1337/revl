@@ -57,7 +57,10 @@ def test_stamp_is_the_expected_bumped_counter():
     # The stamp is a monotonic counter bumped once per public stdlib change
     # (add/remove/signature). Pinning the literal here makes every future bump
     # DELIBERATE: a public addition that forgets to bump reds this test instead
-    # of shipping a stale stamp. "19": value.rvl reads a Map on ts (#4113); "18" was `stdlib/net.rvl`'s streamed
+    # of shipping a stale stamp. "19": value.rvl reads a Map on ts (#4113);
+    # "20" is `stdlib/net.rvl`'s narrow loopback allowance (`loopback_http` on
+    # `NetCall`, `allow_loopback_http`, `get_loopback`, `post_json_loopback`,
+    # `post_form_loopback`); "18" was `stdlib/net.rvl`'s streamed
     # outbound variant (issue #3920: `get_streamed`, `post_json_streamed`,
     # `host_request_streamed`, the `NetStream*` records); "17" was
     # `stdlib/memory.rvl` (issue
@@ -83,8 +86,8 @@ def test_stamp_is_the_expected_bumped_counter():
     # that landed without a bump (fs.rvl is_dir/lexists/resolve_within,
     # shell.rvl plan_op_name). Raise it here in lock-step with the next public
     # change.
-    assert EXPECTED_STDLIB_VERSION == "19"
-    assert read_stamp(STDLIB) == "19"
+    assert EXPECTED_STDLIB_VERSION == "20"
+    assert read_stamp(STDLIB) == "20"
 
 
 def test_repo_stamp_matches_expected():
