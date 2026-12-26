@@ -1029,6 +1029,12 @@ class Env:
         # one is still refused, but the refusal must say the inverse was
         # discarded and by which rule rather than claim there is none.
         self.extern_undo: dict[str, str] = {}
+        # the emission externs that DECLARE a `compensate`, and how many
+        # `while`/`for` bodies enclose the provide-method statement being
+        # lowered (issue #3340): together they decide whether a crossing in a
+        # method loop registers a compensation once per iteration.
+        self.extern_compensate: set = set()
+        self.method_loop_depth = 0
         # `extern acquire` name -> its DECLARED inverse expression, the
         # `undo <inverse>(result)` the declaration wrote. Read by
         # `_check_site_release` (issue #1859 slice 3): a site-spelled `undo`
@@ -9480,8 +9486,108 @@ def _iter_component_activation_loops(steps):
             continue
 
 
+def _compensated_callee(node, compensated: set) -> "str | None":
+    """The name of the first call in `node` (an IR subtree) whose callee is an
+    emission extern that DECLARES a `compensate`, or None.
+
+    The method grammar lowers the call to `{"kind": "fn", "name": ...}`, the
+    fn grammar to a `call` on a `var` callee; both spellings are read here, so
+    one name set decides the crossing in either. A module callable cannot be
+    rebound inside a body (`_check_rebind`), so a name match is the extern."""
+    if not compensated:
+        return None
+    if isinstance(node, dict):
+        if node.get("kind") == "fn" and node.get("name") in compensated:
+            return node["name"]
+        callee = node.get("callee")
+        if (node.get("kind") == "call" and isinstance(callee, dict)
+                and callee.get("kind") == "var" and callee.get("name") in compensated):
+            return callee["name"]
+        for value in node.values():
+            found = _compensated_callee(value, compensated)
+            if found is not None:
+                return found
+    elif isinstance(node, list):
+        for item in node:
+            found = _compensated_callee(item, compensated)
+            if found is not None:
+                return found
+    return None
+
+
+def _looped_compensation_refusal(filename: str, line: int, subject: str,
+                                 where: str) -> "RevlError":
+    """The one refusal a looped REGISTERING crossing gets, in either spelling
+    (issue #3340). `subject` names what registers (the site `compensate` or the
+    extern that declares one); `where` names the body."""
+    return RevlError(
+        filename, line,
+        f"{subject} may not appear inside {where} `while`/`for` body",
+        hint="a compensation registers on the activation frame once per "
+             "crossing, so a looped one would register once per iteration, and "
+             "the teardown contract does not say what that means yet "
+             "(docs/design/3339-registration-under-control-flow.md); a bare "
+             "crossing, one with no `compensate` of its own and no extern-"
+             "declared one, may be looped; compute the value in the loop and "
+             "cross once after it")
+
+
+def _refuse_looped_compensation_in_fn_body(program: Program,
+                                           filename: str) -> None:
+    """Issue #3340: a module fn (or test) body that calls an emission extern
+    declaring `compensate` from inside a `while`/`for` body. The crossing is the
+    same registering one as in a provide-method loop, but a fn body has no
+    activation frame to register it on, so the compensation would be dropped
+    once per iteration with nothing said. Read over the author's AST, where the
+    call still has a line; `emit many(n)` over such a fn is refused here at the
+    fn, not at the call that reaches it. A module callable cannot be rebound
+    inside a body (`_check_rebind`), so a callee name is the extern."""
+    from .parser import ExprCall, ExprVar, ForStmt, WhileStmt  # noqa: PLC0415
+    compensated = {ext.name for ext in program.externs
+                   if ext.compensate is not None}
+    if not compensated:
+        return
+
+    def _calls_in(node, found: list) -> None:
+        if isinstance(node, ExprCall) and isinstance(node.callee, ExprVar) \
+                and node.callee.name in compensated:
+            found.append(node)
+        if hasattr(node, "__dataclass_fields__"):
+            for f in type(node).__dataclass_fields__:
+                _calls_in(getattr(node, f), found)
+        elif isinstance(node, (list, tuple)):
+            for x in node:
+                _calls_in(x, found)
+
+    def _walk(node, filename: str) -> None:
+        if isinstance(node, (WhileStmt, ForStmt)):
+            found: list = []
+            # the `while` condition runs every iteration; a `for` iterable once
+            _calls_in(node.body, found)
+            if isinstance(node, WhileStmt):
+                _calls_in(node.cond, found)
+            if found:
+                call = min(found, key=lambda c: c.line)
+                raise _looped_compensation_refusal(
+                    filename, call.line,
+                    f"a call to `{call.callee.name}`, which declares "
+                    f"`compensate`,", "a fn or test")
+        if hasattr(node, "__dataclass_fields__"):
+            for f in type(node).__dataclass_fields__:
+                _walk(getattr(node, f), filename)
+        elif isinstance(node, (list, tuple)):
+            for x in node:
+                _walk(x, filename)
+
+    for decl in (list(program.fn_decls) + list(program.tests)
+                 + list(program.fault_tests) + list(program.prop_tests)):
+        _walk(decl.body, getattr(decl, "source", "") or filename)
+
+
 def _validate_no_loop_scoped_registration(ir: dict, filename: str) -> None:
     doc = "docs/design/379-break-continue.md"
+    compensated = {e["name"] for e in ir.get("externs") or []
+                   if e.get("compensate") is not None}
     fn_bodies: list[list] = [fn.get("body") or [] for fn in ir.get("functions") or []]
     for key in ("tests", "fault_tests", "prop_tests"):
         for unit in ir.get(key) or []:
@@ -9523,8 +9629,21 @@ def _validate_no_loop_scoped_registration(ir: dict, filename: str) -> None:
                      f"method; lift the loop into a module `fn` and call it ({doc})",
             )
         for loop in _find_all_loop_steps(component):
+            # issue #3340: a BARE crossing registers nothing, so an `emit` step
+            # (or an `emit` value) is admitted in a provide-method loop; one
+            # that carries a `compensate`, or calls an extern declaring one,
+            # registers once per iteration and is refused in either spelling.
+            name = _compensated_callee(
+                [loop.get("cond"), loop.get("body")], compensated)
+            if name is not None:
+                raise _looped_compensation_refusal(
+                    filename, loop.get("line", 0),
+                    f"an `emit` of `{name}`, which declares `compensate`,",
+                    "a provide-method")
             for step in _iter_all_fn_steps(loop.get("body") or []):
                 kind = step.get("step")
+                if kind == "emit" and step.get("compensate") is None:
+                    continue
                 if kind in _REGISTERING_STEP_KINDS:
                     raise RevlError(
                         filename, step.get("line", 0),
@@ -10457,6 +10576,7 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
         _refuse_effect_position_bound_externs_in_fn_body(
             program, program.filename, emission_values=emission_value_externs)
         _refuse_host_acquire_in_component_reachable_fn(program, program.filename)
+        _refuse_looped_compensation_in_fn_body(program, program.filename)
         # Slice 2: the set every component's effect-position lowering consults to
         # tell a witnessed acquisition from an ordinary one (docs/design/243-
         # witnessed-externs.md). Computed once — every component shares the same
@@ -10667,6 +10787,9 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
                                                 e["name"]: _callee_name(e.get("undo"))
                                                 for e in externs
                                                 if _callee_name(e.get("undo"))},
+                                            extern_compensate={
+                                                e["name"] for e in externs
+                                                if e.get("compensate") is not None},
                                             extern_inverse={
                                                 e["name"]: e["undo"]
                                                 for e in externs
@@ -11576,6 +11699,7 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
                 code="G4", category="emission",
             )
         _require_declared_approval(node, None, env, expr.line, value_form=True)
+        _refuse_looped_compensation(node, env, filename, expr.line)
         return node
     if isinstance(expr, ExprMatch):
         # the ADT eliminator, available in component and method bodies too:
@@ -11785,6 +11909,21 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
             _check_arrow_param_crossings(
                 env.local_arrows[expr.callee.name], args, env, scope,
                 callables, pure_only)
+            # issue #3340: an arrow written outside the loop but called in it
+            # crosses once per call, so the compensation its body's extern
+            # declares registers once per iteration just the same. Followed one
+            # call deep by name, as the check above is; an arrow aliased or
+            # handed to another callable is not followed.
+            if env.method_loop_depth > 0:
+                hit = sorted(_arrow_call_heads(
+                    env.local_arrows[expr.callee.name].body)
+                    & env.extern_compensate)
+                if hit:
+                    raise _looped_compensation_refusal(
+                        filename, line,
+                        f"a call to the arrow `{expr.callee.name}`, whose body "
+                        f"crosses `{hit[0]}`, which declares `compensate`,",
+                        "a provide-method")
         # A method call whose receiver is a NAME takes the var-root fast paths
         # below (host family, required service, stdlib builtin, opaque local) —
         # except when that name is a spawn-handle provision alias. Those must
@@ -15916,6 +16055,7 @@ def _lower_component(comp: ComponentDecl, services: dict[str, ServiceDecl], file
                      extern_colour_instances: dict | None = None,
                      extern_class: dict | None = None,
                      extern_undo: dict | None = None,
+                     extern_compensate: set | None = None,
                      extern_inverse: dict | None = None,
                      irreversible_fns: set | None = None,
                      emission_value_externs: dict | None = None,
@@ -15927,6 +16067,7 @@ def _lower_component(comp: ComponentDecl, services: dict[str, ServiceDecl], file
     env.emitting_fns = emitting_fns or set()
     env.extern_class = extern_class or {}
     env.extern_undo = extern_undo or {}
+    env.extern_compensate = extern_compensate or set()
     env.extern_inverse = extern_inverse or {}
     env.emitting_caps = emitting_caps or {}
     # issue #1912: the same fixed point seeded from the IRREVERSIBLE externs
@@ -16887,16 +17028,6 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
         #     so python's function-scope aliasing cannot make two branches share
         #     a slot.
         used_safe: set[str] = set()
-        # item 458 / issue #721: how many `while`/`for` bodies enclose the
-        # statement being lowered. A bare `emit` is admitted inside an `if`/
-        # `else` arm (below) but not inside a loop, because item 379's
-        # frame-neutrality invariant is enforced whole-IR
-        # (`_validate_no_loop_scoped_registration`) and per-tier
-        # (`_guard_frame_neutral_loop` in all six emitters) over the `emit` STEP
-        # kind regardless of whether it carries a compensation. Refusing here
-        # gives that case the accurate message instead of the whole-IR one.
-        loop_depth = [0]
-
         def _alloc_safe(name: str) -> str:
             safe = _safe_name(
                 name,
@@ -17189,16 +17320,22 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                 out.append({"step": "if", "cond": cond,
                             "then": then_body, "else": else_body})
             elif isinstance(ms, WhileStmt):
-                cond = _lower_expr(ms.cond, env, mode="setup")
+                # the condition runs once per iteration, so a crossing in it is
+                # a looped one (issue #3340)
+                env.method_loop_depth += 1
+                try:
+                    cond = _lower_expr(ms.cond, env, mode="setup")
+                finally:
+                    env.method_loop_depth -= 1
                 cond_t = _sweep(cond, ms.line)
                 if cond_t is not None and cond_t != "Bool":
                     raise mismatch(filename, ms.line, "`while` condition", "Bool", cond_t)
                 loop_body: list = []
-                loop_depth[0] += 1
+                env.method_loop_depth += 1
                 try:
                     _lower_scoped_block(ms.body, loop_body)
                 finally:
-                    loop_depth[0] -= 1
+                    env.method_loop_depth -= 1
                 out.append({"step": "while", "cond": cond, "body": loop_body})
             elif isinstance(ms, ForStmt):
                 iter_node = _lower_expr(ms.iterable, env, mode="setup")
@@ -17214,7 +17351,7 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                 saved_locals = dict(method_locals)
                 env.params = dict(saved_params)
                 env.type_env = dict(saved_tenv)
-                loop_depth[0] += 1
+                env.method_loop_depth += 1
                 try:
                     safe = _alloc_safe(ms.bind)
                     method_locals[ms.bind] = safe
@@ -17232,7 +17369,7 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                         if isinstance(s, ReturnStmt):
                             inner_returned = True
                 finally:
-                    loop_depth[0] -= 1
+                    env.method_loop_depth -= 1
                     env.params = saved_params
                     env.type_env = saved_tenv
                     method_locals.clear()
@@ -17259,24 +17396,25 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                 # through the SAME `_lower_emit_step` the method's top level
                 # uses, so one IR step reaches every tier's method renderer.
                 #
+                # issue #3340: the same holds in a `while`/`for` body. A bare
+                # crossing registers nothing, so a loop does not change what it
+                # leaves on the frame, and `break`/`continue` stay frame-neutral
+                # (docs/design/379-break-continue.md, Decision 1). Both
+                # spellings are admitted there, and the `let r = emit …` one is
+                # not a separate rule: it never was refused.
+                #
                 # Two cases stay refused, because both really do register:
                 #   * `emit … compensate …` — the compensation is a first-class
                 #     entry on the activation frame (item 247), so a conditional
-                #     one is the deferred teardown-contract question;
-                #   * any `emit` inside a `while`/`for` body — item 379's
-                #     frame-neutrality invariant is enforced over the `emit` STEP
-                #     kind whole-IR and in all six emitters, so admitting it here
-                #     would only move the refusal.
-                if loop_depth[0] > 0:
-                    raise RevlError(
+                #     one is the deferred teardown-contract question, and a
+                #     looped one is one entry per iteration (#3339). An emission
+                #     EXTERN that declares `compensate` registers the same entry
+                #     from a bare `emit`; inside a loop it is refused in both
+                #     spellings (`_refuse_looped_compensation`).
+                if env.method_loop_depth > 0 and ms.compensate is not None:
+                    raise _looped_compensation_refusal(
                         filename, ms.line,
-                        "an `emit` step may not appear inside a provide-method "
-                        "`while`/`for` body",
-                        hint="`break`/`continue` are frame-neutral only because "
-                             "loops and teardown registration never meet "
-                             "(docs/design/379-break-continue.md); lift the "
-                             "crossing out of the loop, or compute the value in "
-                             "the loop and emit once after it")
+                        "an `emit ... compensate ...` step", "a provide-method")
                 if ms.compensate is not None:
                     raise RevlError(
                         filename, ms.line,
@@ -17288,7 +17426,9 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                              "amended (docs/design/478-component-author-"
                              "ergonomics.md §Group 3). A bare `emit` — the "
                              "crossing alone — is allowed here")
-                out.append(_lower_emit_step(ms, env))
+                emit_step = _lower_emit_step(ms, env)
+                _refuse_looped_compensation(emit_step["expr"], env, filename, ms.line)
+                out.append(emit_step)
             elif isinstance(ms, (LetEffect, EffectStmt)):
                 # issue #3339, slice 1: a bracket (`effect` / `let … = effect`)
                 # registers where it executes, so an `if` arm registers it
@@ -17296,7 +17436,7 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                 # nothing (docs/design/3339-registration-under-control-flow.md
                 # §1). The arm's step list receives the same step the method's
                 # top level builds. A loop body stays refused until slice 2.
-                if loop_depth[0] > 0:
+                if env.method_loop_depth > 0:
                     raise RevlError(
                         filename, ms.line,
                         "a teardown-registering step (`effect`/`let-effect`/"
@@ -17776,6 +17916,23 @@ def _lower_let_approval(stmt: LetApprovalStmt, env: Env) -> dict:
     env.type_env[safe] = f"Approval[{request.capability}]"
     return {"step": "approval", "bind": safe, "capability": request.capability,
             "fields": fields}
+
+
+def _refuse_looped_compensation(node: dict, env: Env, filename: str,
+                                line: int) -> None:
+    """Issue #3340: refuse a crossing of an emission extern that declares
+    `compensate` while a provide-method `while`/`for` body encloses it. The
+    declared compensation registers on the activation frame once per crossing,
+    so a looped one registers once per iteration, in either spelling (`emit f(x)`
+    or `let r = emit f(x)`). A bare crossing is not touched."""
+    if env.method_loop_depth <= 0:
+        return
+    name = _compensated_callee(node, env.extern_compensate)
+    if name is not None:
+        raise _looped_compensation_refusal(
+            filename, line,
+            f"an `emit` of `{name}`, which declares `compensate`,",
+            "a provide-method")
 
 
 def _lower_emit_step(stmt: EmitStmt, env: Env) -> dict:
