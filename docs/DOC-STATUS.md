@@ -81,7 +81,7 @@ regenerated rather than edited.
 | composition-rows.md | needs-work | 24 |  |
 | conformance.md | needs-work | 0 |  |
 | context.md | needs-work | 0 |  |
-| contract-errata.md | needs-work | 56 | yes |
+| contract-errata.md | needs-work | 59 | yes |
 | crash-recovery.md | needs-work | 51 |  |
 | dash.md | current | 0 |  |
 | delivery-semantics.md | needs-work | 0 |  |
