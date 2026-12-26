@@ -687,3 +687,39 @@ def test_only_the_backend_module_imports_cryptography():
         (getattr(node, "module", None) or "").startswith("cryptography")
         or any(a.name.startswith("cryptography") for a in node.names)
         for node in top_level), "the backend must import cryptography lazily"
+
+
+def test_off_loopback_resolves_the_address_not_the_string(monkeypatch):
+    """Issue #4436: `off_loopback` checked the host STRING against a frozenset,
+    so a compromised /etc/hosts pointing `localhost` at an external interface
+    would classify the signer as loopback and use the timing-variable
+    pure-Python signer over a network connection. The check now resolves the
+    name and judges the ADDRESS."""
+    import socket as _socket
+
+    real_getaddrinfo = _socket.getaddrinfo
+
+    def compromised(host, port, *args, **kwargs):
+        # Simulate /etc/hosts mapping `localhost` to an external address.
+        if host == "localhost":
+            return [(2, 1, 6, "", ("203.0.113.7", 0))]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(_socket, "getaddrinfo", compromised)
+
+    # On the base tree `off_loopback("localhost")` returned False (the string
+    # was in LOOPBACK_HOSTS). With the resolution fix it returns True: the
+    # resolved address is not loopback.
+    assert pd.off_loopback("localhost") is True
+    # A real loopback address is still loopback.
+    assert pd.off_loopback("127.0.0.1") is False
+    assert pd.off_loopback("::1") is False
+    # The whole 127.0/8 range is loopback, not just 127.0.0.1.
+    assert pd.off_loopback("127.0.0.2") is False
+    # A non-loopback address is network-exposed.
+    assert pd.off_loopback("203.0.113.7") is True
+    # Resolution failure fails closed.
+    monkeypatch.setattr(_socket, "getaddrinfo",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            _socket.gaierror("name not known")))
+    assert pd.off_loopback("nonexistent.invalid") is True
