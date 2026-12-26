@@ -20095,6 +20095,17 @@ fn fb_walk(steps: List[FbStep], i: Int, scope: List[Bind], tys: List[Bind],
     }
     let it = tk_infer(s.value, tys)
     if (it.v != "") { return fb_type_refuse(it.v, s.line, scope, tys) }
+    // issue #4425: the reference refuses a `for ... of` whose iterable's type
+    // is known and not a `List` — the check was never ported, so the gate
+    // admitted `for (x of 42)` and emitted a loop over an Int. An unknown
+    // (empty) type stays silent, as the reference's `iter_diag is None` does,
+    // and the check fires before the iterable is lowered, in the reference's
+    // own order. The refusal is code-less on the reference side, so it carries
+    // the TYPE tag the type layer uses for the refusals it spells itself.
+    if (it.ty != "" && parse_head(it.ty) != "List") {
+      return fb_type_refuse(tk_no("TYPE", "`for ... of` iterates a `List[...]`, got `"
+        .concat(tk_render(it.ty)).concat("`")).v, s.line, scope, tys)
+    }
     let ilo = tk_low(s.value, tys)
     if (ilo != "") { return fb_type_refuse(ilo, s.line, scope, tys) }
     let elem = parse_head(it.ty) == "List" ? type_arg1(it.ty) : ""
