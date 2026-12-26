@@ -4999,6 +4999,23 @@ fn walk_one_stmt(s: Stmt, cx: Ctx, a: Ac) -> Ac {
   // the op's declared scope where the call is walked, as the reference's
   // `_resolved_crossings` does.
   let na = note_host_emission(s, cx, a)
+  // item 130: a required `Stream[T]` read BARE as a `subscribe` head source —
+  // the head name itself, or one `merge` operand, each of which the reader
+  // rides on its own subscribe-edge statement — is the one position the
+  // reference admits the read (`env._stream_head_position`, which
+  // `_lower_subscribe_step` scopes over that head alone): the stream is a
+  // capability to acquire a subscription, not a value, so it resolves against
+  // the component's stream requirements rather than the value scope. A
+  // stage-argument arrow is walked without the admission, exactly as the
+  // reference refuses the read there, and a local or callable of the same
+  // name still wins, as in the reference.
+  if (s.edge == "subscribe") {
+    let hn = match s.e { Var(v) => v, _ => "" }
+    if (hn != "" && !bare_declared(cx, hn)
+        && mget_str(cx.provKeySvc, stream_req_key(cx.compName, hn)) != "") {
+      return na
+    }
+  }
   let root = acq_root_of(s)
   if (root.hit) { return walk_exprs(root.args, 0, marked, scx, na) }
   // issue #2044: an `effect` bracket's OWN witnessed acquisition is effect
@@ -7683,6 +7700,18 @@ fn ext_inv_key(name: Str) -> Str { return "extern#".concat(name) }
 // field of its own in `Ctx` overflows the at-the-bound stack test.
 fn ext_eval_key(name: Str) -> Str { return "emit#".concat(name) }
 
+// Item 130's twin for the WALK: a component's required `Stream[T]` names ride
+// in the same table under `streamreq#<Comp>#<name>`, set per component by
+// `ctx_for`, so a bare read of one in a `subscribe` head resolves (see
+// `walk_one_stmt`). The two-`#` key is disjoint from the `Comp#key`,
+// `extern#name` and `emit#name` spaces, and the component prefix keeps one
+// component's streams from resolving in another's context however the map is
+// shared. A Ctx field of their own is what overflowed the at-the-bound stack
+// test before (see `ext_inv_key`).
+fn stream_req_key(comp: Str, name: Str) -> Str {
+  return "streamreq#".concat(comp).concat("#").concat(name)
+}
+
 fn eval_of(cx: Ctx, name: Str) -> Str { return mget_str(cx.provKeySvc, ext_eval_key(name)) }
 
 fn ctx_evals(cx: Ctx, ts: List[Token], pg: Prog) -> Ctx {
@@ -7788,13 +7817,23 @@ fn req_map_of(reqs: List[Bind]) -> Map[Str, Str] {
 // The per-component context: the shared maps/fixed points from `base`, plus
 // this component's requirements, local scope, and name (for the G1 diagnostic).
 fn ctx_for(base: Ctx, comp: CompD) -> Ctx {
+  // the required `Stream[T]` names, ridden in `provKeySvc` under
+  // `streamreq#<Comp>#<name>` (see `stream_req_key`) so the walk resolves a
+  // bare read of one in a `subscribe` head
+  var pks = base.provKeySvc
+  var sri = 0
+  while (sri < comp.streamReqs.length()) {
+    pks = pks.set(stream_req_key(comp.name, comp.streamReqs[sri].name),
+                  comp.streamReqs[sri].ty)
+    sri += 1
+  }
   return { svcs: base.svcs, ambOps: base.ambOps,
            reqMap: req_map_of(comp.reqMap), caps: base.caps,
            colored: base.colored, emittingNames: base.emittingNames,
            asyncExterns: base.asyncExterns, scopeNames: scope_names_of(comp),
            fnNames: base.fnNames, compName: comp.name,
            fnAsyncSlots: base.fnAsyncSlots, underArrow: false,
-           handles: handles_of(comp), provKeySvc: base.provKeySvc,
+           handles: handles_of(comp), provKeySvc: pks,
            provAlias: Map.empty(), svcTys: [], localArrows: Map.empty(),
            acqWhere: "this position", emitPos: "", appr: base.appr, acqRoot: false }
 }
@@ -40104,6 +40143,38 @@ test "a redirect never fires on a valid program (no false refusal)" {
   // (triple-quoted: the oracle's in-file program harvester reads a plain
   // string literal up to the next `"`, so an escaped quote would truncate it)
   assert admit_src("""service S { emission[fs.write(path="/tmp")] fn go(r: Str) -> Int }""") == ""
+}
+
+test "a required stream read bare in a merge operand is admitted" {
+  // each `merge` operand rides its own subscribe-edge statement, so the head
+  // admission covers the fan-in too, nested merges included
+  let v = admit_src("""event Ord(key: id) { id: Str, n: Int }
+service Sink { emission fn write(v: Str) -> Int }
+component C requires feed: Stream[Ord], other: Stream[Ord], sink: Sink {
+  let sub = subscribe merge(feed, other) undo sub.close()
+  every o in sub { emit sink.write(o.id) }
+}""")
+  assert v == ""
+  let w = admit_src("""event Ord(key: id) { id: Str, n: Int }
+service Sink { emission fn write(v: Str) -> Int }
+component C requires feed: Stream[Ord], other: Stream[Ord], third: Stream[Ord], sink: Sink {
+  let sub = subscribe merge(merge(feed, other), third) undo sub.close()
+  every o in sub { emit sink.write(o.id) }
+}""")
+  assert w == ""
+}
+
+test "a required stream read bare in a subscribe head is admitted" {
+  // item 130: the reference admits the bare read in the head position alone
+  // (`_stream_head_position`); the gate refused it G1 because the value-scope
+  // resolution never consulted the component's stream requirements.
+  let v = admit_src("""event Ord(key: id) { id: Str, n: Int }
+service Sink { emission fn write(v: Str) -> Int }
+component C requires feed: Stream[Ord], other: Stream[Ord], sink: Sink {
+  let sub = subscribe feed undo sub.close()
+  every o in sub { emit sink.write(o.id) }
+}""")
+  assert v == ""
 }
 
 // ---- the running signature: a call through a requirement, typed (issue #346)

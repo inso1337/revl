@@ -1908,6 +1908,29 @@ component C requires sink: Sink {
   every o in sub { emit sink.write(o) }
 }
 """),
+    # item 130: a required `Stream[T]` read BARE as a `subscribe` head source
+    # is the one position the reference admits the read
+    # (`_lower_subscribe_step`'s `_stream_head_position`); the gate refused it
+    # G1 ("`feed` is not a declared requirement of C") because the value-scope
+    # resolution never consulted the component's stream requirements. Each row
+    # failed on main; the stage-chain twin (`subscribe feed.take(5)`) was
+    # admitted by both all along.
+    ("a required stream read bare in a subscribe head", """
+event Ord(key: id) { id: Str, n: Int }
+service Sink { emission fn write(v: Str) -> Int }
+component C requires feed: Stream[Ord], other: Stream[Ord], sink: Sink {
+  let sub = subscribe feed undo sub.close()
+  every o in sub { emit sink.write(o.id) }
+}
+"""),
+    ("a required stream read bare in a merge operand", """
+event Ord(key: id) { id: Str, n: Int }
+service Sink { emission fn write(v: Str) -> Int }
+component C requires feed: Stream[Ord], other: Stream[Ord], sink: Sink {
+  let sub = subscribe merge(feed, other) undo sub.close()
+  every o in sub { emit sink.write(o.id) }
+}
+"""),
     # ---- docs/design/457 slice T3b: what the totality rules must NOT refuse -
     # The accepting twins of the match, alias and destructuring rows in
     # REJECTED_PROGRAMS. Each is one token away from a refusing neighbour
@@ -4601,6 +4624,51 @@ def test_rejected_programs_agree(admit, case):
     assert ref_tag == tag, \
         f"corpus bug: reference tag for {name} is {ref_tag!r}, expected {tag!r}"
     _agree(admit, src)
+
+
+# item 130: the bare-read admission the two ACCEPTED_PROGRAMS rows above pin is
+# scoped to the `subscribe` head position alone, as the reference scopes
+# `_stream_head_position`. These guards are NOT parity rows: the reference
+# refuses both programs OUT of this slice (a code-less "binds a plain value"
+# refusal, and the lifecycle "required stream `x` is read outside a
+# `subscribe`"), so no tag comparison is possible — what they pin is that the
+# gate keeps refusing a bare required-stream read everywhere the head
+# admission does not reach, a stage-argument arrow included.
+_SUB_HEAD_SCOPING_GUARDS = [
+    ("a bare read in the activation body",
+     """event Ord(key: id) { id: Str, n: Int }
+service Sink { emission fn write(v: Str) -> Int }
+component C requires feed: Stream[Ord], sink: Sink {
+  let x = feed
+  emit sink.write("a")
+}
+""",
+     "G1|`feed` is not a declared requirement of C"),
+    ("a bare read inside a stage-argument arrow",
+     """event Ord(key: id) { id: Str, n: Int }
+service Sink { emission fn write(v: Str) -> Int }
+component C requires feed: Stream[Ord], other: Stream[Ord], sink: Sink {
+  let sub = subscribe feed.filter(o => other) undo sub.close()
+  every o in sub { emit sink.write(o.id) }
+}
+""",
+     "G1|`other` is not a declared requirement of C"),
+    ("a required service named bare in a subscribe head",
+     """service Sink { emission fn write(v: Str) -> Int }
+component C requires sink: Sink {
+  let sub = subscribe sink undo sub.close()
+}
+""",
+     "G1|`sink` is not a declared requirement of C"),
+]
+
+
+@pytest.mark.parametrize("name_src_wire", _SUB_HEAD_SCOPING_GUARDS,
+                         ids=[n for n, _, _ in _SUB_HEAD_SCOPING_GUARDS])
+def test_a_required_stream_read_outside_the_subscribe_head_stays_refused(
+        admit, name_src_wire):
+    name, src, wire = name_src_wire
+    assert admit(src) == wire, f"gate wire drifted for {name}"
 
 
 # issue #2968: a block arm may hold two statements written side by side on one
