@@ -6422,6 +6422,12 @@ def _lower_externs(program: Program, filename: str, types: dict,
             # IR is byte-identical.
             **({"config": [_ir_config_field(f) for f in decl.config]}
                if decl.config else {}),
+            # the declared host packages, `[{"name", "spec"}]`. Absent unless the
+            # author wrote `packages [...]`, so every existing extern's IR is
+            # byte-identical. The driver and `revl doctor` check them before boot.
+            **({"packages": [{"name": n, "spec": s}
+                             for n, s in decl.packages]}
+               if getattr(decl, "packages", ()) else {}),
             # item 257: the `validated` flag and the derived response schema, a
             # compile-time-constant dict the emit-side validate seam checks the
             # completion against, plus item 513's derived decoding grammar, the

@@ -99,6 +99,7 @@ from . import leases as _leases
 from . import operator as _operator
 from ..errors import RevlError
 from .. import answer as _answer
+from . import answer_profile as _answer_profile
 from . import gauntlet as _gauntlet
 from . import quarantine as _quarantine
 from . import quorum as _quorum
@@ -1857,8 +1858,11 @@ def _tool_call(arguments: dict) -> dict:
         # operator never saw the ticket at all over this verb.
         raise
     except Exception as exc:  # the callee raised — that is a result, not a crash
+        # issue #2845: a runtime refusal that knows its repair (a declared
+        # ceiling, say) hands it to the payload beside the diagnosis.
         return _session_error(f"{type(exc).__name__}: {exc}", raised=True,
-                              trace=SESSION.state().get("trace", []))
+                              trace=SESSION.state().get("trace", []),
+                              **_repair_field(getattr(exc, "repair", None)))
 
 
 def _tool_act(arguments: dict) -> dict:
@@ -1886,7 +1890,8 @@ def _tool_act(arguments: dict) -> dict:
     except Exception as exc:  # the callee raised: a result, not a crash
         return _session_error(f"{type(exc).__name__}: {exc}", raised=True,
                               outcome="raised",
-                              trace=SESSION.state().get("trace", []))
+                              trace=SESSION.state().get("trace", []),
+                              **_repair_field(getattr(exc, "repair", None)))
 
 
 def _tool_counterfactual(arguments: dict) -> dict:
@@ -5843,11 +5848,18 @@ _SOURCE_INPUT = {
                "description": "inline .rvl source (use this for a generated component; "
                               "it is never written to disk)"},
     "files": {"type": "array", "items": {"type": "string"},
-              "description": "paths to .rvl files (alternative to `source`)"},
+              "description": "paths to .rvl files compiled together in this order, "
+                             "sharing one namespace as `revl compile a.rvl b.rvl` "
+                             "does (alternative to `source`). A path that is also "
+                             "a key of `modules` compiles that in-memory text, so "
+                             "several files compiled together without `use` can be "
+                             "checked before any of them is written to disk"},
     "modules": {"type": "object",
-                "description": "in-memory sources for `use` imports, keyed by the path "
-                               "the import names — so a multi-module candidate can be "
-                               "checked and loaded without touching the filesystem"},
+                "description": "in-memory sources keyed by path: the text of a `use` "
+                               "import, keyed by the path the import names, or of a "
+                               "`files` entry, keyed by that entry — so a multi-file "
+                               "candidate can be checked and loaded without touching "
+                               "the filesystem"},
 }
 
 TOOLS = [
@@ -8136,6 +8148,12 @@ del _BY_NAME
 # core verb literal above stays owned by the authoring loop.
 TOOLS.extend(_update_tools.TOOLS)
 
+# the answer profiles (`agent`, the MCP default, and `full`): each verb with
+# both declares `profile`, `limit` and `cursor`, and `handle` shapes its answer
+for _tool in TOOLS:
+    if _tool["name"] in _answer_profile.PAGED:
+        _tool["inputSchema"]["properties"].update(_answer_profile.SCHEMA)
+
 # issue #2532: every schema says what the dispatch enforces: a top-level key
 # the verb does not declare is refused by name, not ignored. Set here, once,
 # over the assembled list, so a verb added anywhere above cannot miss it.
@@ -8339,6 +8357,16 @@ def handle(message: dict) -> dict | None:
         # tiered list therefore stays exactly `CORE`: every verb is one listed
         # tool away, and the hatch itself adds no listed verb.
         payload = _unknown_arguments(name, arguments)
+        # the answer profile's options are the dispatcher's, not the verb's:
+        # the handler never sees them, and a bad one refuses before it runs
+        shaped = name in _answer_profile.PAGED
+        options: dict = {}
+        if payload is None and shaped:
+            arguments, options = _answer_profile.split(arguments)
+            try:
+                _answer_profile.parse(options)
+            except _answer_profile.OptionError as error:
+                payload = _session_error(str(error), category="usage")
         if payload is not None:
             pass
         elif name == _disclosure.DISCOVERY and _disclosure.is_hatch(arguments):
@@ -8365,9 +8393,19 @@ def handle(message: dict) -> dict | None:
         # `revl_verbs` is indistinguishable from a direct one here too.
         _brief.observe(SESSION, _called_verb(name, params.get("arguments") or {}),
                        payload)
+        # the answer profile: the brief above recorded the full verdict, and
+        # the agent profile is a subset of it (`answer_profile.py`)
+        if shaped and options is not None:
+            try:
+                payload = _answer_profile.shape(name, payload, options)
+            except _answer_profile.OptionError as error:
+                payload = _session_error(str(error), category="usage")
         payload = _ambient.stamp(payload, state)
         result = {
-            "content": [{"type": "text", "text": json.dumps(_actionable_first(payload), indent=2)}],
+            # issue #2847: compact, because nothing reads the whitespace and
+            # an indented answer is about a third larger for the model to read
+            "content": [{"type": "text", "text": json.dumps(
+                _actionable_first(payload), separators=(",", ":"))}],
             "isError": not payload.get("ok", False),
             "structuredContent": payload,
         }

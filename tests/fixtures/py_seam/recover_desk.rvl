@@ -1,0 +1,59 @@
+// Two processes, for tests/test_recover_placement_1477.py. `desk` hosts Desk,
+// which provides `tickets`, and Clerk, whose activation makes a compensated
+// emission. `agent` hosts Agent, which makes a compensated emission of its own
+// and one through `tickets`, compensated through `tickets` too, so its
+// compensation crosses into the desk process. Then `die` SIGKILLs the whole
+// process group (conductor and both processes) before it returns, so nothing
+// about it crossed. Desk's activation is side-effect free: recover boots it to
+// reach `tickets`, and booting a provider runs its activation.
+extern emission fn file_host(t: Str) -> Str = @py {
+    import os
+    with open(os.environ['REVL_R_LOG'], 'a', encoding='utf-8') as f:
+        f.write('file:' + t + chr(10))
+    return 'id-' + t
+}
+extern emission fn withdraw_host(t: Str) -> Unit = @py {
+    import os
+    with open(os.environ['REVL_R_LOG'], 'a', encoding='utf-8') as f:
+        f.write('withdraw:' + t + chr(10))
+    return None
+}
+service Tickets {
+  emission fn file(t: Str) -> Str
+  emission fn withdraw(t: Str)
+}
+extern emission fn note(t: Str) -> Unit = @py {
+    import os
+    with open(os.environ['REVL_R_LOG'], 'a', encoding='utf-8') as f:
+        f.write('note:' + t + chr(10))
+    return None
+}
+extern pure fn offset(t: Str) -> Unit = @py {
+    import os
+    with open(os.environ['REVL_R_LOG'], 'a', encoding='utf-8') as f:
+        f.write('offset:' + t + chr(10))
+    return None
+}
+type Gone = { at: Str }
+type Down = { code: Str }
+extern pure fn back(g: Gone) -> Unit = @py {
+    return None
+}
+extern witnessed[proc] fn die() -> Result[Gone, Down] undo back(result) = @py {
+    import os, signal
+    os.killpg(os.getpgrp(), signal.SIGKILL)
+}
+component Clerk {
+  emit note("clerk") compensate offset("clerk")
+}
+component Desk provides tickets: Tickets {
+  provide tickets {
+    fn file(t) { return emit file_host(t) }
+    fn withdraw(t) { emit withdraw_host(t) }
+  }
+}
+component Agent requires tickets: Tickets {
+  emit note("agent") compensate offset("agent")
+  emit tickets.file("T1") compensate tickets.withdraw("T1")
+  effect die()
+}

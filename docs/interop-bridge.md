@@ -222,6 +222,17 @@ and when it is received. Coding errors name the parameter (or the reply), the
 declared names on the way to the value and the expected type, not the data:
 ``argument 0 of store.put (`row`): owner: expected Acc``.
 
+A py process reads an argument, a reply and everything inside them by the same
+declared types, which it takes from the document it compiles itself
+(`bridge.py` `decode_as`, issues #4237 and #4238). A `Map` whose keys are `Int`,
+`Int32`, `Float` or `Bool` gets keys of that type, a declared `Float` is a float
+when the sender wrote no decimal point (go writes `3` and `-0`), and a whole
+number written with one is an `Int` where that is declared. The decoder converts
+and does not check: a value that does not fit its declared type stays as JSON
+gives it. Only a tag is refused, when it names no declared case or its payload
+does not match the case. The error names the expected cases and the place, not
+what was received.
+
 The shape is self-describing: the case name travels in `$kind`, so a consumer
 rebuilds the native ADT (map `$kind` to the case constructor) without needing
 the method's return type. Each backend's bridge encodes its native ADT to this

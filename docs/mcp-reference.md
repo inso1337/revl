@@ -52,9 +52,12 @@ same three-way input, and you pass exactly one form:
 - `files` - an array of `.rvl` paths, absolute or relative. A relative path
   resolves against the operator's sanctioned root(s), not the server's cwd; an
   absolute one outside every root is refused.
-- `modules` - in-memory sources for `use` imports, keyed by the path the import
-  names, so a multi-module candidate is checked without touching the
-  filesystem.
+- `files` are compiled together in the order given and share one namespace,
+  as `revl compile a.rvl b.rvl` does.
+- `modules` - in-memory sources keyed by path: the text of a `use` import,
+  keyed by the path the import names, or of a `files` entry, keyed by that
+  entry. So a multi-module candidate, or several files compiled together
+  without `use`, is checked without touching the filesystem.
 
 Verbs marked "defaults to the loaded session" may be called with none of these,
 in which case they act on the composition the server already holds.
@@ -115,18 +118,27 @@ A composition loaded from `files` is edited and swapped by name directly, and
 the server holds its text from the load on (issue #1842), so neither needs a
 load remedy.
 
-**The answer envelope (revl_check, revl_apply_repair, revl_test_run).** The
-verbs converted by issue #2858 answer in one envelope, additive to every key
-they returned before:
+**The answer envelope (MCP verbs and CLI `--json`).** The MCP verbs converted
+by issue #2858 and the CLI `--json` answers named below answer in one envelope,
+additive to every key they returned before. This table is generated from
+`revl.answer` by `python3 tools/docgen.py --write`:
 
+<!-- docgen:answer-envelope begin -->
 | field | meaning |
 | ----- | ------- |
 | `ok` | did the call answer at all (this one is on every verb) |
 | `verdict` | `passed`, `failed` or `refused` |
-| `payloadKey` | the key in the same answer that carries the verb's substance: `selfCheck` for `revl_check`, `repaired` for `revl_apply_repair`, `tests` for `revl_test_run` |
-| `refusal` | present when `verdict` is `refused`: `code`, `category`, `message`, `location`, `repair` |
-| `payloadKey` | the key in the same answer that carries the verb's substance: `selfCheck` for `revl_check`, `tests` for `revl_test_run` |
+| `payloadKey` | the key in the same answer that carries the verb's substance (the table below names it per verb) |
 | `refusal` | present when `verdict` is `refused`: `code`, `category`, `message`, `location`, `repair`, and `plain` when the refusing diagnostic has one |
+
+| answer | surface | `payloadKey` |
+| ------ | ------- | ------------ |
+| `revl_apply_repair` | MCP | `repaired` |
+| `revl_check` | MCP | `selfCheck` |
+| `revl_test_run` | MCP | `tests` |
+| `revl explain --json` | CLI | `code` |
+| `revl query --json` | CLI | `query` |
+<!-- docgen:answer-envelope end -->
 
 `failed` is a verdict about what was checked: the call ran, and the composition
 did not compile (so `diagnostics` and `selfCheck` explain it) or the suite had a
@@ -137,6 +149,12 @@ refusal's `code` and `category` come from one registry,
 `revl.answer.REFUSALS`, and a converted handler can emit no code the registry
 does not hold: an unregistered code raises when the refusal is built, rather
 than reaching an answer.
+
+The CLI `--json` answers of `revl explain` and `revl query` carry the same
+envelope (`revl.answer.CLI_PAYLOAD_KEYS`): `payloadKey` is `code` and `query`,
+and a refusal draws its code from the same registry (`UNKNOWN_CODE` for an
+explain of a code the compiler does not carry, `UNKNOWN_TARGET` for a query
+naming something the composition does not declare).
 
 **The author's sentence (`plain`).** A refusal of the untrusted-author profile
 (new host code, a file read, a self-chosen realm, a self-minted declassifier,
@@ -186,7 +204,9 @@ emit.
 | `STALE_REPAIR` | session | `repairId` was minted before a load, swap, rollback or undo moved the session's unit of work, so the candidate it repairs no longer belongs to this unit |
 | `TEST_RUN_FAILED` | runtime | the test runner could not be started by this server's interpreter |
 | `TIMEOUT` | runtime | the selected tests did not finish inside the timeout |
+| `UNKNOWN_CODE` | usage | `revl explain` was given a code that no diagnostic of this compiler carries, or one the evolution curriculum reserves |
 | `UNKNOWN_REPAIR` | usage | `repairId` names no repair this session minted: no refusing `revl_check` issued it, or it has been dropped to keep the store bounded |
+| `UNKNOWN_TARGET` | usage | a `revl query` named a component, service, key or verb the composition does not declare |
 | `USAGE` | usage | the call's arguments did not satisfy the verb's input contract |
 <!-- docgen:mcp-refusal-codes end -->
 
@@ -218,6 +238,9 @@ Repairs today:
 | any other definite type mismatch | `target` the position, no `edit`, `known: false` |
 | `STATE_UNDISCLOSED` on a changed live template | `target` the template name, `edit` re-declare it with the text gen N runs, or quiesce the live instances with `revl_unload` |
 | `STATE_UNDISCLOSED` on an incompatible `handoff` accept type | `target` the handoff key, `edit` declare an accept type that holds the running export, or drop the handoff so the successor starts cold |
+| `CeilingExceeded` from `revl_call` or `revl_act` (a declared `calls`, `size` or `time` ceiling) | `target` the ceiling and its capability, `edit` raise the declared limit to the observed spend, or spend at most the limit per activation |
+| `CeilingCapsMissing` from `revl_call` or `revl_act` | `target` the emitted crossing, `command` re-emit the program with this checkout's emitter |
+| `CeilingUnmetered` from `revl_call` or `revl_act` | `target` the crossing outside an activation, no `edit` or `command`, `known: false` |
 
 **Verbs that need the cordis-py runtime.** Every verb under "Drive a live
 session" and the record/replay and halt verbs act on a live composition, and

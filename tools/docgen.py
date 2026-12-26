@@ -338,6 +338,25 @@ def block_mcp_refusal_codes(current: str) -> str:
     return "\n".join(out)
 
 
+def block_answer_envelope(current: str) -> str:
+    """docs/mcp-reference.md's answer-envelope table, wholly from
+    `revl.answer`: the envelope's own fields, then each converted MCP verb and
+    CLI `--json` command with its payload key. The documented schema is the
+    one the answers carry, byte-checked like the refusal-code table."""
+    from revl.answer import CLI_PAYLOAD_KEYS, ENVELOPE_FIELDS, PAYLOAD_KEYS
+    out = ["| field | meaning |", "| ----- | ------- |"]
+    for name, meaning in ENVELOPE_FIELDS:
+        out.append(f"| `{name}` | {meaning} |")
+    out += ["", "| answer | surface | `payloadKey` |",
+            "| ------ | ------- | ------------ |"]
+    for verb in sorted(PAYLOAD_KEYS):
+        out.append(f"| `{verb}` | MCP | `{PAYLOAD_KEYS[verb]}` |")
+    for command in sorted(CLI_PAYLOAD_KEYS):
+        out.append(f"| `{command} --json` | CLI | "
+                   f"`{CLI_PAYLOAD_KEYS[command]}` |")
+    return "\n".join(out)
+
+
 def block_guarantees_rejections(current: str) -> str:
     """docs/rejections.md's family table. The `guarantee` column is verbatim the
     `GUARANTEES` value, so a plain equality check is the whole gate. `refused
@@ -862,6 +881,9 @@ BLOCKS: list[tuple[str, str, str, object]] = [
     ("mcp-verb-count", "docs/mcp-reference.md", "revl.mcp.server.TOOLS", block_mcp_count),
     ("mcp-refusal-codes", "docs/mcp-reference.md", "revl.answer.REFUSALS",
      block_mcp_refusal_codes),
+    ("answer-envelope", "docs/mcp-reference.md",
+     "revl.answer.ENVELOPE_FIELDS + PAYLOAD_KEYS + CLI_PAYLOAD_KEYS",
+     block_answer_envelope),
     ("agents-mcp-count", "docs/guide-ai-agents.md", "revl.mcp.server.TOOLS",
      block_agents_mcp_count),
     ("authoring-mcp-count", "docs/authoring-for-agents.md", "revl.mcp.server.TOOLS",
