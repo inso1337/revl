@@ -15624,7 +15624,12 @@ def _b1_witnessed_check(acquire, env: "Env", filename: str, line: int) -> None:
 # The admitted positions are a whitelist, not a blacklist: a handle is READ and
 # not retained as the receiver of a host method call (`w.dispose()`) and as the
 # base of a provision read (`w.task.run(..)`), which are the two things the
-# instance surface is for. Every other occurrence is refused.
+# instance surface is for, and it is STORED into the component's own activation
+# state as an argument of a host method call on an activation-scope host local
+# (`cells.insert("k", w)`) — the owner pool, admitted by issue #3974 because the
+# frame-adopted safety net lives exactly as long as that state, which is what
+# lets a provide method replace a held resource. Every other occurrence is
+# refused.
 
 #: How an escaping instance handle got out, for the diagnostic.
 _F9_ESCAPE = "may not leave the provide method that spawned it"
@@ -15633,10 +15638,13 @@ _F9_HINT = (
     "a spawned instance is a child fiber — its own nested teardown scope — so "
     "it is reclaimed when the request ends (`effect w.dispose() undo "
     "w.dispose()`), or by the activation frame's safety net at the latest. A "
-    "holder outside the method would outlive that scope. Hand out a VALUE read "
-    "off the instance instead, or spawn at ACTIVATION scope and lend the "
-    "instance per call (the owner pool pattern, which the owner carve-out "
-    "admits)")
+    "holder outside the method would outlive that scope — except the "
+    "component's OWN activation state, whose lifetime is the frame's, so "
+    "storing the handle there (`cells.insert(\"k\", w)` on the activation's "
+    "own `Map`) is the owner pool and is admitted (issue #3974). Hand out a "
+    "VALUE read off the instance instead, or spawn at ACTIVATION scope and "
+    "lend the instance per call (the owner pool pattern, which the owner "
+    "carve-out admits)")
 
 
 def _f9_spawn_binds(steps) -> set:
@@ -15652,25 +15660,40 @@ def _f9_spawn_binds(steps) -> set:
     return binds
 
 
-def _f9_reads_not_retains(node) -> str | None:
-    """The child slot in which `node` READS a handle without being able to keep
-    it, or None. A host method call's receiver (`w.dispose()`) and a provision
-    read's base (`w.task`) both consume the handle on the spot; every other slot
-    may leave a second holder, so the default is "retains"."""
+def _f9_reads_not_retains(node, env: "Env") -> set:
+    """The child slots in which `node` READS a handle without being able to
+    keep it. A host method call's receiver (`w.dispose()`) and a provision
+    read's base (`w.task`) both consume the handle on the spot; every other
+    slot may leave a second holder, so the default is "retains".
+
+    One more slot retains WITHOUT escaping, and is admitted for it (issue
+    #3974): the ARGUMENTS of a host method call whose receiver is an
+    ACTIVATION-scope host local (`cells.insert("k", w)` on the activation's
+    own `Map`). That is the owner-pool store — the handle moves into the
+    component's own state, where the frame-adopted safety net
+    (`Frame.acquire`'s `lambda w: w.dispose()`) lives exactly as long as the
+    holder, so the instance cannot outlive it. That is what lets a provide
+    method REPLACE a held resource: release the pooled handle early, spawn the
+    replacement, and park the new handle in the pool."""
     kind = node.get("kind")
     if kind == "instance-get":
-        return "target"
+        return {"target"}
     if kind == "call" and node.get("method") and isinstance(node.get("target"), dict):
-        return "target"
-    return None
+        skip = {"target"}
+        recv = _node_local_name(node.get("target"))
+        if recv is not None and recv in (getattr(env, "host_locals", None) or {}):
+            skip.add("args")
+        return skip
+    return set()
 
 
 def _f9_walk(node, binds: set, env: "Env", filename: str, line: int,
              captured: bool = False) -> None:
-    """Refuse any occurrence of a method-scope spawn handle outside the two
-    slots that read it without retaining it.
+    """Refuse any occurrence of a method-scope spawn handle outside the slots
+    that read it without retaining it (or store it into the activation's own
+    owner state, issue #3974).
 
-    `captured` is set once the walk is INSIDE an arrow body, where the two
+    `captured` is set once the walk is INSIDE an arrow body, where the
     read-only slots stop being read-only: an arrow's type (`() -> Int`) erases
     what it closes over, so a closure reading the instance carries it wherever
     the closure goes. That is B1 clause 2's reasoning, and clause 2's outright
@@ -15696,12 +15719,21 @@ def _f9_walk(node, binds: set, env: "Env", filename: str, line: int,
             navigate=_nav.ownership_navigate(
                 kind="f9", mode="owned", binding=name,
                 profile=(_UntrustedMark if env.untrusted else None)))
-    skip = None if captured else _f9_reads_not_retains(node)
+    skip = set() if captured else _f9_reads_not_retains(node, env)
     for key, child in node.items():
-        if key == skip:
+        if key in skip:
             # the receiver/base itself is fine; anything NESTED under it (an
             # argument, an index) is not, so recurse past only the bare name
             if _node_local_name(child) in binds:
+                continue
+            if key == "args" and isinstance(child, list):
+                # owner-pool store: a bare handle argument moves into the
+                # activation's own state (admitted, issue #3974); a handle
+                # nested in a carrier argument still escapes and is refused
+                for item in child:
+                    if _node_local_name(item) in binds:
+                        continue
+                    _f9_walk(item, binds, env, filename, line, captured)
                 continue
         _f9_walk(child, binds, env, filename, line, captured)
 
