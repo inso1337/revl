@@ -247,6 +247,69 @@ def test_legit_in_tree_stdlib_ref_still_verifies_ok(tmp_path):
     assert checks and all(c.status == B.OK for c in checks)
 
 
+def _source_name_bundle(tmp_path: Path, name: str) -> Path:
+    """A minimal bundle dir whose runtime manifest records one source file
+    with an attacker-supplied `name`, so `_check_source` has a name to judge."""
+    b = tmp_path / "srctest.revlbundle"
+    (b / "source").mkdir(parents=True)
+    manifest = {"kind": B.BUNDLE_KIND, "source": {"files": [
+        {"name": name, "sha256": "0" * 64}]}}
+    (b / B.RUNTIME_MANIFEST).write_text(json.dumps(manifest, indent=2),
+                                         encoding="utf-8")
+    return b
+
+
+def test_source_name_absolute_path_is_refused(tmp_path):
+    """Issue #4346: a manifest-recorded source name that is an absolute path
+    used to be joined onto `bundle/source/` with no validation — pathlib
+    semantics replace the base entirely, so `/etc/passwd` was read and its
+    sha256 reported. It is now refused as a MISMATCH before any read."""
+    b = _source_name_bundle(tmp_path, "/etc/passwd")
+    check, names = B._check_source(b, json.loads(
+        (b / B.RUNTIME_MANIFEST).read_text(encoding="utf-8")))
+    assert check.status == B.MISMATCH
+    assert "absolute" in check.detail
+    assert names == []
+
+
+def test_source_name_escaping_the_source_tree_is_refused(tmp_path):
+    """Issue #4346: a `..`-bearing source name that resolves outside the
+    bundle's source/ directory used to traverse lexically and read any file on
+    the verifying machine. It is now refused by the realpath-containment jail,
+    mirroring `unpack_bundle` and `_check_stdlib_refs`."""
+    b = _source_name_bundle(tmp_path, "../../../etc/passwd")
+    check, names = B._check_source(b, json.loads(
+        (b / B.RUNTIME_MANIFEST).read_text(encoding="utf-8")))
+    assert check.status == B.MISMATCH
+    assert "escapes" in check.detail
+    assert names == []
+
+
+def test_source_name_with_nul_byte_is_refused(tmp_path):
+    """Issue #4346: a source name containing a NUL byte is refused before any
+    read, independent of what the OS would do with it."""
+    b = _source_name_bundle(tmp_path, "app.rvl\x00/etc/passwd")
+    check, names = B._check_source(b, json.loads(
+        (b / B.RUNTIME_MANIFEST).read_text(encoding="utf-8")))
+    assert check.status == B.MISMATCH
+    assert "NUL" in check.detail
+    assert names == []
+
+
+def test_legit_source_name_still_verifies_ok(tmp_path):
+    """The happy path is untouched: a source name that resolves inside the
+    bundle's source/ directory is accepted."""
+    b = _source_name_bundle(tmp_path, "app.rvl")
+    (b / "source" / "app.rvl").write_text("// legit\n", encoding="utf-8")
+    import hashlib as _h
+    manifest = json.loads((b / B.RUNTIME_MANIFEST).read_text(encoding="utf-8"))
+    manifest["source"]["files"][0]["sha256"] = _h.sha256(
+        b"// legit\n").hexdigest()
+    check, names = B._check_source(b, manifest)
+    assert check.status == B.OK
+    assert names == ["app.rvl"]
+
+
 def test_tampered_policy_is_a_policy_mismatch(signed_bundle):
     """A policy.json that no longer matches the rebuilt capability surface is a
     policy MISMATCH, a consumer sees the capability set was edited."""
