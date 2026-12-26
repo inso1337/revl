@@ -3046,6 +3046,23 @@ mod tests {
     }
 
     #[test]
+    fn an_escaped_quote_stays_inside_its_string() {
+        // `\"` is an escape inside a `"..."` string, so it does not close the
+        // string early; a `\` before any other character is literal and also
+        // does not close it. Only the quote and the backslash are escapes.
+        if let Some(root) = EXCLUDED_CAPABILITY_ROOTS.first() {
+            // the name inside the string is hidden
+            assert_eq!(scan(&format!("fn f() -> Str {{ return \"a\\\"{}.drag\\\"\" }}", root)), None);
+            // a backslash before a non-escape character is literal, so the
+            // string still runs to its closing quote and hides the name
+            assert_eq!(scan(&format!("fn f() -> Str {{ return \"a\\{}.drag\" }}", root)), None);
+            // but once the string really closes, the name after it is seen
+            let ext = format!("extern emission[{}.drag] fn dragit(s: Str) = @py {{ return None }}", root);
+            assert!(scan(&format!("fn f() -> Str {{ return \"a\\\"\" }} {}\n", ext)).is_some());
+        }
+    }
+
+    #[test]
     fn an_oversized_source_is_a_gap() {
         let big = "x".repeat(MAX_SOURCE_BYTES + 1);
         assert!(scan(&big).is_some());

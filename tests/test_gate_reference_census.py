@@ -1083,6 +1083,135 @@ def test_the_frontier_mirror_matches_the_rust(census):
         assert scan(f'fn f() -> Str {{ return "{root}.click" }}') is None
         assert scan(f"fn f() -> Str {{ return '{root}.click' }}") is None
         assert scan(f'fn f() -> Str {{ return """a " {root}.click""" }}') is None
+        # an escaped quote stays inside its string, and a string that really
+        # closes leaves the name after it visible
+        # (`an_escaped_quote_stays_inside_its_string`)
+        assert scan(f'fn f() -> Str {{ return "a\\"{root}.drag\\"" }}') is None
+        assert scan(f'fn f() -> Str {{ return "a\\{root}.drag" }}') is None
+        assert scan(f'fn f() -> Str {{ return "a\\"" }} {ext}\n') is not None
+
+
+def test_the_frontier_scan_agrees_with_the_reference_lexer(census):
+    """Differential test against the reference lexer itself (PR #4234
+    review): the expected verdict is DERIVED from `revl.lexer`'s tokens,
+    not written by hand. A declined name the reference lexes as code must
+    draw a frontier gap — otherwise the guard fails open; one inside a
+    string token or a comment must not; one in template text, a host body
+    or a raw-captured interpolation body is deliberately still scanned
+    (the documented conservative direction)."""
+    from revl import lexer as ref
+
+    spec = importlib.util.spec_from_file_location(
+        "census_generator_differential", ROOT / "tools" / "build_gate_crate.py")
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    tables = generator.frontier_tables()
+    if not tables["capability_roots"]:
+        pytest.skip("no declined capability roots in this generation")
+    root = tables["capability_roots"][0]
+    scan = census.build_frontier_scan()
+
+    def token_lists(toks):
+        """The top-level token list and each interpolation body the reference
+        lexed in place (a raw-captured body yields no list)."""
+        yield toks
+        for tok in toks:
+            if tok.kind == "template":
+                for sub in (getattr(tok, "interp_toks", None) or []):
+                    if sub is not None:
+                        yield from token_lists(sub)
+
+    def all_tokens(toks):
+        for lst in token_lists(toks):
+            yield from lst
+
+    def in_code(toks):
+        """The reference lexes `root` as a word directly followed by `.` —
+        the member position the frontier declines."""
+        for lst in token_lists(toks):
+            for i, tok in enumerate(lst):
+                if tok.kind in ("ident", "kw") and tok.value == root:
+                    nxt = lst[i + 1] if i + 1 < len(lst) else None
+                    if nxt is not None and nxt.kind == "." \
+                            and nxt.start == tok.end:
+                        return True
+        return False
+
+    def in_string(toks):
+        return any(tok.kind == "string" and root in str(tok.value)
+                   for tok in all_tokens(toks))
+
+    def in_template_text(toks):
+        return any(tok.kind == "template"
+                   and any(kind == "text" and root in part
+                           for kind, part in (tok.value or []))
+                   for tok in all_tokens(toks))
+
+    def in_host_body(toks):
+        return any(tok.kind == "hostbody" and root in str(tok.value[1])
+                   for tok in all_tokens(toks))
+
+    def has_raw_body(toks):
+        return any(tok.kind == "template"
+                   and any(sub is None for sub in
+                           (getattr(tok, "interp_toks", None) or []))
+                   for tok in all_tokens(toks))
+
+    ext = f"extern emission[{root}.drag] fn dragit(s: Str) = @py {{ return None }}"
+    cases = [
+        # (source, expected gap, where the reference lexer puts the name)
+        (ext, True, "code"),
+        # the ticket repro: a lone `"` in template text on both sides
+        (f"pub fn q() -> Str {{ return `\"` }}\n{ext}\n"
+         f"pub fn q() -> Str {{ return `\"` }}\n", True, "code"),
+        # the same quote inside a single-quoted string
+        (f"pub fn q() -> Str {{ return '\"' }}\n{ext}\n"
+         f"pub fn q() -> Str {{ return '\"' }}\n", True, "code"),
+        # and inside a host-body string
+        (f"extern fn h() -> Str = @py {{ return '\"' }}\n{ext}\n", True, "code"),
+        (f'fn f() -> Str {{ return "{root}.drag" }}', False, "string"),
+        (f"fn f() -> Str {{ return '{root}.drag' }}", False, "string"),
+        (f'fn f() -> Str {{ return """{root}.drag""" }}', False, "string"),
+        # an escaped quote does not close the string early
+        (f'fn f() -> Str {{ return "a\\"{root}.drag\\"" }}', False, "string"),
+        # a backslash before a non-escape character is literal
+        (f'fn f() -> Str {{ return "a\\{root}.drag" }}', False, "string"),
+        # an escaped backslash, then a real close: the name after is code
+        (f'fn f() -> Str {{ return "a\\\\" }} {ext}\n', True, "code"),
+        # an escaped quote, then a real close: same
+        (f'fn f() -> Str {{ return "a\\"" }} {ext}\n', True, "code"),
+        (f"// {root}.drag\nfn f() -> Int {{ return 1 }}", False, "comment"),
+        # inside an interpolation: in a string vs in code
+        (f'fn f() -> Str {{ return `a${{g("{root}.drag")}}b` }}', False, "string"),
+        (f"fn f() -> Str {{ return `a${{{root}.drag}}b` }}", True, "code"),
+        # template text and host bodies are kept scanned: conservative
+        (f"fn f() -> Str {{ return `{root}.drag` }}", True, "template-text"),
+        (f'extern fn h() -> Str = @py {{ return "{root}.drag" }}', True, "host-body"),
+        # a `'` in an interpolation body makes the reference capture it raw;
+        # the frontier keeps that body scanned too
+        (f"fn f() -> Str {{ return `a${{g('{root}.drag')}}b` }}", True, "raw-body"),
+    ]
+    for src, want_gap, where in cases:
+        toks = ref.lex(src, "<differential>")  # must lex cleanly
+        if where == "code":
+            assert in_code(toks), src
+        elif where == "string":
+            assert in_string(toks) and not in_code(toks), src
+        elif where == "comment":
+            assert not in_code(toks) and not in_string(toks), src
+            assert any(line.lstrip().startswith("//") and root in line
+                       for line in src.splitlines()), src
+        elif where == "template-text":
+            assert in_template_text(toks) and not in_code(toks), src
+        elif where == "host-body":
+            assert in_host_body(toks) and not in_code(toks), src
+        elif where == "raw-body":
+            assert has_raw_body(toks) and not in_code(toks), src
+        else:
+            raise AssertionError(f"unknown classification {where!r}")
+        got_gap = scan(src) is not None
+        assert got_gap == want_gap, (
+            f"{where}: expected gap={want_gap}, got {got_gap} in {src!r}")
 
 
 def test_every_sibling_tool_is_loaded_relative_to_this_tool():
