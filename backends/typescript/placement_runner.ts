@@ -298,7 +298,16 @@ for (const [key, info] of Object.entries<any>(spec.proxies || {})) {
 // ts tier could not drive a faulting activation at all and the cross-tier
 // sweep skipped it.
 for (const cname of spec.components as string[]) {
+  // issue #4017: an `Int` is a `bigint` on this tier, and JSON.parse made
+  // every one in the config a `number` (rounded past 2^53). The spec lists
+  // where each `Int` sits (field, then list indices and map/record keys) with
+  // its exact decimal text, so each is rebuilt by the declared type.
   const config = (spec.config || {})[cname]
+  for (const [path, text] of ((spec.intConfig || {})[cname] || []) as [(string | number)[], string][]) {
+    let at: any = config
+    for (const step of path.slice(0, -1)) at = at[step]
+    at[path[path.length - 1]] = BigInt(text)
+  }
   // issue #2252: a component the bundle does not export is a FATAL spec/build
   // mismatch, as in the rust (#2200) and go runners. `plug` on `undefined`
   // died on a TypeError that named nothing and left the components already
