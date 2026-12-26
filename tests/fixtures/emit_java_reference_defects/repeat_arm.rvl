@@ -1,0 +1,7 @@
+// Issue #4141. A parameter read twice inside one arm of a `match`, given an
+// argument that calls a fn.
+fn bump(a: Int) -> Int { return a + 1 }
+fn armed(a: Int, o: Opt[Int]) -> Int {
+  let both = (n: Int) => match o { Some(w) => n + n + w, None => 0 }
+  return both(bump(a))
+}

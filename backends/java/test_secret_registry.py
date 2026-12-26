@@ -602,7 +602,7 @@ def test_the_reactive_twin_leaks_it_once_the_registration_is_stripped(tmp_path, 
 #
 # Both redaction stages match a value EXACTLY against text that has already
 # been RENDERED. A value holding a `"`, a `\` or a control character comes back
-# ESCAPED from every encoder this tier renders it with — `PlacementRunner.render`
+# ESCAPED from every encoder this tier renders it with — `SeamCodec.render`
 # routes a container through `Json.write`, whose `esc` rewrites exactly those
 # characters before any `revlRedactText` sees the line, and the seam wire
 # escapes the same way — so the raw bytes match nothing and the value crossed
@@ -620,7 +620,7 @@ def test_the_reactive_twin_leaks_it_once_the_registration_is_stripped(tmp_path, 
 # never depends on the scenario text spelling it.
 ESCAPED_CANARY = 'SEK"RIT\\JAVA-CANARY-421-F6D'
 
-RUNNER_SOURCE_PATH = PLACEMENT / "PlacementRunner.java"
+RUNNER_SOURCE_PATH = PLACEMENT / "Estop.java"  # the runners' one `Json`
 
 
 def _emitted_escape_table() -> list[tuple[str, str]]:
@@ -640,7 +640,7 @@ def _runner_escape_table() -> list[tuple[str, str]]:
 
     source = RUNNER_SOURCE_PATH.read_text(encoding="utf-8")
     body = source[source.index("static void esc(String s, StringBuilder b) {"):
-                  source.index("// Canonical ADT/Result wire codec")]
+                  source.index("// The value codec of the java seam")]
     return re.findall(
         r"case ('(?:\\.|[^'])*'): b\.append\(\"((?:\\.|[^\"])*)\"\); break;", body)
 
@@ -695,8 +695,8 @@ def _runner_json_class() -> str:
     body = "\n".join(line[4:] if line.startswith("    ") else line
                      for line in lines[start:end + 1])
     body = body.replace("static final class Json {", "final class Json {", 1)
-    return ("package revl;\n\nimport java.util.ArrayList;\nimport java.util.List;\n"
-            "import java.util.Map;\n\n" + body + "\n")
+    return ("package revl;\n\nimport java.util.ArrayList;\nimport java.util.LinkedHashMap;\n"
+            "import java.util.List;\nimport java.util.Map;\n\n" + body + "\n")
 
 
 _MAIN = """
