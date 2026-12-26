@@ -1277,17 +1277,19 @@ def test_the_stream_surface_is_carried_byte_for_byte(emitted, reference):
         assert marker not in got, f"{marker} is back: the boundary reopened"
 
 
-# item 130 §4.5 / §6b (issue #81): the two stream surfaces the REFERENCE refuses
-# on this tier, and which this port answered in silence.
+# item 130 §4.5 / §6b (issue #81): the stream surfaces this port carries byte
+# for byte, and the ones the REFERENCE still refuses on this tier, which the
+# port must keep naming.
 # ---------------------------------------------------------------------------
 #
-# The section above pins the surface the port CARRIES. These two pin the
-# surfaces it does not, and they are the sharper half: what the port dropped
-# here was ITSELF A REFUSAL. A tier limit the reference states in an `EmitError`
-# came back from its port as a crate that looks complete, which is the same
-# shape as #1130 and #1183 and the one direction the byte-agreement oracle
-# exists to rule out. There is no byte agreement to protect in either case --
-# the reference emits nothing at all -- so the marker is free.
+# The section above pins the surface the port CARRIES. These pin the replay
+# split: the last-n backlog LOWERS now and is held to the byte oracle, while
+# the durable cursor is still a refusal the reference states in an `EmitError`
+# and the port answers with a marker -- a tier limit that came back from its
+# port as a crate that looks complete is the same shape as #1130 and #1183 and
+# the one direction the byte-agreement oracle exists to rule out. There is no
+# byte agreement to protect in the cursor case -- the reference emits nothing
+# at all -- so the marker is free.
 
 _REPLAY_DOC = """
 component C {
@@ -1316,43 +1318,72 @@ def _refused_doc(tmp_path, source: str, reference):
     return ir, str(excinfo.value)
 
 
-def test_a_replay_declaration_the_reference_refuses_is_named_here_too(
+def test_the_last_n_replay_backlog_is_carried_byte_for_byte(
         emitted, reference, tmp_path):
-    """§4.5: a provider-declared backlog, refused on this tier because the
-    recovery surface that makes the claim worth anything is the WAL's.
+    """§4.5: the last-n backlog now LOWERS on this tier — `Stream::source_replay(n)`
+    holds the declared backlog and `Stream::subscribe_replay` delivers the newest
+    k of it through the provider's forward path before any live item — so the
+    sharpest pin is the byte oracle itself: the port must emit the reference's
+    bytes, markers and all, where it used to answer with
+    `<<UNSUPPORTED-host-replay>>` / `<<UNSUPPORTED-stream-replay>>`.
 
-    The port carried markers for both ends of it already -- `<<UNSUPPORTED-host-
-    replay>>` at the declaration and `<<UNSUPPORTED-stream-replay>>` at the request --
-    and neither could ever fire: both were spelled `value_bool(value_field(node,
-    "replay"))`, and a replay declaration is a RECORD in the interchange IR
-    (`{"count": 4}`, `{"cursor": "orders"}`), never a bool. So the port answered
-    a document the reference refuses by name with a 29,022-byte crate that
-    emitted a subscription and silently dropped the backlog -- delivering only
-    live items and calling it replay, which is the exact divergence the
-    reference's refusal text names.
+    The markers this section used to pin could never fire anyway: both were
+    spelled `value_bool(value_field(node, "replay"))`, and a replay declaration
+    is a RECORD in the interchange IR (`{"count": 4}`, `{"cursor": "orders"}`),
+    never a bool. So the port answered a document with a 29,022-byte crate that
+    emitted a subscription and silently dropped the backlog — delivering only
+    live items and calling it replay. The lowering closes that silence by
+    carrying the surface, and this test reddens if either end drifts.
     """
-    ir, message = _refused_doc(tmp_path, _REPLAY_DOC, reference)
-    assert "a stream `replay(…)` is not lowered" in message, (
-        "the reference no longer refuses replay by name: this case has moved"
+    path = tmp_path / "doc.rvl"
+    path.write_text(_REPLAY_DOC)
+    ir = compile_files([str(path)])
+    want = reference.emit(ir)
+    got = emitted["emit_rust_src"](ir)
+    for token in ("Stream::source_replay(4)",
+                  'Stream::subscribe_replay(&src, 2, "error", 0usize)'):
+        assert token in want, f"the reference no longer emits {token}"
+        assert token in got, f"the port dropped {token}"
+    assert got == want
+    for marker in ("<<UNSUPPORTED-host-replay>>", "<<UNSUPPORTED-stream-replay>>"):
+        assert marker not in got, f"{marker} is back: the boundary reopened"
+
+
+def test_the_durable_cursor_the_reference_refuses_is_named_here_too(
+        emitted, reference, tmp_path):
+    """§4.5/§4.9: the durable `replay(from: …)` cursor is the one replay form
+    this tier still refuses — its recovery surface is the py reference tier's
+    WAL — and the port must keep naming both ends of it. The reference RAISES;
+    the port has no refusal channel, so it REPORTS with the two markers, and
+    emits no subscription for a document the reference refuses."""
+    ir, message = _refused_doc(
+        tmp_path, _REPLAY_DOC.replace("replay(4)", 'replay(from: "orders")')
+        .replace("replay(2)", 'replay(from: "orders")'), reference)
+    assert "a durable stream `replay(from: …)` cursor is not lowered" in message, (
+        "the reference no longer refuses the cursor by name: this case has moved"
     )
     got = emitted["emit_rust_src"](ir)
     assert "<<UNSUPPORTED-host-replay>>" in got, "the provider's declaration"
+    assert "<<UNSUPPORTED-stream-replay>>" in got, "the consumer's request"
     assert "Stream::subscribe(" not in got, (
         "the port emitted a subscription for a document the reference refuses"
     )
 
 
-def test_the_consumer_side_replay_request_is_named_on_its_own(
+def test_the_consumer_side_cursor_request_is_named_on_its_own(
         emitted, reference, tmp_path):
     """The request half, reached on its own so the declaration's marker cannot
     stand in for it. A provider with no declared backlog is a frontend error, so
     the request is reached here through a REQUIRED stream, whose declaration
-    lives on the requirement (§6c) rather than on a local acquisition."""
+    lives on the requirement (§6c) rather than on a local acquisition. The
+    reference refuses the document at the requirement (§6b); the port names the
+    request with its own `<<UNSUPPORTED-stream-replay>>` marker beside the
+    requirement's `<<UNSUPPORTED-REQUIRED-STREAM>>` one."""
     source = """
     event OrderCreated(key: order_id) { order_id: Str, quantity: Int }
     service Ship { emission fn dispatch(id: Str) }
-    component C requires feed: Stream[OrderCreated] replay(4), ship: Ship {
-      let sub = subscribe feed replay(2) undo sub.close()
+    component C requires feed: Stream[OrderCreated] replay(from: "cur"), ship: Ship {
+      let sub = subscribe feed replay(from: "cur") undo sub.close()
       on OrderCreated as e in sub { emit ship.dispatch(e.order_id) }
     }
     """
@@ -1363,6 +1394,7 @@ def test_the_consumer_side_replay_request_is_named_on_its_own(
         "the `subscribe` request's own marker: `render_subscribe` read the "
         "declaration with `value_bool` and could never report it"
     )
+    assert "<<UNSUPPORTED-REQUIRED-STREAM" in got, "the requirement's own marker"
 
 
 def test_a_required_stream_coeffect_the_reference_refuses_is_named_here_too(
