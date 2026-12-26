@@ -274,9 +274,9 @@
 
 ["function", "render-expr-residuals-in-two-families-no-mirrored", "_render_expr", 52, 52]
 
-["reason", "rust-binop-unknown-operator", "`_binop`, the bin arm moved out of `_render_expr`: its unknown-operator refusal is frontend-invariant, since the checker admits only known operators."]
+["reason", "rust-binop-unknown-operator", "`_binop`, the bin arm moved out of `_render_expr`: its unknown-operator refusal is frontend-invariant, since the checker admits only known operators. Issue #4251's empty-list-literal equality arm adds nine statements: it runs only on a comparison with an empty list literal whose other operand fixes a List element type, and no corpus document makes that comparison - one that did would flip the byte-agreement oracle red rather than close the gap, because selfhost/emit_rust.rvl carries no matching arm and still emits the bare `vec![]` (item-429(d) shape). The reference half is pinned by tests/test_rust_empty_list_eq_4251.py."]
 
-["function", "rust-binop-unknown-operator", "_binop", 1, 1]
+["function", "rust-binop-unknown-operator", "_binop", 10, 10]
 
 ["reason", "standalone-transport-boundary-the-oracle-imports-emit-direct", "Standalone transport boundary: the oracle imports emit directly, so module execution, argparse/stdin/file output, and separately requested Cargo manifest generation are not entered."]
 

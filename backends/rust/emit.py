@@ -7745,8 +7745,32 @@ def _binop(node: dict, ctx: _V3Ctx, rename: dict[str, str]) -> str:
     op = _V3_BIN_OPS.get(node.get("op"))
     if op is None:
         raise EmitError(f"unsupported binary operator {node.get('op')!r}")
+    empty_elem = None
+    if node.get("op") in ("==", "===", "!=", "!=="):
+        # issue #4251: `xs == []` renders the literal as a bare `vec![]`, and
+        # rustc cannot infer its element type where more than one PartialEq
+        # impl applies (E0283 for List[Str], List[Float] and nested lists).
+        # The other operand already fixes the type, so render the empty
+        # literal as `Vec::<T>::new()` with that element type. Conservative:
+        # an un-inferable other side, a `List[Never]` one, or `[] == []`
+        # stays byte-identical to before.
+        for operand, other in ((node["left"], node["right"]),
+                               (node["right"], node["left"])):
+            if not _v3_is_empty_list(operand):
+                continue
+            elem = _list_element_type(_v3_infer_type(other, ctx))
+            if elem is not None and elem != "Never":
+                empty_elem = (operand, elem)
+            break
     left = _render_expr(node["left"], ctx, rename)
     right = _render_expr(node["right"], ctx, rename)
+    if empty_elem is not None:
+        operand, elem = empty_elem
+        typed = f"Vec::<{_rust_type(elem, ctx.types)}>::new()"
+        if operand is node["left"]:
+            left = typed
+        else:
+            right = typed
     if node.get("op") in ("+", "-", "*") and node.get("operands") == "Int":
         # Int is bounded 64-bit and overflow TRAPS (docs/arithmetic.md):
         # silent wraparound is the failure mode revl exists to remove, and
