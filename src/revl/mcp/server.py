@@ -134,6 +134,11 @@ from .session import (AUTHORED_HOST_BODIES_KEY, ApprovalRefused,
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "revl", "version": "2.0"}
 
+#: Cap on one stdio request line, matching the HTTP transport's `MAX_BODY`
+#: (4 MiB). An uncapped `readline()` lets one input line allocate without
+#: bound (issue #4489, P6-3).
+MAX_STDIO_LINE = 4 * 1024 * 1024
+
 
 # -------------------------------------------------------- authoring trust
 #
@@ -8649,10 +8654,28 @@ def serve(stdin=None, stdout=None, before=None) -> int:
     `before(message)`, when given, runs before each message and returns None to
     go on or a reason to refuse that message (issue #1463:
     `live_profile.StdioBinding` re-binds the session to the operator profile
-    file as it is now)."""
+    file as it is now).
+
+    Lines are capped at `MAX_STDIO_LINE` characters (issue #4489, P6-3): the
+    HTTP transport caps its body at the same 4 MiB, and an uncapped
+    `readline()` lets one input line allocate without bound.
+    """
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
-    for line in stdin:
+    while True:
+        line = stdin.readline(MAX_STDIO_LINE + 1)
+        if not line:
+            break  # EOF
+        if len(line) > MAX_STDIO_LINE and not line.endswith("\n"):
+            # readline hit the cap without finding a newline: the line is
+            # longer than MAX_STDIO_LINE. Drain the rest so the next readline
+            # starts at a line boundary, then refuse it like any parse error.
+            while line and not line.endswith("\n"):
+                line = stdin.readline(MAX_STDIO_LINE + 1)
+            stdout.write(json.dumps(
+                _error(None, -32700, "parse error: line too long")) + "\n")
+            stdout.flush()
+            continue
         line = line.strip()
         if not line:
             continue
