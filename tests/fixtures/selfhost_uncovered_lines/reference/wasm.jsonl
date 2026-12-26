@@ -66,9 +66,9 @@
 
 ["function", "refuse-ui-transaction-units-fail-closed-frontend-absent", "_refuse_ui_transaction_units", 2, 2]
 
-["reason", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "Remaining arms cover invalid/void operand refusals and legacy List +. Float numeric operations are covered by float_scalar.rvl and Str ordering by readers.rvl; a Str ordered against a non-Str is refused by emit_wasm_refusals/str_ordering_mixed.rvl, and equality over a record by emit_wasm_refusals/operand_type_sites.rvl. The frontend rejects List + (only numeric or Str +). Item 458 short-circuit lowering is reached by shortcircuit.rvl and arith.rvl; its void-operand refusal stays unrun."]
+["reason", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "Remaining arms cover invalid/void operand refusals and legacy List +. Float numeric operations are covered by float_scalar.rvl and Str ordering by readers.rvl; a Str ordered against a non-Str is refused by emit_wasm_refusals/str_ordering_mixed.rvl, and equality over a record by emit_wasm_refusals/operand_type_sites.rvl. The frontend rejects List + (only numeric or Str +). Item 458 short-circuit lowering is reached by shortcircuit.rvl and arith.rvl; its void-operand refusal stays unrun. Issue #4251's empty-list-literal equality refusal adds three statements: it runs only on a comparison with an empty list literal whose other operand fixes a List type, and no corpus or refusal document makes that comparison - a refusal document for it would have to be answered by name by selfhost/emit_wasm.rvl too, which carries no such arm yet. The reference half is pinned by tests/test_rust_empty_list_eq_4251.py."]
 
-["function", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "_V3Emitter._bin_expr", 12, 12]
+["function", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "_V3Emitter._bin_expr", 15, 15]
 
 ["reason", "remaining-assembly-paths-detect-in-file-test-name", "Remaining assembly paths detect in-file test name collisions and emit the test and `@wasm` extern function blocks, both deferred by the oracle. Every demand-driven helper is now appended by a corpus document: Float formatting, k-ary concatenation, and the readers (readers.rvl)."]
 
