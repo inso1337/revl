@@ -997,3 +997,59 @@ composition Demo {
     document = compile_composition(str(doc2), str(sub))
     names = {c["name"] for c in document["components"]}
     assert names == {"HttpApp", "SqliteStore"}
+
+
+def test_only_drops_tests_naming_excluded_siblings(tmp_path):
+    """Ride-along (issue #2703 follow-up): a filtered root's `lifecycle test`
+    and `fault test` that name a component its `only` clause leaves out do not
+    ride into the composition — they belong to the file's own `revl test` run.
+    Without the drop the compile is refused with `unknown component`, which is
+    exactly the notes.rvl scenario (its lifecycle tests load MemoryStore)."""
+    app = """
+use "services.rvl" { }
+
+component MemoryStore provides store: Database {
+  let rows = effect Map.new() undo rows.drop()
+  provide store { fn query(sql) = [] fn execute(sql) = 1 }
+}
+
+component HttpApp provides api: Cache {
+  provide api { fn get(key) = None fn put(key, value) { } }
+}
+
+lifecycle test "memory store round-trips" {
+  load MemoryStore
+  unload MemoryStore
+  assert no_residue
+}
+
+fault test "memory store dies" for MemoryStore {
+  fail at step 1
+  assert failed
+}
+"""
+    doc = _project(tmp_path, """
+composition Demo {
+  use "services.rvl"
+  row @app from "app.rvl" provides api only HttpApp
+}
+""", app=app)
+    document = compile_composition(str(doc), str(tmp_path))
+    names = {c["name"] for c in document["components"]}
+    assert names == {"HttpApp"}
+    assert not document.get("tests"), "the excluded sibling's test must not ride"
+    assert not document.get("fault_tests")
+
+    # Control: the same file as an unfiltered root still carries both tests.
+    sub = tmp_path / "unfiltered"
+    sub.mkdir()
+    doc2 = _project(sub, """
+composition Demo {
+  use "services.rvl"
+  row @app from "app.rvl" provides api component HttpApp
+  row @mem from "app.rvl" provides store component MemoryStore
+}
+""", app=app)
+    document2 = compile_composition(str(doc2), str(sub))
+    assert [t["name"] for t in document2["tests"]] == ["memory store round-trips"]
+    assert [f["component"] for f in document2["fault_tests"]] == ["MemoryStore"]

@@ -157,6 +157,14 @@ sqlite driver provides `store` alone.
 without `only` loads every component in its file, exactly as before — the
 clause is opt-in.
 
+A filtered file's own tests stay with the file. A `lifecycle test` or `fault
+test` that names a component the `only` clause leaves out does not ride into
+the composition — it belongs to the file's own `revl test <file>` run, exactly
+as an imported module's component-naming tests do (issue #1904). A test that
+names only the kept components (or components another row's file declares)
+still rides. This is what lets `notes.rvl` compose through `only NotesHttp`
+although its lifecycle tests `load MemoryStore`.
+
 ## Config
 
 `config { field: value }` on a row supplies constants for the component's own

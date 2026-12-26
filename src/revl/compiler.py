@@ -1652,6 +1652,14 @@ def declaration_key(module: _LoadedModule, kind: str, index: int) -> tuple[str, 
     return (module.path, kind, index)
 
 
+def _lifecycle_components(decl) -> set[str]:
+    """The component names a `lifecycle test` body names in its `load` and
+    `unload` statements (issue #2703 follow-up: the ride-along rule for a root
+    whose `only` clause leaves its sibling components out)."""
+    return {stmt.component for stmt in decl.body
+            if isinstance(stmt, (_ast.LoadStmt, _ast.UnloadStmt))}
+
+
 def merge_roots(paths, sources=None, profile=None, profiles=None,
                 operator_sources=None, report=None, disk_relative_use=True,
                 closed_world=False, cache_dir=None,
@@ -1731,7 +1739,15 @@ def merge_roots(paths, sources=None, profile=None, profiles=None,
         # fault tests name a component, and components are never imported, so
         # they ride with the composition's own modules rather than with the
         # pure-declaration closure that carries plain `test` blocks
+        declared_here = {comp.name for comp in module.program.components}
         for index, fault in enumerate(module.program.fault_tests):
+            if only_names is not None \
+                    and fault.component in declared_here - only_names:
+                # issue #2703 follow-up: the `only` filter leaves this
+                # component out of the composition, so a fault test naming it
+                # belongs to the file's own `revl test <file>` run, exactly as
+                # an imported module's tests do (issue #1904).
+                continue
             if declaration_key(module, "fault", index) not in emitted_keys:
                 merged.fault_tests.append(fault)
                 emitted_keys.add(declaration_key(module, "fault", index))
@@ -1851,6 +1867,10 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     # too: a root module's own declaration is the composition's own name, not a
     # module's (issue #1908).
     root_ids = {id(module) for module in root_modules}
+    # issue #2703 follow-up: the `only` filter map by abspath, for the
+    # lifecycle-test ride-along rule below.
+    filter_by_path = {os.path.abspath(k): v
+                      for k, v in (component_filter or {}).items()}
     # issue #3004: the bare spellings of every non-`pub` fn/extern a `use`d
     # module declares, recorded BEFORE the privacy pass renames a clashing one
     # apart, so a body that names one it cannot see is refused with the same
@@ -1943,6 +1963,17 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
         for index, decl in enumerate(module.program.tests):
             if decl.lifecycle and id(module) not in root_ids:
                 continue
+            if decl.lifecycle:
+                # issue #2703 follow-up: a filtered root's lifecycle test that
+                # names a component the root declares but its `only` clause
+                # leaves out does not ride into this composition — it belongs
+                # to the file's own `revl test <file>` run. A test naming a
+                # component another root declares still rides.
+                only_names = filter_by_path.get(os.path.abspath(module.path))
+                if only_names is not None:
+                    declared_here = {c.name for c in module.program.components}
+                    if _lifecycle_components(decl) & (declared_here - only_names):
+                        continue
             if declaration_key(module, "test", index) not in emitted_keys:
                 merged.tests.append(decl)
                 emitted_keys.add(declaration_key(module, "test", index))
