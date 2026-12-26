@@ -1023,6 +1023,30 @@ fn test_block_end(ts: List[Token], i: Int) -> Int {
   return 0 - 1
 }
 
+// Index just past a top-level `use` declaration.
+//
+// The reference grammar (parser.py `use_decl`) reads a token stream, so
+// newlines inside the declaration are insignificant: an import list may
+// spread over lines (`use "./m.rvl" {` then one name per line). Stepping the
+// declaration by its first line (`skip_line`) left the continuation tokens
+// at top level, where the program loop refused them as declarations — a
+// FALSE REFUSAL of a shape the reference admits, and of the selfhost files
+// that write their import lists over lines (issue #4090).
+//
+// A brace list is stepped to its matching `}` (close_brace), the same span
+// the reference reads. Anything else — a bare path, a path with an `as`
+// alias, a malformed list — keeps the line step, which is where those
+// one-line forms end and which is what an unbalanced list falls back to.
+// Every top-level walker routes its `use` branch through here, the way the
+// `test` branch routes through `test_block_end`.
+fn use_decl_end(ts: List[Token], i: Int) -> Int {
+  if (atk(ts, i + 1, "string") && atk(ts, i + 2, "{")) {
+    let e = close_brace(ts, i + 2)
+    if (e != 0 - 1) { return e }
+  }
+  return skip_line(ts, i)
+}
+
 // ================================================================ list utils
 
 fn contains(xs: List[Str], s: Str) -> Bool { return xs.indexOf(s) != 0 - 1 }
@@ -4513,6 +4537,7 @@ fn p_top(ts: List[Token], i: Int, pg: Prog) -> Prog {
   if (t.text == "use" || t.text == "test" || t.text == "type") {
     // frontend `use`, `test` blocks and type decls are checker-stage concerns;
     // admission reads none of them. Skip structurally (brace blocks included).
+    if (t.text == "use") { return p_top(ts, use_decl_end(ts, i), pg) }
     if (t.text == "test") {
       let e = test_block_end(ts, i)
       if (e != 0 - 1) { return p_top(ts, e, pg) }
@@ -14862,7 +14887,7 @@ fn cfg_owners_walk(ts: List[Token], i: Int, a: CfgAcc) -> CfgAcc {
     } else if (at_pub_prefix(ts, j)) {
       next = j + 1
     } else if (t.text == "use") {
-      next = skip_line(ts, j)
+      next = use_decl_end(ts, j)
     } else if (t.text == "test") {
       let e = test_block_end(ts, j)
       next = e != 0 - 1 ? e : skip_line(ts, j)
@@ -15327,7 +15352,7 @@ fn wf_decls_walk(ts: List[Token], i: Int, a: WfAcc, retFirst: Bool) -> WfAcc {
   }
   if (t.kind != "kw") { return wf_decls_walk(ts, skip_line(ts, i), a, retFirst) }
   if (at_pub_prefix(ts, i)) { return wf_decls_walk(ts, i + 1, a, retFirst) }
-  if (t.text == "use") { return wf_decls_walk(ts, skip_line(ts, i), a, retFirst) }
+  if (t.text == "use") { return wf_decls_walk(ts, use_decl_end(ts, i), a, retFirst) }
   if (t.text == "test") {
     let e = test_block_end(ts, i)
     if (e != 0 - 1) { return wf_decls_walk(ts, e, a, retFirst) }
@@ -18162,7 +18187,7 @@ fn sig_walk(ts: List[Token], i: Int, decls: List[Bind],
   if (at_event(ts, i)) { return sig_walk(ts, event_decl_end(ts, i), decls, acc, al) }
   if (t.kind != "kw") { return sig_walk(ts, skip_line(ts, i), decls, acc, al) }
   if (at_pub_prefix(ts, i)) { return sig_walk(ts, i + 1, decls, acc, al) }
-  if (t.text == "use") { return sig_walk(ts, skip_line(ts, i), decls, acc, al) }
+  if (t.text == "use") { return sig_walk(ts, use_decl_end(ts, i), decls, acc, al) }
   if (t.text == "type") {
     return sig_walk(ts, type_decl_end(ts, i + 1), decls, acc, al)
   }
@@ -20504,7 +20529,7 @@ fn dp_refusal_at(ts: List[Token], i: Int, gtys: List[Bind],
   if (t.kind != "kw") { return dp_refusal_at(ts, skip_line(ts, i), gtys, al) }
   if (at_pub_prefix(ts, i)) { return dp_refusal_at(ts, i + 1, gtys, al) }
   if (t.text == "type") { return dp_refusal_at(ts, type_decl_end(ts, i + 1), gtys, al) }
-  if (t.text == "use") { return dp_refusal_at(ts, skip_line(ts, i), gtys, al) }
+  if (t.text == "use") { return dp_refusal_at(ts, use_decl_end(ts, i), gtys, al) }
   if (t.text == "test") {
     let e = test_block_end(ts, i)
     if (e != 0 - 1) { return dp_refusal_at(ts, e, gtys, al) }
@@ -20580,7 +20605,7 @@ fn fb_refusal_at(ts: List[Token], i: Int, gtys: List[Bind],
   if (t.kind != "kw") { return fb_refusal_at(ts, skip_line(ts, i), gtys, al) }
   if (at_pub_prefix(ts, i)) { return fb_refusal_at(ts, i + 1, gtys, al) }
   if (t.text == "type") { return fb_refusal_at(ts, type_decl_end(ts, i + 1), gtys, al) }
-  if (t.text == "use") { return fb_refusal_at(ts, skip_line(ts, i), gtys, al) }
+  if (t.text == "use") { return fb_refusal_at(ts, use_decl_end(ts, i), gtys, al) }
   if (t.text == "test") {
     let e = test_block_end(ts, i)
     if (e != 0 - 1) { return fb_refusal_at(ts, e, gtys, al) }
@@ -20664,7 +20689,7 @@ fn tb_refusal_at(ts: List[Token], i: Int, gtys: List[Bind], al: Map[Str, Str],
   }
   if (t.kind != "kw") { return tb_refusal_at(ts, skip_line(ts, i), gtys, al, prop, seen) }
   if (at_pub_prefix(ts, i)) { return tb_refusal_at(ts, i + 1, gtys, al, prop, seen) }
-  if (t.text == "use") { return tb_refusal_at(ts, skip_line(ts, i), gtys, al, prop, seen) }
+  if (t.text == "use") { return tb_refusal_at(ts, use_decl_end(ts, i), gtys, al, prop, seen) }
   if (t.text == "test") {
     let e = test_block_end(ts, i)
     if (e == 0 - 1 || !atk(ts, i + 1, "string")) {
@@ -20938,7 +20963,7 @@ fn csh_universe(ts: List[Token]) -> CshU {
     } else if (t.text == "type") {
       nx = type_decl_end(ts, i + 1)
     } else if (t.text == "use") {
-      nx = skip_line(ts, i)
+      nx = use_decl_end(ts, i)
     } else if (t.text == "test") {
       let e = test_block_end(ts, i)
       if (e != 0 - 1 && atk(ts, i + 1, "string")) {
@@ -23591,7 +23616,7 @@ fn event_decls_walk(ts: List[Token], i: Int, al: Map[Str, Str]) -> Verd {
   }
   if (t.kind != "kw") { return event_decls_walk(ts, skip_line(ts, i), al) }
   if (at_pub_prefix(ts, i)) { return event_decls_walk(ts, i + 1, al) }
-  if (t.text == "use") { return event_decls_walk(ts, skip_line(ts, i), al) }
+  if (t.text == "use") { return event_decls_walk(ts, use_decl_end(ts, i), al) }
   if (t.text == "test") {
     let e = test_block_end(ts, i)
     if (e != 0 - 1) { return event_decls_walk(ts, e, al) }
@@ -34084,7 +34109,7 @@ fn tk_provided_mentioned(ts: List[Token], al: Map[Str, Str]) -> Bool {
     }
     else if (t.kind != "kw") { i = skip_line(ts, i) }
     else if (at_pub_prefix(ts, i)) { i += 1 }
-    else if (t.text == "use") { i = skip_line(ts, i) }
+    else if (t.text == "use") { i = use_decl_end(ts, i) }
     else if (t.text == "type") {
       let d = decl_cases(ts, i, { binds: [], amb: [] }, al)
       if (tk_provided_rows(d.a.binds)) { return true }
@@ -35841,7 +35866,7 @@ fn own_fns_walk(ts: List[Token], i: Int, acc: List[FnOwn]) -> List[FnOwn] {
     return own_fns_walk(ts, skip_line(ts, i), acc)
   }
   if (t.kind != "kw") { return own_fns_walk(ts, skip_line(ts, i), acc) }
-  if (t.text == "use") { return own_fns_walk(ts, skip_line(ts, i), acc) }
+  if (t.text == "use") { return own_fns_walk(ts, use_decl_end(ts, i), acc) }
   if (t.text == "test") {
     let e = test_block_end(ts, i)
     if (e != 0 - 1) { return own_fns_walk(ts, e, acc) }
@@ -37185,7 +37210,7 @@ fn fns_walk(ts: List[Token], i: Int, acc: Str, cases: List[Bind],
     return fns_walk(ts, skip_line(ts, i), acc, cases, colored, sm, al, monos, origins, fnty, clones)
   }
   if (t.kind != "kw") { return fns_walk(ts, skip_line(ts, i), acc, cases, colored, sm, al, monos, origins, fnty, clones) }
-  if (t.text == "use") { return fns_walk(ts, skip_line(ts, i), acc, cases, colored, sm, al, monos, origins, fnty, clones) }
+  if (t.text == "use") { return fns_walk(ts, use_decl_end(ts, i), acc, cases, colored, sm, al, monos, origins, fnty, clones) }
   if (t.text == "test") {
     let e = test_block_end(ts, i)
     if (e != 0 - 1) { return fns_walk(ts, e, acc, cases, colored, sm, al, monos, origins, fnty, clones) }
@@ -38504,7 +38529,7 @@ fn test_secs_walk(ts: List[Token], i: Int, acc: TestSecs, cases: List[Bind],
   }
   if (t.kind != "kw") { return test_secs_walk(ts, skip_line(ts, i), acc, cases, sm, al) }
   if (at_pub_prefix(ts, i)) { return test_secs_walk(ts, i + 1, acc, cases, sm, al) }
-  if (t.text == "use") { return test_secs_walk(ts, skip_line(ts, i), acc, cases, sm, al) }
+  if (t.text == "use") { return test_secs_walk(ts, use_decl_end(ts, i), acc, cases, sm, al) }
   if (t.text == "test") {
     let e = test_block_end(ts, i)
     if (e != 0 - 1) {
@@ -38548,7 +38573,7 @@ fn ir_walk(ts: List[Token], i: Int, a: IrAcc, fname: Str, al: Map[Str, Str], st:
   }
   if (t.kind != "kw") { return ir_walk(ts, skip_line(ts, i), a, fname, al, st) }
   if (at_pub_prefix(ts, i)) { return ir_walk(ts, i + 1, a, fname, al, st) }
-  if (t.text == "use") { return ir_walk(ts, skip_line(ts, i), a, fname, al, st) }
+  if (t.text == "use") { return ir_walk(ts, use_decl_end(ts, i), a, fname, al, st) }
   if (t.text == "test") {
     let na = mk_iracc(a.svcs, a.comps, true, a.v2, a.col, a.sl)
     let e = test_block_end(ts, i)
