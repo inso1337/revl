@@ -150,6 +150,10 @@
 //        and `post_json_streamed`. A vendored copy under the old stamp cannot
 //        read a server-sent-events reply as it arrives, so its author is still
 //        writing the request as a host `@py` body.
+//  19 -> `stdlib/str.rvl` gains `replace(s, old, new)` (issue #4036), which
+//        substitutes every occurrence of a substring, and `words(s)` (issue
+//        #4124), which splits on runs of whitespace. A vendored copy under the
+//        old stamp lacks both, so its author is still writing the loops.
 pub fn stdlib_version() -> Str {
-  return "18"
+  return "19"
 }
