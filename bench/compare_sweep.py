@@ -65,7 +65,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compare_runs import (  # noqa: E402
-    ADVISORY, CALL_SEQ, FIELD_SET_NAME, IDENTITY, OUTCOME, TOKENS,
+    ADVISORY, CALL_SEQ, FIELD_SET_NAME, IDENTITY, OUTCOME, PROMPT_IDENTITY, TOKENS,
     classify, distinct_files, file_digest, has_sequence, is_empty, same_value,
     stamp_refusal)
 from compare_runs import load as load_records  # noqa: E402
@@ -210,6 +210,11 @@ def main(argv=None):
         bad = [f for f in IDENTITY
                if (is_empty(ro.get(f)) and is_empty(rf.get(f)))
                or not same_value(ro.get(f), rf.get(f))]
+        if ((not is_empty(ro.get(PROMPT_IDENTITY))
+             or not is_empty(rf.get(PROMPT_IDENTITY)))
+                and not same_value(ro.get(PROMPT_IDENTITY),
+                                   rf.get(PROMPT_IDENTITY))):
+            bad.append(PROMPT_IDENTITY)
         bad += [f for f in ADVISORY
                 if ro.get(f) and rf.get(f)
                 and not same_value(ro.get(f), rf.get(f))]
