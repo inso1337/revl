@@ -1,0 +1,7 @@
+// A parameter used twice, given an argument that calls a top-level fn inside
+// arithmetic: the call would run twice.
+fn bump(a: Int) -> Int { return a + 1 }
+fn doubled(a: Int) -> Int {
+  let twice = (n: Int) => n + n
+  return twice(a + bump(a))
+}

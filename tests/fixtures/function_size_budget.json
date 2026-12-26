@@ -4,38 +4,120 @@
   "src/revl/lower.py": {
    "_lower_provide": {
     "recorded": 1019,
-    "ceiling": 1019,
-    "raised": []
+    "ceiling": 1081,
+    "raised": [
+     {
+      "to": 1053,
+      "why": "grew in #3769 (lang: register a bracket under an if arm in a provide method (slice 1 of #3339)); recorded at the measured size",
+      "pr": 3769
+     },
+     {
+      "to": 1066,
+      "why": "grew in #3908 (lower: name the component binding (and its line) when a method `let` shadows it (#3794)); recorded at the measured size",
+      "pr": 3908
+     },
+     {
+      "to": 1073,
+      "why": "grew in #4015 (decode T from v and encode v: a typed JSON codec on py and ts); recorded at the measured size",
+      "pr": 4015
+     },
+     {
+      "to": 1075,
+      "why": "grew in #4011 (Check a type written on an effect binding (EFFECT_ANNOTATION)); recorded at the measured size",
+      "pr": 4011
+     },
+     {
+      "to": 1081,
+      "why": "grew in #3970 (start an async call without awaiting it, #3968): a `Task[T]` may not cross the service signature, and the body is marked as a provide method",
+      "pr": 3970
+     }
+    ]
    },
    "_check_and_lower": {
     "recorded": 829,
-    "ceiling": 829,
-    "raised": []
+    "ceiling": 851,
+    "raised": [
+     {
+      "to": 851,
+      "why": "grew in #3971 (The check reports every error in a file, not only the first); recorded at the measured size",
+      "pr": 3971
+     }
+    ]
    },
    "_lower_externs": {
     "recorded": 762,
-    "ceiling": 762,
-    "raised": []
+    "ceiling": 765,
+    "raised": [
+     {
+      "to": 765,
+      "why": "grew in #3839 (Point the acquire-Result and undo-scope refusals at witnessed externs); recorded at the measured size",
+      "pr": 3839
+     }
+    ]
    },
    "_lower_component": {
     "recorded": 745,
-    "ceiling": 745,
-    "raised": []
+    "ceiling": 755,
+    "raised": [
+     {
+      "to": 753,
+      "why": "grew in #4011 (Check a type written on an effect binding (EFFECT_ANNOTATION)); recorded at the measured size",
+      "pr": 4011
+     },
+     {
+      "to": 755,
+      "why": "grew in #3970 (start an async call without awaiting it, #3968): a `Task[T]` may not be a hand-off state",
+      "pr": 3970
+     }
+    ]
    },
    "_lower_component_pure_expr_node": {
     "recorded": 737,
-    "ceiling": 737,
-    "raised": []
+    "ceiling": 769,
+    "raised": [
+     {
+      "to": 746,
+      "why": "grew in #3886 (Type a lambda in a component body as a fn body does); recorded at the measured size",
+      "pr": 3886
+     },
+     {
+      "to": 759,
+      "why": "grew in #4015 (decode T from v and encode v: a typed JSON codec on py and ts); recorded at the measured size",
+      "pr": 4015
+     },
+     {
+      "to": 769,
+      "why": "grew in #3970 (start an async call without awaiting it, #3968): Task verbs take the builtin row only on a `Task[T]` receiver",
+      "pr": 3970
+     }
+    ]
    },
    "_lower_pure_expr_node": {
     "recorded": 468,
-    "ceiling": 468,
-    "raised": []
+    "ceiling": 482,
+    "raised": [
+     {
+      "to": 470,
+      "why": "grew in #3864 (Dunder-name reds: #3582 test expectations and record literal __z); recorded at the measured size",
+      "pr": 3864
+     },
+     {
+      "to": 482,
+      "why": "grew in #4015 (decode T from v and encode v: a typed JSON codec on py and ts); recorded at the measured size",
+      "pr": 4015
+     }
+    ]
    },
    "_lower_component._dispatch_action": {
     "recorded": 310,
-    "ceiling": 310,
-    "raised": []
+    "ceiling": 318,
+    "raised": [
+     {
+      "to": 318,
+      "why": "grew in #4011 (Check a type written on an effect binding (EFFECT_ANNOTATION)); recorded at the measured size",
+      "pr": 4011
+     }
+    ]
    },
    "_link": {
     "recorded": 288,
@@ -49,13 +131,25 @@
    },
    "Env.__init__": {
     "recorded": 252,
-    "ceiling": 252,
-    "raised": []
+    "ceiling": 256,
+    "raised": [
+     {
+      "to": 256,
+      "why": "grew in #3908 (lower: name the component binding (and its line) when a method `let` shadows it (#3794)); recorded at the measured size",
+      "pr": 3908
+     }
+    ]
    },
    "_refuse_effect_position_bound_externs_in_fn_body": {
     "recorded": 215,
-    "ceiling": 215,
-    "raised": []
+    "ceiling": 219,
+    "raised": [
+     {
+      "to": 219,
+      "why": "grew in #3824 (assert: one source contract, the && split restored; isolate pins and test-body shadowing back); recorded at the measured size",
+      "pr": 3824
+     }
+    ]
    },
    "_check_spawn_attenuation": {
     "recorded": 209,
@@ -64,8 +158,14 @@
    },
    "_lower_pure_stmt": {
     "recorded": 204,
-    "ceiling": 204,
-    "raised": []
+    "ceiling": 214,
+    "raised": [
+     {
+      "to": 214,
+      "why": "grew in #3824 (assert: one source contract, the && split restored; isolate pins and test-body shadowing back); recorded at the measured size",
+      "pr": 3824
+     }
+    ]
    },
    "_check_cache_declarations": {
     "recorded": 195,
@@ -84,25 +184,74 @@
    },
    "_lower_fns": {
     "recorded": 162,
-    "ceiling": 162,
-    "raised": []
+    "ceiling": 191,
+    "raised": [
+     {
+      "to": 185,
+      "why": "grew in #3971 (The check reports every error in a file, not only the first); recorded at the measured size",
+      "pr": 3971
+     },
+     {
+      "to": 191,
+      "why": "grew in #4015 (decode T from v and encode v: a typed JSON codec on py and ts); recorded at the measured size",
+      "pr": 4015
+     }
+    ]
    },
    "_method_route_ir": {
     "recorded": 153,
     "ceiling": 153,
     "raised": []
+   },
+   "_lower_provide._lower_control_stmt": {
+    "recorded": 150,
+    "ceiling": 166,
+    "raised": [
+     {
+      "to": 166,
+      "why": "grew in #3769 (lang: register a bracket under an if arm in a provide method (slice 1 of #3339)); recorded at the measured size",
+      "pr": 3769
+     }
+    ]
    }
   },
   "backends/python/emit.py": {
    "emit": {
     "recorded": 591,
-    "ceiling": 591,
-    "raised": []
+    "ceiling": 709,
+    "raised": [
+     {
+      "to": 592,
+      "why": "grew in #3800 (python emitter: write a long chain of any operators flat, keep emit off the recursion limit); recorded at the measured size",
+      "pr": 3800
+     },
+     {
+      "to": 696,
+      "why": "grew in #3957 (Bound the memory one call into a running session may build (#3426)); recorded at the measured size",
+      "pr": 3957
+     },
+     {
+      "to": 699,
+      "why": "grew in #4015 (decode T from v and encode v: a typed JSON codec on py and ts); recorded at the measured size",
+      "pr": 4015
+     },
+     {
+      "to": 709,
+      "why": "grew in #4004 (indexOf takes an optional start index on Str and List, on every tier); recorded at the measured size",
+      "pr": 4004
+     }
+    ]
    },
    "_ComponentEmitter._expr": {
     "recorded": 462,
-    "ceiling": 462,
-    "raised": []
+    "ceiling": 479,
+    "raised": [
+     {
+      "to": 479,
+      "why": "grew in #3970 (start an async call without awaiting it, #3968): the `start` node arm",
+      "pr": 3970
+     }
+    ]
    },
    "_expr": {
     "recorded": 236,
@@ -116,8 +265,29 @@
    },
    "_render_builtin": {
     "recorded": 173,
-    "ceiling": 173,
-    "raised": []
+    "ceiling": 198,
+    "raised": [
+     {
+      "to": 181,
+      "why": "grew in #3957 (Bound the memory one call into a running session may build (#3426)); recorded at the measured size",
+      "pr": 3957
+     },
+     {
+      "to": 191,
+      "why": "grew in #4023 (A routed operation takes its body as Bytes and can answer raw bytes); recorded at the measured size",
+      "pr": 4023
+     },
+     {
+      "to": 195,
+      "why": "grew in #4004 (indexOf takes an optional start index on Str and List, on every tier); recorded at the measured size",
+      "pr": 4004
+     },
+     {
+      "to": 198,
+      "why": "grew in #3970 (start an async call without awaiting it, #3968): rows for the Task verbs",
+      "pr": 3970
+     }
+    ]
    },
    "_ComponentEmitter._method_step": {
     "recorded": 171,
@@ -131,8 +301,14 @@
    },
    "_ComponentEmitter.__init__": {
     "recorded": 158,
-    "ceiling": 158,
-    "raised": []
+    "ceiling": 161,
+    "raised": [
+     {
+      "to": 161,
+      "why": "grew in #3970 (start an async call without awaiting it, #3968): state for emitting a started call",
+      "pr": 3970
+     }
+    ]
    }
   },
   "backends/rust/emit.py": {
@@ -163,8 +339,14 @@
    },
    "_method_body_lines": {
     "recorded": 207,
-    "ceiling": 207,
-    "raised": []
+    "ceiling": 233,
+    "raised": [
+     {
+      "to": 233,
+      "why": "grew in #3769 (lang: register a bracket under an if arm in a provide method (slice 1 of #3339)); recorded at the measured size",
+      "pr": 3769
+     }
+    ]
    },
    "_emit_component_new": {
     "recorded": 205,
@@ -178,13 +360,30 @@
    },
    "_revl_timer_preamble": {
     "recorded": 177,
-    "ceiling": 177,
-    "raised": []
+    "ceiling": 196,
+    "raised": [
+     {
+      "to": 196,
+      "why": "grew in #3810 (runtime: rust and go clocks hold only live timers, bound the firing log, answer next_due); recorded at the measured size",
+      "pr": 3810
+     }
+    ]
    },
    "_v3_builtin": {
     "recorded": 172,
-    "ceiling": 172,
-    "raised": []
+    "ceiling": 178,
+    "raised": [
+     {
+      "to": 174,
+      "why": "grew in #4023 (A routed operation takes its body as Bytes and can answer raw bytes); recorded at the measured size",
+      "pr": 4023
+     },
+     {
+      "to": 178,
+      "why": "grew in #4004 (indexOf takes an optional start index on Str and List, on every tier); recorded at the measured size",
+      "pr": 4004
+     }
+    ]
    },
    "_emit_v3_lifecycle_tests": {
     "recorded": 171,
@@ -200,8 +399,14 @@
   "src/revl/parser.py": {
    "Parser.stmt": {
     "recorded": 371,
-    "ceiling": 371,
-    "raised": []
+    "ceiling": 376,
+    "raised": [
+     {
+      "to": 376,
+      "why": "grew in #3970 (start an async call without awaiting it, #3968): `let t = start <call>` and its refusal in an activation body",
+      "pr": 3970
+     }
+    ]
    },
    "Parser.extern_decl": {
     "recorded": 315,
@@ -225,8 +430,24 @@
    },
    "Parser._primary": {
     "recorded": 189,
-    "ceiling": 189,
-    "raised": []
+    "ceiling": 219,
+    "raised": [
+     {
+      "to": 190,
+      "why": "grew in #3950 (Lex template interpolations once, in place (#3398)); recorded at the measured size",
+      "pr": 3950
+     },
+     {
+      "to": 209,
+      "why": "grew in #4015 (decode T from v and encode v: a typed JSON codec on py and ts); recorded at the measured size",
+      "pr": 4015
+     },
+     {
+      "to": 219,
+      "why": "grew in #3970 (start an async call without awaiting it, #3968): the refusal of `start` outside a `let` initializer",
+      "pr": 3970
+     }
+    ]
    },
    "Parser.remote_row_decl": {
     "recorded": 187,
@@ -237,15 +458,37 @@
   "src/revl/__main__.py": {
    "_dispatch": {
     "recorded": 264,
-    "ceiling": 264,
-    "raised": []
+    "ceiling": 270,
+    "raised": [
+     {
+      "to": 267,
+      "why": "grew in #3826 (Admit a composition to goal audit through its rows; keep one #3532 refusal); recorded at the measured size",
+      "pr": 3826
+     },
+     {
+      "to": 270,
+      "why": "grew in #3939 (#3899: `revl split` reports a module split (closure, imports, collisions)); recorded at the measured size",
+      "pr": 3939
+     }
+    ]
    }
   },
   "src/revl/cli/audit.py": {
    "_run_audit": {
     "recorded": 502,
-    "ceiling": 502,
-    "raised": []
+    "ceiling": 523,
+    "raised": [
+     {
+      "to": 506,
+      "why": "grew in #3793 (audit --diff: gate on a replaced host body or moved ref pin) while still in __main__.py; #3841 moved it here unchanged; recorded at the measured size",
+      "pr": 3793
+     },
+     {
+      "to": 523,
+      "why": "grew in #3938 (#3851: `revl audit` carries the route table, in JSON and plain text) while still in __main__.py; #3841 moved it here unchanged; recorded at the measured size",
+      "pr": 3938
+     }
+    ]
    }
   },
   "backends/typescript/emit.py": {
@@ -266,8 +509,24 @@
    },
    "_ts_builtin": {
     "recorded": 174,
-    "ceiling": 174,
-    "raised": []
+    "ceiling": 190,
+    "raised": [
+     {
+      "to": 183,
+      "why": "grew in #4023 (A routed operation takes its body as Bytes and can answer raw bytes); recorded at the measured size",
+      "pr": 4023
+     },
+     {
+      "to": 187,
+      "why": "grew in #4004 (indexOf takes an optional start index on Str and List, on every tier); recorded at the measured size",
+      "pr": 4004
+     },
+     {
+      "to": 190,
+      "why": "grew in #3970 (start an async call without awaiting it, #3968): rows for the Task verbs",
+      "pr": 3970
+     }
+    ]
    },
    "_emit_ts_lifecycle_tests": {
     "recorded": 165,
@@ -283,8 +542,14 @@
   "backends/go/emit.py": {
    "_emit_v3_combined": {
     "recorded": 406,
-    "ceiling": 406,
-    "raised": []
+    "ceiling": 407,
+    "raised": [
+     {
+      "to": 407,
+      "why": "grew in #3884 (go emit: one _binop for the component and v3 expression renderers); recorded at the measured size",
+      "pr": 3884
+     }
+    ]
    },
    "_go_v3_expr": {
     "recorded": 389,
@@ -293,8 +558,14 @@
    },
    "_emit": {
     "recorded": 356,
-    "ceiling": 356,
-    "raised": []
+    "ceiling": 364,
+    "raised": [
+     {
+      "to": 364,
+      "why": "grew in #3884 (go emit: one _binop for the component and v3 expression renderers); recorded at the measured size",
+      "pr": 3884
+     }
+    ]
    },
    "_emit_component_step": {
     "recorded": 351,
@@ -303,8 +574,19 @@
    },
    "_expr": {
     "recorded": 340,
-    "ceiling": 340,
-    "raised": []
+    "ceiling": 361,
+    "raised": [
+     {
+      "to": 359,
+      "why": "grew in #3889 (go: emit functional record update); recorded at the measured size",
+      "pr": 3889
+     },
+     {
+      "to": 361,
+      "why": "grew in #3884 (go emit: one _binop for the component and v3 expression renderers); recorded at the measured size",
+      "pr": 3884
+     }
+    ]
    },
    "_emit_stc_lifecycle_tests": {
     "recorded": 234,
@@ -333,8 +615,19 @@
    },
    "_go_v3_builtin": {
     "recorded": 173,
-    "ceiling": 173,
-    "raised": []
+    "ceiling": 179,
+    "raised": [
+     {
+      "to": 175,
+      "why": "grew in #4023 (A routed operation takes its body as Bytes and can answer raw bytes); recorded at the measured size",
+      "pr": 4023
+     },
+     {
+      "to": 179,
+      "why": "grew in #4004 (indexOf takes an optional start index on Str and List, on every tier); recorded at the measured size",
+      "pr": 4004
+     }
+    ]
    },
    "_go_v3_stmt": {
     "recorded": 152,
@@ -365,8 +658,19 @@
    },
    "_stdlib_helper_source": {
     "recorded": 197,
-    "ceiling": 197,
-    "raised": []
+    "ceiling": 214,
+    "raised": [
+     {
+      "to": 201,
+      "why": "grew in #4024 (java tier: Bytes.length() returns the identity-text length instead of the byte count); recorded at the measured size",
+      "pr": 4024
+     },
+     {
+      "to": 214,
+      "why": "grew in #4004 (indexOf takes an optional start index on Str and List, on every tier); recorded at the measured size",
+      "pr": 4004
+     }
+    ]
    },
    "_emit_component": {
     "recorded": 166,
@@ -377,13 +681,50 @@
     "recorded": 161,
     "ceiling": 161,
     "raised": []
+   },
+   "_v3_builtin": {
+    "recorded": 150,
+    "ceiling": 155,
+    "raised": [
+     {
+      "to": 152,
+      "why": "grew in #4023 (A routed operation takes its body as Bytes and can answer raw bytes); recorded at the measured size",
+      "pr": 4023
+     },
+     {
+      "to": 155,
+      "why": "grew in #4004 (indexOf takes an optional start index on Str and List, on every tier); recorded at the measured size",
+      "pr": 4004
+     }
+    ]
    }
   },
   "src/revl/mcp/session.py": {
    "Session.__init__": {
     "recorded": 459,
-    "ceiling": 459,
-    "raised": []
+    "ceiling": 489,
+    "raised": [
+     {
+      "to": 465,
+      "why": "grew in #3865 (mcp: a served host body runs on the main thread, one call at a time); recorded at the measured size",
+      "pr": 3865
+     },
+     {
+      "to": 467,
+      "why": "grew in #3764 (admit: decide turns queued in one call against each other); recorded at the measured size",
+      "pr": 3764
+     },
+     {
+      "to": 484,
+      "why": "grew in #3957 (Bound the memory one call into a running session may build (#3426)); recorded at the measured size",
+      "pr": 3957
+     },
+     {
+      "to": 489,
+      "why": "grew in #3930 (serve --http: concurrent dispatch into a served session (#3813)); recorded at the measured size",
+      "pr": 3930
+     }
+    ]
    },
    "Session._mint_grant": {
     "recorded": 317,
@@ -399,13 +740,51 @@
     "recorded": 172,
     "ceiling": 172,
     "raised": []
+   },
+   "Session._cut_over": {
+    "recorded": 150,
+    "ceiling": 152,
+    "raised": [
+     {
+      "to": 152,
+      "why": "grew in #3797 (Session: public read-only module accessor for the loaded composition); recorded at the measured size",
+      "pr": 3797
+     }
+    ]
+   },
+   "Session.call": {
+    "recorded": 150,
+    "ceiling": 161,
+    "raised": [
+     {
+      "to": 161,
+      "why": "grew in #3957 (Bound the memory one call into a running session may build (#3426)); recorded at the measured size",
+      "pr": 3957
+     }
+    ]
    }
   },
   "src/revl/cli/parser.py": {
    "build_parser": {
     "recorded": 3097,
-    "ceiling": 3097,
-    "raised": []
+    "ceiling": 3126,
+    "raised": [
+     {
+      "to": 3117,
+      "why": "grew in #3939 (#3899: `revl split` reports a module split (closure, imports, collisions)); recorded at the measured size",
+      "pr": 3939
+     },
+     {
+      "to": 3120,
+      "why": "grew in #3937 (#3852: `revl attest BUNDLE` signs a staged bundle on the command surface); recorded at the measured size",
+      "pr": 3937
+     },
+     {
+      "to": 3126,
+      "why": "grew in #3910 (deploy: dry-run resolves map component names against --bundle or SOURCE args; say when unchecked (#3857)); recorded at the measured size",
+      "pr": 3910
+     }
+    ]
    }
   },
   "src/revl/placement.py": {
