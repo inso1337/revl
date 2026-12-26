@@ -15,7 +15,8 @@ carried file must cost nobody anything. Both halves of that are tested too.
 Most tests drive a SYNTHETIC repository, so they are about the mechanism. The
 last group runs against the real baseline and the real merge commits, and
 breaks the real entries the way they were actually broken: #1320's wrong
-inventory, #1305's stale STRANDED.
+inventory, and a stale STRANDED claim (#1305's, re-enacted on #1320 once
+#1305's files had all drifted).
 """
 from __future__ import annotations
 
@@ -547,19 +548,24 @@ def test_the_real_1320_inventory_error_is_caught(real_pins):
 
 
 @real
-def test_the_real_1305_stale_stranded_claim_is_caught(real_pins):
-    raw = copy.deepcopy(_REAL["1305"])
+def test_the_real_1320_stale_stranded_claim_is_caught(real_pins):
+    """The stale-STRANDED shape, on a real merge whose files are still on
+    disk. #1305 carried this witness until every file its merge added had
+    drifted (later tickets edit them too), which left the byte-identical
+    annotation with nothing left to fire on; #1320 still has byte-identical
+    files, so both halves of the check stay visible there."""
+    raw = copy.deepcopy(_REAL["1320"])
     raw = {"merge": raw["merge"], "verdict": "STRANDED",
            "added": raw["added"], "absent": list(raw["added"]),
-           "note": "merged into agent/1198-private-peer-pool. STRANDED: its "
+           "note": "merged into agent/1195-ui-taint-classes. STRANDED: its "
                    "files are absent from main."}
-    problems, _ = _check_real("1305", raw, real_pins)
+    problems, _ = _check_real("1320", raw, real_pins)
     # Which of the merge's files are still byte-identical on disk is decided by
     # git here, not by the module under test, and not pinned to one file name:
-    # a later change to any one of them (#1534 edits pool_receipt.py) must not
-    # redden this. Every present file is flagged; only the identical ones say so.
+    # a later change to any one of them must not redden this. Every present
+    # file is flagged; only the identical ones say so.
     identical = {p for p in raw["added"] if _same_as_at(p, raw["merge"])}
-    assert identical, ("no file the 1305 merge added is still byte-identical "
+    assert identical, ("no file the 1320 merge added is still byte-identical "
                        "on disk, so this test cannot see the annotation")
     for path in raw["added"]:
         assert any(f"{path} is absent, and it is PRESENT" in p
