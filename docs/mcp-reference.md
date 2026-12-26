@@ -383,7 +383,7 @@ answering compiler's identity beside it. Under `revl mcp proxy` the `initialize`
 |---|---|---|---|
 | `revl_check` | yes | no | - (source) |
 | `revl_apply_repair` | yes | no | `repairId` |
-| `revl_admit` | yes | no | `manifest` (source) |
+| `revl_admit` | yes | no | - (source) |
 | `revl_plan` | yes | no | - (source) |
 | `revl_ship` | no | yes | - (source) |
 | `revl_deploy` | no | yes | `placement` |
@@ -483,8 +483,8 @@ first `approvalRequired`:
   raised it (the ones at the new class the old reach did not have) and a
   `message`. A class that stays the same or falls is not warned about.
 
-`revl_admit` and `revl_plan` measure the diff against `manifest` (`revl_plan`
-falls back to the loaded session); `revl_swap` and `revl_edit` measure it
+`revl_admit` and `revl_plan` measure the diff against `manifest` (both fall
+back to the loaded session, issue #4396); `revl_swap` and `revl_edit` measure it
 against the running composition. The report reads the same class map the
 per-call decision reads, so the two cannot disagree, and it is computed whether
 or not an approval policy is on.
@@ -759,11 +759,14 @@ store.
 
 Check a candidate against a RUNNING composition (the admission gate): ambient
 services are in scope, G2/G3 span both, and interface drift is refused. Use
-before hot-swapping generated code into a live system.
+before hot-swapping generated code into a live system. Defaults to the
+composition the server has loaded, as `revl_plan` does, so the running IR is
+not re-sent to admit against it (issue #4396).
 
 - Inputs: `source` / `files` / `modules`; `manifest` (the compiled IR of the
-  running composition, required); `replacing` (components withdrawn in this
-  admission).
+  running composition; omit to admit against the loaded session, and with no
+  session loaded and no `manifest`, a `usage` refusal); `replacing` (components
+  withdrawn in this admission).
 
 ### `revl_plan`
 
