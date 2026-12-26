@@ -6027,7 +6027,8 @@ def _resolve_call(module: Any, services: dict, call: dict) -> Optional[Callable]
 
 
 def replay_descriptors(module: Any, wal_path: str, descriptors: list, *,
-                       services: Optional[dict] = None) -> dict:
+                       services: Optional[dict] = None,
+                       errors: Optional[dict] = None) -> dict:
     """Re-issue open WAL discharge descriptors in a fresh process.
 
     `module` is the composition's emitted module, loaded without activating it;
@@ -6042,7 +6043,9 @@ def replay_descriptors(module: Any, wal_path: str, descriptors: list, *,
     (a non-idempotent inverse a previous attempt had already fenced), `settled`
     (a discharge or `aborted` record already names it), `unresolved` (the call
     names no host body here, or its arguments were not captured at
-    registration), or `stranded` (an E-Stop is in force, so nothing runs)."""
+    registration), or `stranded` (an E-Stop is in force, so nothing runs).
+    `errors`, when given, is filled with `{seq: "Type: message"}` for each
+    `failed` call — its residue record's scrubbed error (issue #4293)."""
     services = dict(services or {})
     settled, fenced = _settled_seqs(wal_path)
     wal = _replay_wal_module().WriteAheadLog(wal_path).open()
@@ -6105,6 +6108,15 @@ def replay_descriptors(module: Any, wal_path: str, descriptors: list, *,
         ran = sorted(seq for seq, state in outcome.items() if state == "ran")
         if ran:
             wal.record_aborted(ran)
+        if errors is not None:
+            for record in frame.compensation_residue:
+                seq = record.get("seq")
+                if outcome.get(seq) != "failed":
+                    continue
+                error = record.get("error") or {}
+                said = error.get("message") or ""
+                errors[seq] = (f"{error.get('type')}: {said}"
+                               if error.get("type") else said)
     finally:
         wal.close()
     return outcome
