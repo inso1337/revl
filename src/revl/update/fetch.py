@@ -466,7 +466,9 @@ def stage_release(release: ResolvedRelease, *, home_dir: str | os.PathLike | Non
         if final.exists():
             existing = _read_provenance(final)
             reused = _staged(final, existing)
-            if (existing.get("artifact", {}).get("sha256") == actual
+            existing_artifact = existing.get("artifact")
+            if (isinstance(existing_artifact, dict)
+                    and existing_artifact.get("sha256") == actual
                     and staged_artifact_intact(reused)
                     and staged_intact(reused)):
                 shutil.rmtree(work, ignore_errors=True)
@@ -497,7 +499,15 @@ def _read_provenance(directory: Path) -> dict:
 def _staged(directory: Path, provenance: dict) -> StagedRelease:
     source_root = directory / "source"
     files = _rvl_files(source_root)
-    artifact = provenance.get("artifact") or {}
+    # P4-UPD-005 (#4470): a provenance whose "artifact" is not an object —
+    # a hand-edited or corrupted staging directory — crashed here with a raw
+    # AttributeError that find_staged does not catch (it catches UpdateError
+    # only), taking down the whole listing. Type-check it the way
+    # "signature" is checked below; an absent or malformed artifact reads as
+    # empty, which every intact check already fails closed on.
+    artifact = provenance.get("artifact")
+    if not isinstance(artifact, dict):
+        artifact = {}
     return StagedRelease(
         project=str(provenance.get("project", "")),
         version=str(provenance.get("version", "")),
