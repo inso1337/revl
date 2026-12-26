@@ -332,7 +332,20 @@ def _run_policy(args) -> int:
     # passed in, so revl.policy never imports the runtime)
     recompute_producer = None
     if recompute:
-        from .evidence_recompute import recompute_component as recompute_producer  # noqa: PLC0415
+        from .evidence_recompute import recompute_component as _recompute  # noqa: PLC0415
+        # issue #4408 (PERF-59): the inverse round-trip runs the WHOLE
+        # composition and recompute_ir maps that same IR under every component
+        # name, so an unhoisted producer re-ran it once per component. Run it
+        # once here, on the same IR object the producer would receive, and
+        # bind it in; a runtime gap degrades to "no dossier", never a crash.
+        try:
+            from . import fault as _fault  # noqa: PLC0415
+            recompute_roundtrip = _fault.roundtrip_dossier(ir)
+        except (ModuleNotFoundError, ImportError):
+            recompute_roundtrip = None
+        import functools  # noqa: PLC0415
+        recompute_producer = functools.partial(
+            _recompute, roundtrip_dossier=recompute_roundtrip)
 
     result = explain(policy, audit, mcp_components, evidence=evidence,
                      origins=origins, trusted_publishers=trusted, key=key,
