@@ -44,6 +44,7 @@ from ..gate import _ir_referenced_names
 from ..holes import collect as collect_holes
 from ..holes import summarize as summarize_holes
 from ..plain import plain as _plain_sentence
+from ..recovery import _has_redacted_arg
 from ..refusal import refusals
 from ..taint import REDACTED_SECRET
 from ..typecheck import compatible
@@ -11887,6 +11888,19 @@ class Session:
                 # REPL to re-evaluate it in, so it is reported, not guessed at
                 replayed.append({**item, "error": "not replayable from a session "
                                                   "— this step came from a REPL line"})
+                continue
+            if _has_redacted_arg(item):
+                # item 256 Slice 3, the same refusal `revl recover` makes
+                # (recovery._has_redacted_arg): a `Secret[T]` argument never
+                # reached the record, so re-invoking the call would hand the
+                # service the placeholder in place of the value. The step is
+                # reported not replayable, with the reason, and nothing is
+                # called.
+                replayed.append({**item, "error": "not replayable — an argument "
+                                                  "was declared `Secret[T]` and is "
+                                                  "redacted in the record, so the "
+                                                  "call cannot be re-issued — not "
+                                                  "attempted"})
                 continue
             outcome = {"key": item["key"], "method": item["method"],
                        "args": item["args"]}
