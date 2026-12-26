@@ -549,6 +549,9 @@ def _classify(e: RevlError) -> str:
             # issue #1813: a module fn and an extern fn of one name
             or ("is already declared as an extern on line " in m)
             or ("is already declared as a function on line " in m)
+            # issue #4450: two module fns of one name in ONE file — the terse
+            # message; the cross-file case names both paths and stays a LEFT OUT
+            or (m.startswith("duplicate function `") and m.endswith("`"))
             or "is bound here and called in this body" in m
             or "is already bound in" in m
             or "(G6)" in m):
