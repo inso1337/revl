@@ -13753,6 +13753,33 @@ fn fn_extern_scan(ts: List[Token]) -> Verd {
   return no_verd()
 }
 
+// Issue #4450. The reference's `_lower_fns` name scan refuses a second
+// top-level `fn` of one name in the SAME file with the terse
+// `duplicate function `name`` at the second declaration's line; the cross-file
+// case names both absolute paths (`_duplicate_symbol_message`) and stays a
+// LEFT OUT for this single-source gate, as the extern duplicate already is.
+// First duplicate in declaration order, plain `fn`s only: an `extern` of the
+// same name is `fn_extern_scan`'s G6, not this scan's.
+fn dup_fn_scan(ts: List[Token]) -> Verd {
+  let ds = top_fns(ts)
+  var i = 0
+  while (i < ds.length()) {
+    let f = ds[i]
+    if (!f.ext) {
+      var j = 0
+      while (j < i) {
+        let e = ds[j]
+        if (!e.ext && e.name == f.name) {
+          return mk_verd(tagged("G6", "duplicate function `".concat(f.name).concat("`")), f.line)
+        }
+        j += 1
+      }
+    }
+    i += 1
+  }
+  return no_verd()
+}
+
 // ================================================== `verified` in a method
 //
 // Issue #1897. A provide method may mark a WITNESSED effect `verified`: its
@@ -23360,6 +23387,12 @@ fn collect_nonlink(ts: List[Token], pg: Prog, hands: List[MHand],
   // validations above and ahead of the fn binding discipline below.
   let vtv = verified_totality_refusal(pg)
   if (vtv.v != "") { return { done: true, refs: [vtv] } }
+  // issue #4450: `_lower_fns` runs its name scan after `_check_verified_totality`
+  // and before any body is lowered, and the duplicate ABORTS — the reference
+  // raises it before the collect-all sink holds anything — so this phase
+  // returns alone, ahead of the fn binding discipline below.
+  let dfnv = dup_fn_scan(ts)
+  if (dfnv.v != "") { return { done: true, refs: [dfnv] } }
   // the module-`fn` BINDING DISCIPLINE (item 391): `_lower_fns` walks every `fn`
   // body before `_lower_externs` and raises on the first scope violation, so the
   // phase sits here — after the declared-type validation and ahead of the extern

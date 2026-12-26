@@ -16247,6 +16247,26 @@ fn fn_extern_scan(ts: &[Token]) -> Verd {
     return no_verd();
 }
 
+fn dup_fn_scan(ts: &[Token]) -> Verd {
+    let ds = top_fns(ts);
+    let mut i = 0i64;
+    while (i < ds.revl_length()) {
+        let f = (ds)[(i) as usize].clone();
+        if (!f.ext) {
+            let mut j = 0i64;
+            while (j < i) {
+                let e = (ds)[(j) as usize].clone();
+                if ((!e.ext) && (e.name == f.name)) {
+                    return mk_verd(tagged("G6", &((String::from("duplicate function `").revl_concat(&f.name)).revl_concat("`"))), f.line);
+                }
+                j = (j).checked_add(1i64).expect("revl: Int overflow");
+            }
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return no_verd();
+}
+
 fn verified_after_msg(found: &str) -> String {
     return (String::from("expected `effect` after `verified`, found '").revl_concat(&found)).revl_concat("'");
 }
@@ -24432,6 +24452,10 @@ fn collect_nonlink(ts: Vec<Token>, pg: Prog, hands: &[MHand], wrefs: &[Verd], am
     let vtv = verified_totality_refusal(pg.clone());
     if (vtv.v != "") {
         return NoLink { done: true, refs: vec![vtv.clone()] };
+    }
+    let dfnv = dup_fn_scan(&ts);
+    if (dfnv.v != "") {
+        return NoLink { done: true, refs: vec![dfnv.clone()] };
     }
     let fbv = fb_refusal_at(ts.clone(), 0i64, nr_binds(&ts, gtys.clone()), al.clone());
     if (fbv.v != "") {
