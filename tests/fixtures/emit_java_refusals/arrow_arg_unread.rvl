@@ -1,0 +1,7 @@
+// An arrow handed to a parameter the body never reads. The argument is still
+// an arrow in value position, read or not.
+fn kept(a: Int) -> Int {
+  let inc = (n: Int) => n + 1
+  let keep = (n, unused) => n
+  return keep(a, inc)
+}
