@@ -163,7 +163,13 @@ class LspServer:
                                       {"uri": uri, "diagnostics": []})]
 
     def _publish(self, uri: str | None) -> dict:
-        diagnostics = compute_diagnostics(self._documents.get(uri, ""), _filename(uri))
+        # P4-LSP-001 (#4470): the compile under this call used to receive
+        # `_filename(uri)` — the client-controlled path — and compile_source's
+        # export-rule path stats it (`export_area.exported` -> os.path.isfile),
+        # a file-existence oracle for the client. The placeholder default is
+        # compiled under instead; no LSP output embeds the filename (diagnostic
+        # messages come from `classify(error)`, which carries no file name).
+        diagnostics = compute_diagnostics(self._documents.get(uri, ""))
         return protocol.notification("textDocument/publishDiagnostics",
                                      {"uri": uri, "diagnostics": diagnostics})
 
@@ -213,7 +219,9 @@ class LspServer:
         given = _dict(params.get("range"))
         lsp_range = {"start": _position_dict(given.get("start")),
                      "end": _position_dict(given.get("end"))}
-        return compute_code_actions(self._documents[uri], uri, lsp_range, _filename(uri))
+        # Same placeholder as `_publish`: compute_code_actions re-runs
+        # compute_diagnostics, so it reaches compile_source too (P4-LSP-001).
+        return compute_code_actions(self._documents[uri], uri, lsp_range)
 
 
 def _locate(params: dict) -> tuple[str | None, Position]:
@@ -259,8 +267,15 @@ def _request_id(value):
 
 
 def _filename(uri: str | None) -> str:
-    """A display filename for the checker from a `file://` URI. The name only
-    reaches diagnostic text, never the disk, so a best-effort strip is fine."""
+    """A display filename for the parser and lexer from a `file://` URI.
+
+    Only the non-compiling analysis entry points (hover, definition, symbols,
+    references, completion) receive this name — they never reach the disk with
+    it. The two entry points that DO compile (`_publish` and `_code_action`,
+    via `compute_diagnostics` -> `compile_source`) pass the placeholder
+    default instead: compile_source's export-rule path stats the filename
+    (P4-LSP-001, #4470), so a client-controlled name must never reach it.
+    """
     if not isinstance(uri, str) or not uri:
         return "<lsp>.rvl"
     return uri[len("file://"):] if uri.startswith("file://") else uri
