@@ -2773,11 +2773,12 @@ class Parser:
                      if toks is None else toks)
         self._source = source
         # issue #1952: the lexer drops `//` comments, so the raw text is kept
-        # (already split into lines, so a file with many operations is scanned
-        # once, not once per operation) to recover the comment block directly
-        # above a service operation (the IR `doc` key). `_doc_above` maps a
-        # token line back into these lines via `line_offset`.
-        self._src_lines = source.split("\n")
+        # (split lazily on first use, so a Parser that never calls `_doc_above`
+        # — the common case — pays no split cost; issue #4372) to recover the
+        # comment block directly above a service operation (the IR `doc` key).
+        # `_doc_above` maps a token line back into these lines via `line_offset`.
+        self._src_lines: list[str] | None = None
+        self._source_for_lines = source
         self._line_offset = line_offset
         self.pos = 0
         # issue #2197: set when an `isolate` names a realm placeholder; the
@@ -2933,6 +2934,8 @@ class Parser:
         also refuses a block above a PREVIOUS member sharing the operation's
         line); the bound is what states the rule in the reader's terms.
         """
+        if self._src_lines is None:
+            self._src_lines = self._source_for_lines.split("\n")
         lines = self._src_lines
         idx = line - 1 - self._line_offset
         if idx <= 0 or idx > len(lines):
