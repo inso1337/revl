@@ -104,7 +104,23 @@ def test_a_clean_check_passes_all_nine_guarantees():
     assert {g["status"] for g in check["guarantees"]} == {"pass"}
     assert check["summary"] == {"pass": 9, "fail": 0, "unchecked": 0}
     assert check["admissible"] is True
-    assert all(g["guarantee"] for g in check["guarantees"])
+    # issue #2847: a pass is the default, so a passing row says only its code
+    # and status; the sentence is for a guarantee that fails or is unchecked
+    assert all(set(g) == {"code", "status"} for g in check["guarantees"])
+
+def test_a_failing_guarantee_keeps_its_full_sentence_and_repair():
+    """The terse pass shape must not cost a caller what it needs to fix a
+    refusal: the failing row carries the guarantee sentence, the fix and the
+    failure records, and every unchecked row its sentence (issue #2847)."""
+    from revl.diagnostics import GUARANTEES
+    result = _call("revl_check", {"source": TWO_PROVIDERS})
+    rows = {g["code"]: g for g in result["selfCheck"]["guarantees"]}
+    assert rows["G2"]["guarantee"] == GUARANTEES["G2"]
+    assert rows["G2"]["fix"]
+    assert rows["G2"]["failures"][0]["message"]
+    for code, row in rows.items():
+        if row["status"] == "unchecked":
+            assert row["guarantee"] == GUARANTEES[code], code
 
 
 def test_a_refusal_fails_its_guarantee_with_the_code_and_fix():

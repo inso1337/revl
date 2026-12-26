@@ -8367,7 +8367,10 @@ def handle(message: dict) -> dict | None:
                        payload)
         payload = _ambient.stamp(payload, state)
         result = {
-            "content": [{"type": "text", "text": json.dumps(_actionable_first(payload), indent=2)}],
+            # issue #2847: compact, because nothing reads the whitespace and
+            # an indented answer is about a third larger for the model to read
+            "content": [{"type": "text", "text": json.dumps(
+                _actionable_first(payload), separators=(",", ":"))}],
             "isError": not payload.get("ok", False),
             "structuredContent": payload,
         }
