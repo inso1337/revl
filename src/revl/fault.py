@@ -1194,14 +1194,17 @@ def _classify_once(code, output: str, crash: str | None, proof: dict) -> tuple:
         return ("residue", "the runner's teardown proof reported RESIDUE-LEFT")
     if code == 3:
         return ("toolchain", _first_error_line(output) or "runtime not available")
-    if code == 0 and proof.get("noResidue"):
+    # the sweep arms the failure itself, so a run that is nonzero only because a
+    # component FAILED (issue #4128) still completed its residue proof
+    if (code == 0 or proof.get("componentsFailed")) and proof.get("noResidue"):
         return ("clean", "")
     return ("gap", _first_error_line(output)
             or f"the --once runner exited {code} without a residue proof")
 
 
 _LOAD_HEADER = "== load composition"
-_RUNNER_EPILOGUE = re.compile(r"^error: the \w+ composition ")
+_RUNNER_EPILOGUE = re.compile(
+    r"^error: (the \w+ composition |component\(s\) FAILED: )")
 
 
 def _host_lines(output: str) -> list:

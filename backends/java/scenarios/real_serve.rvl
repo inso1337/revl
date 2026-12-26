@@ -1,0 +1,19 @@
+// One served key and its consumer: backends/java/test_real_runner_serve_java.py
+// (issue #1581). `at` traps on an index outside its list.
+service S {
+  fn bump(x: Int) -> Int
+  fn at(i: Int) -> Int
+}
+component P provides s: S {
+  provide s {
+    fn bump(x) { return x + 1 }
+    fn at(i) {
+      let xs = [10, 20]
+      return xs[i]
+    }
+  }
+}
+service Ops { fn run(x: Int) -> Int }
+component C requires s: S provides ops: Ops {
+  provide ops { fn run(x) { return s.bump(x) * 10 } }
+}
