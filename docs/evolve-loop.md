@@ -351,3 +351,16 @@ one is asked for and *what* bounded input it is handed.
    process; a cross-tier `Evolve` service reaches it as a bridge proxy exactly
    as `docs/gate-as-a-service.md` describes, and inherits the same
    deadline/withdrawal bound.
+5. **No unreliable-evaluation stop yet; a frozen budget and a reject floor if
+   one is added.** Today the loop stops only on an admit or on budget
+   exhaustion; it never concludes that the evaluation itself is unreliable. If
+   a later slice adds such a verdict (an early give-up that blames the gate's
+   evaluation rather than the candidate), two rules hold, from the EvoOntology
+   assessment of 2026-10-12 (arXiv 2609.15779). First, the retry budget is
+   frozen before the run starts, as `budget` and `max_rounds` already are, and
+   is never raised or reset mid-run. Second, the loop may stop with that
+   verdict only after it has seen a minimum number of rejects, also fixed
+   before the run. Without that floor a loop can call its evaluation
+   unreliable after one bad sample and skip the gate. The acceptance test that
+   ships with such a verdict: a run that has seen fewer than the minimum
+   rejects cannot stop on it.
