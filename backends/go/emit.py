@@ -2069,6 +2069,17 @@ def _format(template: str, args: list[str], arg_types: list | None = None) -> st
     i = 0
     while i < len(template):
         c = template[i]
+        if c == "$" and i + 1 < len(template) and template[i + 1] == "$":
+            # A4 (issue #4349): the frontend escapes a literal `$` as `$$` in
+            # a format template. Emit one literal dollar and skip both chars
+            # BEFORE the `$N` scan — otherwise the second `$` starts a
+            # phantom placeholder that eats the following digits and an
+            # argument (`cost: $$9.99 for $0` rendered `cost: $%v.99 for %v`
+            # with one argument for two verbs).
+            out.append("$")
+            text.append("$")
+            i += 2
+            continue
         if c == "$" and i + 1 < len(template) and template[i + 1].isdigit():
             j = i + 1
             while j < len(template) and template[j].isdigit():
