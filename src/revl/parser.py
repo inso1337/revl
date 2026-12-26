@@ -3138,10 +3138,25 @@ class Parser:
         templates are what consume backticks. A stray close needs the real
         close to be somewhere further on, so with nothing further on the close
         cannot have been stray: the only source that fits is a template left
-        unterminated, and the lexer refuses that before the parser runs."""
-        for tok in self.toks[index + 1:]:
-            if tok.kind == "template":
-                return tok.line
+        unterminated, and the lexer refuses that before the parser runs.
+
+        PERF-21 (issue #4371): the next-template-line index is precomputed
+        once in a reverse pass and cached on the instance, instead of slicing
+        `self.toks[index + 1:]` (an O(n) copy) and scanning per suspect —
+        O(n·k) worst case on the parse-failure path.
+        """
+        lines = getattr(self, "_next_template_lines", None)
+        if lines is None:
+            n = len(self.toks)
+            lines = [None] * (n + 1)
+            next_line = None
+            for i in range(n - 1, -1, -1):
+                if self.toks[i].kind == "template":
+                    next_line = self.toks[i].line
+                lines[i] = next_line
+            self._next_template_lines = lines
+        if index + 1 < len(lines):
+            return lines[index + 1]
         return None
 
     def _parse_program(self) -> Program:
