@@ -29,9 +29,11 @@ transport later carries a per-caller token (item 39), the same registry maps
 each token to its operator with no change here.
 
 Back-compatible. With **no** profile configured, ``session.operator`` is None
-and every verb is ungated — today's root-over-transport, unchanged. The profile
-is opt-in, for networked / multi-operator use; it is the pre-networking
-safeguard, not a new default.
+and every verb is ungated (today's root-over-transport, unchanged), EXCEPT the
+``FAIL_CLOSED_VERBS`` (issue #4826: fork and restore), which are refused with a
+clear reason rather than run ungated, because they boot a fresh session whose
+former-realm memory starts empty. The profile is opt-in, for networked /
+multi-operator use; it is the pre-networking safeguard, not a new default.
 """
 
 from __future__ import annotations
@@ -183,6 +185,19 @@ TOOL_VERB = {
     "revl_step_back": "replay",
     "revl_replay_forward": "replay",
 }
+
+#: issue #4826: the verbs that require an operator decision EVEN WHEN NO
+#: operator profile is bound. `decide` refuses these with a clear reason
+#: instead of returning `gated=False` when `session.operator` is None: the
+#: fail-closed default. Both boot a fresh session whose former-realm memory
+#: starts empty (a fork branch via `Session()` + `restore`, a restore via
+#: `persist.restore` -> `Session.load` -> `_boot`), so an ungated call mints a
+#: continuation that has forgotten every realm a withdrawn component was last
+#: admitted in: the G9 realm-shrink bypass (#2586 case 2 across a fork/restore
+#: boot). With a profile bound the ordinary grant flow is unchanged: a
+#: `may fork on ...` / `may restore on ...` grant authorizes exactly as
+#: before; only the no-profile case changes, from ungated to refused.
+FAIL_CLOSED_VERBS = frozenset({"fork", "restore"})
 
 # ---------------------------------------------------------- composed verbs
 #
@@ -1725,7 +1740,27 @@ def decide(session, tool_name: str, arguments: dict, *,
             verb = COMPOSED_TOOL_VERB[tool_name]
             arguments = swap_arguments(tool_name, arguments)
     operator = getattr(session, "operator", None)
-    if verb is None or operator is None:
+    if verb is None:
+        return Decision(gated=False)
+    if operator is None:
+        # issue #4826: fork and restore are FAIL-CLOSED. Both boot a fresh
+        # session (a fork branch, a restored composition) whose former-realm
+        # memory starts empty, so an ungated call lets any authenticated
+        # caller mint a continuation that has forgotten every realm a
+        # withdrawn component was last admitted in: the G9 realm-shrink
+        # bypass. With no profile bound there is no operator to decide, so
+        # the call is refused with the remedy rather than run ungated; the
+        # safe direction for G9 is over-refusal, never under-remembrance.
+        if verb in FAIL_CLOSED_VERBS:
+            return Decision(
+                gated=True, allowed=False, verb=verb,
+                message=(
+                    f"{tool_name} requires an operator decision, but no "
+                    f"operator profile is bound to this session (issue #4826, "
+                    f"fail-closed). Bind one at serve time: `revl mcp serve "
+                    f"--operator-profile FILE [--operator TOKEN]`, holding a "
+                    f"`may {verb} on ...` grant, then retry. The running "
+                    f"composition is untouched"))
         return Decision(gated=False)
 
     # Cold load (roadmap item 300): ungated ONLY while it is not yet a
