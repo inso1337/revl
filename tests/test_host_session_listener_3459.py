@@ -344,3 +344,70 @@ def test_the_dispatcher_refuses_a_fork_through_the_hatch_too():
     payload = answer["result"]["structuredContent"]
     assert answer["result"]["isError"] is True
     assert payload["code"] == "HOST_NO_FORK", payload
+
+
+class _RecordingServer:
+    """A stub server module for the dispatcher (issue #4827): every `handle`
+    call is recorded, so a test can assert a verb was NOT executed. Verb
+    resolution and the refusal payload delegate to the real server module, so
+    the dispatcher under test sees the same names and codes as in production."""
+
+    def __init__(self):
+        self.handled = []
+
+    def _called_verb(self, name, arguments):
+        return server._called_verb(name, arguments)
+
+    def _session_error(self, message, **kwargs):
+        return server._session_error(message, **kwargs)
+
+    def handle(self, message):
+        self.handled.append(message)
+        return {"jsonrpc": "2.0", "id": message.get("id"),
+                "result": {"executed": message["params"]["name"]}}
+
+
+#: the arguments each verb takes in the dispatcher tests below
+_VERB_ARGS = {"revl_fork": {"at": -1}, "revl_fork_confirm": {"hash": "x"},
+              "revl_check": {"source": "x"}}
+
+
+def _tools_call(verb, hatch):
+    """The params of a tools/call naming `verb`, directly or through the
+    `revl_verbs` hatch (a hatch call answers as the verb it names)."""
+    arguments = _VERB_ARGS[verb]
+    if hatch:
+        return {"name": "revl_verbs",
+                "arguments": {"name": verb, "args": arguments}}
+    return {"name": verb, "arguments": arguments}
+
+
+@pytest.mark.parametrize("verb", sorted(HOST_REFUSED_TOOLS))
+@pytest.mark.parametrize("hatch", [False, True], ids=["direct", "hatch"])
+def test_an_idless_fork_call_is_refused_and_not_dispatched(verb, hatch):
+    """Issue #4827: an id-less tools/call (a JSON-RPC notification) naming a
+    refused verb must be dropped, not dispatched. `_refusal` used to return
+    None for id-less messages, so `handle` fell through to `server.handle`,
+    which EXECUTES the verb (`_call_tool`) and only then discards the response
+    at its own `request_id is None` check. A notification gets no response, so
+    the refusal is a drop, but a drop that does not dispatch."""
+    stub = _RecordingServer()
+    dispatcher = HostDispatcher(stub)
+    message = {"jsonrpc": "2.0", "method": "tools/call",
+               "params": _tools_call(verb, hatch)}
+    assert dispatcher.handle(message) is None, "a notification gets no response"
+    assert stub.handled == [], "the refused verb must not reach the server"
+
+
+@pytest.mark.parametrize("hatch", [False, True], ids=["direct", "hatch"])
+def test_an_idless_allowed_call_is_still_dispatched(hatch):
+    """Control against over-refusal (issue #4827): an id-less call naming an
+    ALLOWED verb is not refused and still reaches the server, which answers
+    the notification with None of its own."""
+    stub = _RecordingServer()
+    dispatcher = HostDispatcher(stub)
+    message = {"jsonrpc": "2.0", "method": "tools/call",
+               "params": _tools_call("revl_check", hatch)}
+    answer = dispatcher.handle(message)
+    assert answer is not None, "the stub answered, so the call was dispatched"
+    assert stub.handled == [message]

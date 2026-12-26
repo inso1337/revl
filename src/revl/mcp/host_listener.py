@@ -50,6 +50,17 @@ from .live_profile import DEFAULT_SETTLE_MS
 #: server's session to a branch the host does not hold.
 HOST_REFUSED_TOOLS = frozenset({"revl_fork", "revl_fork_confirm"})
 
+#: A refused id-less call (a JSON-RPC notification) is dropped, not dispatched.
+#: It must NOT fall through to the server's `handle`: the server executes the
+#: verb (`_call_tool`, server.py:8461) before its own `request_id is None`
+#: check discards the response (server.py:8507), so falling through would run
+#: a fork the host refused. A notification gets no response, so the refusal is
+#: a drop, but a drop that does not dispatch. On the shipped HTTP path
+#: `HttpTransport.process` already answers 202 for notifications before
+#: dispatch (http_transport.py:715-718); this sentinel covers direct and
+#: embedded use of `HostDispatcher`.
+_DROP_REFUSED_NOTIFICATION = object()
+
 
 class HostDispatcher(ServerDispatcher):
     """The compiler server's `handle`, without the fork verbs, run inside the
@@ -61,6 +72,8 @@ class HostDispatcher(ServerDispatcher):
 
     def handle(self, message: dict):
         refused = self._refusal(message)
+        if refused is _DROP_REFUSED_NOTIFICATION:
+            return None
         if refused is not None:
             return refused
         if self.around is None:
@@ -82,7 +95,9 @@ class HostDispatcher(ServerDispatcher):
             f"place with `revl_swap`, or ask the host to fork",
             refusal_code="HOST_NO_FORK")
         if message.get("id") is None:
-            return None
+            # a notification: no response to send, so the refusal is a drop
+            # that must not dispatch (issue #4827)
+            return _DROP_REFUSED_NOTIFICATION
         return {"jsonrpc": "2.0", "id": message["id"], "result": {
             "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
             "isError": True,
