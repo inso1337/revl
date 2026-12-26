@@ -1330,7 +1330,7 @@ class PeerRunner:
         window = _task_window(self.charter_record)
         issued = peer_pool._parse_iso(record["issued_at"])
         if issued is None \
-                or abs((received - issued).total_seconds()) > window:
+                or not (-peer_pool._CLOCK_SKEW_S <= (received - issued).total_seconds() <= window):
             return _refusal(
                 LINK_STALE_TASK,
                 f"the task was issued at {record['issued_at']} and this peer "

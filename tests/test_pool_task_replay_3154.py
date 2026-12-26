@@ -85,9 +85,34 @@ def test_the_window_is_the_charters_in_both_directions(tmp_path, clock):
     assert runner.handle(task_at(record, just_out, task_id="out"))["link"] \
         == pd.LINK_STALE_TASK
     # A task dated ahead of the peer's clock by more than the window is as
-    # suspect as an old one: the join check reads the distance both ways.
+    # suspect as an old one. Issue #4433 narrowed the future side to a small
+    # clock-skew tolerance; this case sits beyond both the tolerance and the
+    # window, so it is refused under either rule.
     ahead = NOW + timedelta(seconds=window + 1)
     assert runner.handle(task_at(record, ahead, task_id="ahead"))["link"] \
+        == pd.LINK_STALE_TASK
+
+
+def test_a_task_dated_in_the_future_beyond_clock_skew_is_refused(tmp_path,
+                                                                clock):
+    """Issue #4433: the old `abs()` check accepted a task dated up to a full
+    window in the FUTURE, doubling the replay window. The check is now
+    one-sided: a small clock-skew tolerance ahead of the peer's clock, the
+    charter's window behind it."""
+    _d, record, _r, _dir = base.pool_on_disk(tmp_path)
+    window = record["join_window_s"]
+    runner = base.peer_runner(tmp_path, record)
+    # Within the clock-skew tolerance: accepted.
+    skew_ok = NOW + timedelta(seconds=pp._CLOCK_SKEW_S - 1)
+    assert runner.handle(task_at(record, skew_ok, task_id="skew-ok"))["ok"]
+    # One second beyond the tolerance, still well within the window: refused.
+    # The old abs() check accepted this (abs(diff) <= window).
+    skew_out = NOW + timedelta(seconds=pp._CLOCK_SKEW_S + 1)
+    assert runner.handle(task_at(record, skew_out, task_id="skew-out"))["link"] \
+        == pd.LINK_STALE_TASK
+    # Half a window in the future: the old abs() accepted this too.
+    half_ahead = NOW + timedelta(seconds=window // 2)
+    assert runner.handle(task_at(record, half_ahead, task_id="half-ahead"))["link"] \
         == pd.LINK_STALE_TASK
 
 

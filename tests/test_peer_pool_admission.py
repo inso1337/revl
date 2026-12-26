@@ -293,6 +293,32 @@ def test_non_vacuity_counts():
     assert run_admit(record, control)["verdict"] == pp.ADMIT
 
 
+def test_a_join_dated_in_the_future_beyond_clock_skew_is_refused():
+    """Issue #4433: the old `abs()` check accepted a join dated up to a full
+    window in the FUTURE. The check is now one-sided: a small clock-skew
+    tolerance ahead of the reader's clock, the charter's window behind it."""
+    record = pp.sign_charter(make_charter(), OP_KEY)
+    window = record["join_window_s"]
+    now = pp._utc_now()
+    # Within the clock-skew tolerance: admitted.
+    skew_ok = make_join(record, issued_at=pp._iso(
+        now + timedelta(seconds=pp._CLOCK_SKEW_S - 1)), nonce="n-skew-ok")
+    assert run_admit(record, skew_ok, now=now)["verdict"] == pp.ADMIT
+    # One second beyond the tolerance, still well within the window: refused.
+    # The old abs() check accepted this (abs(diff) <= window).
+    skew_out = make_join(record, issued_at=pp._iso(
+        now + timedelta(seconds=pp._CLOCK_SKEW_S + 1)), nonce="n-skew-out")
+    receipt = run_admit(record, skew_out, now=now)
+    assert receipt["verdict"] == pp.REFUSE
+    assert receipt["link"] == pp.LINK_STALE_JOIN
+    # Half a window in the future: the old abs() accepted this too.
+    half_ahead = make_join(record, issued_at=pp._iso(
+        now + timedelta(seconds=window // 2)), nonce="n-half-ahead")
+    receipt = run_admit(record, half_ahead, now=now)
+    assert receipt["verdict"] == pp.REFUSE
+    assert receipt["link"] == pp.LINK_STALE_JOIN
+
+
 # ---------------------------------------------------------------------------
 # the refusals the corpus cannot reach: charter, authority, promotion
 # ---------------------------------------------------------------------------

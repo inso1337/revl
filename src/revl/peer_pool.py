@@ -287,6 +287,14 @@ LINK_IDENTITY_DOWNGRADE = "identity-downgrade"
 LINK_UNKNOWN_KEY = "unknown-key"
 LINK_REVOKED_KEY = "revoked-key"
 
+#: How far a record's ``issued_at`` may lie in the FUTURE and still pass the
+#: freshness check (issue #4433). The window bounds how old a record may be;
+#: this bounds how far ahead of the reader's clock it may sit. Without it, an
+#: ``abs()`` on the time difference accepts a record dated up to a full window
+#: in the future, doubling the replay window. Thirty seconds covers normal
+#: clock drift between peers without opening the door to pre-signed records.
+_CLOCK_SKEW_S = 30
+
 #: Every link this module can refuse on. A test asserts the set is exactly the
 #: links the code reaches, so a link cannot be added and left unreachable (which
 #: reads as a gate that exists) nor reached and left unnamed.
@@ -1443,7 +1451,7 @@ def admit(charter_record: Mapping[str, Any], join_record: Mapping[str, Any], *,
             f"of terms, not to a pool name", peer_id=claimed)
 
     issued = _parse_iso(join_record["issued_at"])
-    if issued is None or abs((when - issued).total_seconds()) > charter.join_window_s:
+    if issued is None or not (-_CLOCK_SKEW_S <= (when - issued).total_seconds() <= charter.join_window_s):
         return _refusal(
             LINK_STALE_JOIN,
             f"the join was issued at {join_record['issued_at']} and the "
