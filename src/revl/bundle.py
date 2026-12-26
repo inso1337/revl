@@ -671,7 +671,15 @@ def build_bundle(sources: list[str], out: str, *, backends=DEFAULT_BACKENDS,
     # verifier re-resolves it from its own install (item 410).
     host_files = _collect_host_files(ir, sources)
 
-    norm_ir = _canonical_ir(ir)
+    # The gate already produced the normalized spelling it hashed (PERF-66,
+    # issue #4415): reuse that document rather than normalizing a second copy
+    # of the same bytes, and reuse its hash below rather than hashing them
+    # again. Nothing between the gate run and the signature mutates this
+    # document — every consumer here reads it or deep-copies it first
+    # (`_emit_files`) — so the verdict's hash is the hash of what is written.
+    # The fallbacks keep the old path for a verdict that carries neither.
+    norm_ir = gate_verdict.hashed_ir if gate_verdict.hashed_ir is not None \
+        else _canonical_ir(ir)
     ir_text = _ir_text(norm_ir)
     manifest_text = _manifest_text(norm_ir)
 
@@ -754,7 +762,10 @@ def build_bundle(sources: list[str], out: str, *, backends=DEFAULT_BACKENDS,
         backend_records[backend] = {"files": recs}
 
     # attestation.json, the item-127 signed record, when a key is available.
-    composition_hash = attest.canonical_hash(norm_ir)
+    # The gate already hashed this exact document (issue #4415); hashing it
+    # again here would re-derive the same digest.
+    composition_hash = gate_verdict.composition_hash \
+        or attest.canonical_hash(norm_ir)
     attested = False
     try:
         key = attest.resolve_key(None, env=env)
