@@ -3403,6 +3403,28 @@ def _policy_refusal(policy, ir: dict) -> str | None:
     return render_report(policy, violations) if violations else None
 
 
+def _placement_tier_refusal(policy, ir: dict, placement_path: str) -> str | None:
+    """The `wasm tier required` decision for a `--placement` run (issue #2729,
+    slice 2): the first process placed on a tier with no physical confinement
+    is refused by name, before any process starts."""
+    from .placement import (_canonical_backend,  # noqa: PLC0415 - lazy
+                            _load_placement, expand_tiers)
+    from .wasm_confinement import tier_refusal  # noqa: PLC0415 - lazy
+    if policy is None or not getattr(policy, "wasm_tier_required", False):
+        return None
+    placement, problem = expand_tiers(
+        _load_placement(placement_path),
+        [c["name"] for c in ir.get("components") or []])
+    if problem:
+        return problem
+    for pconf in (placement.get("processes") or {}).values():
+        refusal = tier_refusal(
+            policy, _canonical_backend(str(pconf.get("backend", "py"))))
+        if refusal is not None:
+            return refusal
+    return None
+
+
 def _policy_check(policy):
     """The reload check for `--policy` under `--watch`: an edit that the policy
     refuses is rejected like any other bad edit, so the running generation is
@@ -3631,8 +3653,10 @@ def run_command(args, hold_once: bool = False) -> int:
             except RevlError as exc:
                 return _fail(str(exc), lifecycle.COMPILE)
             try:
-                refusal = _policy_refusal(_load_run_policy(args.policy),
-                                          placed_ir)
+                placed_policy = _load_run_policy(args.policy)
+                refusal = _policy_refusal(placed_policy, placed_ir) \
+                    or _placement_tier_refusal(placed_policy, placed_ir,
+                                               args.placement)
             except (RevlError, OSError) as exc:
                 return _fail(f"cannot apply policy: {exc}", lifecycle.CONFIG)
             if refusal is not None:
@@ -3678,6 +3702,12 @@ def run_command(args, hold_once: bool = False) -> int:
             refusal = _policy_refusal(run_policy, ir)
         except RevlError as exc:
             return _fail(f"cannot apply policy: {exc}", lifecycle.CONFIG)
+        if refusal is not None:
+            return _fail(refusal, lifecycle.ADMISSION)
+        # issue #2729, slice 2: `wasm tier required` refuses every tier whose
+        # confinement is not physical, before any runtime is imported.
+        from .wasm_confinement import tier_refusal  # noqa: PLC0415 - lazy
+        refusal = tier_refusal(run_policy, backend)
         if refusal is not None:
             return _fail(refusal, lifecycle.ADMISSION)
     # issue #2730 slice 1: an attestation supplied for the record must bind THIS
