@@ -35,12 +35,17 @@
    },
    "_check_and_lower": {
     "recorded": 829,
-    "ceiling": 851,
+    "ceiling": 852,
     "raised": [
      {
       "to": 851,
       "why": "grew in #3971 (The check reports every error in a file, not only the first); recorded at the measured size",
       "pr": 3971
+     },
+     {
+      "to": 852,
+      "why": "grew in #4494 (carry the Retained[T,P] parameter origin beside the stripped type in the IR); recorded at the measured size",
+      "pr": 4494
      }
     ]
    },

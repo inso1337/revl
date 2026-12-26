@@ -53,6 +53,10 @@ def _service_from_ir(name: str, spec: dict) -> ServiceDecl:
             i for i, p in enumerate(ps) if p.get("trusted"))
         methods[mname].untrusted_params = frozenset(
             i for i, p in enumerate(ps) if p.get("untrusted"))
+        # issue #4494: read back the `Retained[T, P]` origin each parameter
+        # carries, so the ambient fold can hold a cross-unit consumer to it
+        methods[mname].retained_params = {
+            i: p["retained"] for i, p in enumerate(ps) if p.get("retained")}
         methods[mname].returns_qualifier = mspec.get("returns_qualifier")
         # issue #3238: the full set a return holding both qualifiers carries
         methods[mname].returns_qualifiers = tuple(
