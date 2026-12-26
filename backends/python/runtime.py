@@ -345,6 +345,19 @@ def _json_schema_error(value, schema, path: str = "$"):
                     f"{confidential.redact_value(value)!r}")
         return None
 
+    # The `nullable` early return comes BEFORE `enum` and `oneOf`: `Opt[V]`
+    # renders as `{**inner, "nullable": true}`, so for a named variant `V` the
+    # flag rides on the union schema itself (`{"oneOf": [...], "nullable":
+    # true}`). Checked after the arms, a null value matches no arm and is
+    # refused before the flag is ever reached, so a `validated` emission whose
+    # response has an `Opt[V]` member could never answer None for it — while
+    # `decode R from v` (#3611) accepts the same document. `None` is a value
+    # of `Opt[T]` whatever `T` renders as, so the flag decides first. (The
+    # null-ambiguous `Opt`s — `Opt[Unit]`, `Opt[Opt[T]]` — never reach here,
+    # refused by `fully_expressible` at the gate.)
+    if schema.get("nullable") and value is None:
+        return None
+
     if "enum" in schema:
         if value not in schema["enum"]:
             return (f"{path}: {confidential.redact_value(value)!r} is not one "
@@ -360,9 +373,6 @@ def _json_schema_error(value, schema, path: str = "$"):
             return (f"{path}: value matches no arm of the union "
                     f"(a well-formed value names exactly one constructor)")
         return f"{path}: value is ambiguous, matching {len(matches)} union arms"
-
-    if schema.get("nullable") and value is None:
-        return None
 
     json_type = schema.get("type")
     if json_type is not None and not _json_type_ok(value, json_type):
