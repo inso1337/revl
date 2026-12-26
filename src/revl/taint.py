@@ -3571,6 +3571,24 @@ class _FlowChecker:
                     # ...) is unaffected and still propagates to the sink.
                     contributed = arg_taints[index].origins - sig.clears.get(
                         index, frozenset())
+                    # During inference the argument carries THIS body's
+                    # parameter markers, not concrete origins, so the subtraction
+                    # above clears nothing and the enclosing callable's signature
+                    # would say its parameter flows to the return raw — refusing
+                    # a legitimate endorsing helper called from another fn's body
+                    # (`fn outer(m) { return clean(m) }` over `endorse[fs] fn
+                    # clean(m) { return endorse[fs](m, ...) }`). Record the
+                    # callee's cleared origins against each marker's parameter
+                    # here, so the clearing carries through the extra hop (and
+                    # through recursion, whose step goes through the helper).
+                    if self.infer:
+                        _cleared = sig.clears.get(index, frozenset())
+                        if _cleared:
+                            for _o in arg_taints[index].origins:
+                                _pi = _param_index(_o)
+                                if _pi is not None:
+                                    self.endorse_clears.setdefault(
+                                        _pi, set()).update(_cleared)
                     if not contributed:
                         continue
                     origins = origins | contributed
