@@ -1,0 +1,27 @@
+# Version constraints for the `test` extra in CI, so the jobs do not resolve
+# whatever the ranges in pyproject.toml happen to pick on the day they run.
+# Every `pip install -e ".[test]"` step in .github/workflows/ci.yml passes this
+# file with `-c ci/test-constraints.txt`; a constraint only binds a package the
+# install actually resolves, so the typing-extensions pin is dormant on
+# CPython 3.13, which needs no typing-extensions here.
+#
+# Resolved 2026-12-26 with uv, identical for CPython 3.11, 3.12 and 3.13 on
+# both x86_64 and aarch64 Linux (glibc >= 2.28):
+#   uv pip compile pyproject.toml --extra test --no-header --no-annotate \
+#     --python-version 3.12 --python-platform x86_64-manylinux_2_28
+# Regenerate with the same command when the `test` extra in pyproject.toml
+# changes, and keep cryptography==50.0.2 in step with the pin pyproject.toml
+# already carries (it mirrors backends/python/requirements.txt).
+cffi==2.1.1
+coverage==7.18.0
+cryptography==50.0.2
+iniconfig==2.3.1
+llguidance==1.11.0
+packaging==26.4
+pluggy==1.7.0
+pycparser==3.12
+pygments==2.21.1
+pytest==9.2.0
+pytest-asyncio==1.5.0
+pyyaml==6.0.5
+typing-extensions==4.16.0
