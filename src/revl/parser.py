@@ -1813,6 +1813,12 @@ class ExternDecl:
     # extern is unaffected; the validation and the refusals that carry it live
     # in `revl.taint` with the rest of the retention admission surface.
     derivation: "Derivation | None" = None
+    # the host packages an extern's bodies need, spelled `packages ["name", "name==1.2"]`
+    # after the return type. A tuple of `(name, version_spec_or_None)` pairs, empty
+    # unless written, so every existing extern's IR stays byte-identical. Checked by
+    # `revl doctor` and before boot: a missing package refuses the run, naming the
+    # package and the extern, before anything activates.
+    packages: tuple = ()
 
 
 @dataclass
@@ -3930,6 +3936,13 @@ class Parser:
         reaches: tuple[str, ...] | None = None
         if self.at("ident", "reaches"):
             reaches = self._reaches_clause("an extern")
+        # the declared host packages, `packages ["name", "name>=1.2"]`, after
+        # `reaches` and before the trailing clauses. `packages` is a CONTEXTUAL
+        # identifier read only in this slot, so the lexer's KEYWORDS set needs no
+        # sync and an extern without the clause is byte-identical.
+        packages: tuple = ()
+        if self.at("ident", "packages"):
+            packages = self._packages_clause(name)
         # item 310: the `cache` trailing clause, after the return type and before
         # the teardown clauses (design §Surface: "before `=` or `undo`"). Grammar-
         # legal but admission-refused for externs until the interior-crossing slice
@@ -4065,7 +4078,43 @@ class Parser:
                           idempotent=idempotent,
                           idempotency_key=idempotency_key, cache=cache,
                           validated=validated, retry=retry_budget,
-                          derivation=derivation)
+                          derivation=derivation, packages=packages)
+
+    def _packages_clause(self, owner: str) -> tuple:
+        """`packages ["name", "name>=1.2"]`: the host packages a declaration's
+        bodies import. Each entry is a string literal holding a distribution
+        name and an optional version specifier; the result is a tuple of
+        `(name, spec_or_None)` pairs. A duplicate name is refused, as is an
+        empty or malformed entry."""
+        import re  # noqa: PLC0415
+        self.expect("ident", value="packages")
+        self.expect("[", what="`[` after `packages`")
+        entries: list = []
+        seen: set = set()
+        while not self.at("]"):
+            tok = self.expect("string", what='a package string such as "numpy>=1.26"')
+            raw = tok.value.strip()
+            m = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._-]*)\s*((?:[<>=!~]=?|===)\s*\S.*)?", raw)
+            if m is None:
+                raise self.err(
+                    tok.line,
+                    f"malformed package {tok.value!r} in `packages [...]` of `{owner}`",
+                    hint='write a distribution name with an optional version '
+                         'specifier, such as "faster-whisper" or "numpy>=1.26"')
+            pname = m.group(1)
+            key = re.sub(r"[-_.]+", "-", pname).lower()
+            if key in seen:
+                raise self.err(
+                    tok.line,
+                    f"duplicate package `{pname}` in `packages [...]` of `{owner}`",
+                    hint="name each package once")
+            seen.add(key)
+            spec = m.group(2)
+            entries.append((pname, spec.replace(" ", "") if spec else None))
+            if self.at(","):
+                self.next()
+        self.expect("]")
+        return tuple(entries)
 
     def _retry_budget(self) -> int:
         """The positive integer literal after a `retry` modifier (item 257 §5.2).
