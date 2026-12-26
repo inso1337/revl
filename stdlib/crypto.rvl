@@ -1255,6 +1255,18 @@ extern pure fn aes128gcm_encrypt_raw(key: Secret[Bytes], nonce: Bytes, plaintext
 // string is on the audit surface. The error record rides along: its code and
 // message are static text that never carries key material. The KEY stays
 // `Secret[Bytes]` on the way in and is never endorsed anywhere.
+//
+// NONCE CONTRACT — read before calling. GCM is catastrophically insecure
+// when a nonce repeats under the same key (the reuse leaks the
+// authentication key), and this `pure` door draws nothing, so uniqueness is
+// the caller's contract, not the door's. The nonce is a parameter because
+// the RFC 8188 aes128gcm record carries none: RFC 8291 derives it from the
+// fresh per-message random salt via the HKDF schedule (the named follow-up;
+// the salt, not the nonce, travels in the header), which also re-derives the
+// content-encryption key per message. Until that schedule lands, a caller
+// composing this door directly MUST draw a fresh nonce per encryption with
+// `random_bytes(12)` and never reuse one under the same key. The 12-byte
+// width is enforced by the raw body (bad-length).
 pub endorse[confidential] fn aes128gcm_encrypt(key: Secret[Bytes], nonce: Bytes, plaintext: Bytes) -> Result[Bytes, CryptoError] {
   return endorse[confidential](aes128gcm_encrypt_raw(key, nonce, plaintext),
     reason = "a ciphertext and its tag are public by construction: they travel to the push service, and the error record holds only a code and a static message")
