@@ -1,0 +1,67 @@
+// issue #3304: which provide-method `remove`s `Frame.adopt_remove` may withdraw
+// together with the frame's `insert` record. The restored value must be one the
+// body already holds: a name, a literal, or `a ?? b` over those. A computed
+// value and a computed key are evaluated by the undo, so the frame is told that
+// they are not fixed, as is a restore on a computed key. A claim goes through
+// `Frame.claim`, which journals it.
+service Kv {
+  fn put(k: Str, v: Str) -> Str
+  fn take(k: Str) -> Str
+  fn pop(k: Str) -> Str
+  fn clear() -> Str
+  fn swap(k: Str) -> Str
+  fn untag(k: Str) -> Str
+  fn claim(k: Str, v: Str) -> Bool
+  fn tag(k: Str, v: Str) -> Str
+}
+
+component Cache provides kv: Kv {
+  let store = effect Map.new() undo store.drop()
+  provide kv {
+    fn put(k, v) {
+      effect store.insert(k, v)
+      undo store.remove(k)
+      return v
+    }
+    fn take(k) {
+      let was = store.get(k) ?? ""
+      effect store.remove(k)
+      undo store.insert(k, was)
+      return was
+    }
+    fn pop(k) {
+      let was = store.get(k)
+      effect store.remove(k)
+      undo store.insert(k, was ?? "")
+      return k
+    }
+    fn clear() {
+      effect store.remove("all")
+      undo store.insert("all", "")
+      return "all"
+    }
+    fn swap(k) {
+      let was = store.get(k) ?? ""
+      effect store.remove(k)
+      undo store.insert(k, was.concat("!"))
+      return was
+    }
+    fn untag(k) {
+      let was = store.get(k.concat("!")) ?? ""
+      effect store.remove(k.concat("!"))
+      undo store.insert(k.concat("!"), was)
+      return was
+    }
+    fn tag(k, v) {
+      let was = store.get(k.concat("!"))
+      effect store.insert(k.concat("!"), v)
+      undo match was { Some(p) => store.insert(k.concat("!"), p), None => store.remove(k.concat("!")) }
+      return v
+    }
+    fn claim(k, v) {
+      let ok = effect store.insert_if_absent(k, v)
+      undo store.remove(k)
+      return ok
+    }
+  }
+}
