@@ -1,0 +1,1 @@
+{"case": "oracle-reject:issue 2978: an async callable passed through a generic fn into a sync slot", "buckets": ["agree-refuse/A1"]}

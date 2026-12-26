@@ -18598,6 +18598,27 @@ fn tk_compatible(expected: String, actual: String) -> bool {
             return true;
         }
     }
+    if (tk_is_fn_ty(&expected) && tk_is_fn_ty(&actual)) {
+        let ep = ty_parse(expected.clone());
+        let ap = ty_parse(actual.clone());
+        if ((ep.head == "->") && (ap.head == "->")) {
+            let ea = ep.args;
+            let aa = ap.args;
+            if (ea.revl_length() != aa.revl_length()) {
+                return false;
+            }
+            let last = (ea.revl_length()).checked_sub(1i64).expect("revl: Int overflow");
+            let mut i = 0i64;
+            while (i < last) {
+                if (!tk_compatible((aa)[(i) as usize].clone(), (ea)[(i) as usize].clone())) {
+                    return false;
+                }
+                i = (i).checked_add(1i64).expect("revl: Int overflow");
+            }
+            return tk_compatible((ea)[(last) as usize].clone(), (aa)[(last) as usize].clone());
+        }
+        return true;
+    }
     if (tk_is_fn_ty(&expected) || tk_is_fn_ty(&actual)) {
         return true;
     }
@@ -20440,13 +20461,19 @@ fn tk_named(c: CallN, env: &[Bind], argTys: &[String]) -> TCall {
         return tk_hit(tk_no("T1", &((((((String::from("`").revl_concat(&n)).revl_concat("` takes ")).revl_concat(&((ps.revl_length())).to_string())).revl_concat(" argument(s), ")).revl_concat(&((c.args.revl_length())).to_string())).revl_concat(" given"))));
     }
     if (tenv_get(env, &sig_key("sigg", &n)) != "1") {
+        if (!ir_stratum(env)) {
+            let a1 = tk_async_slot_args(&c.args, &ps, ps.revl_length(), 0i64, &((String::from("`").revl_concat(&n)).revl_concat("(...)`")));
+            if (a1.v != "") {
+                return tk_hit(a1);
+            }
+        }
         let m = tk_mono_args(&ps, argTys, 0i64, &n, env);
         if (m.v != "") {
             return tk_hit(m);
         }
         return tk_hit(tk_ok(tk_call_result(ret)));
     }
-    return tk_hit(tk_generic_args(&ps, argTys, 0i64, vec![], &n, ret, env));
+    return tk_hit(tk_generic_args(&ps, argTys, 0i64, vec![], &n, ret, env, &c.args));
 }
 
 fn tk_mono_args(ps: &[String], argTys: &[String], i: i64, n: &str, env: &[Bind]) -> TInf {
@@ -20463,15 +20490,44 @@ fn tk_arg_where(i: i64, n: &str) -> String {
     return (((String::from("argument ").revl_concat(&(((i).checked_add(1i64).expect("revl: Int overflow"))).to_string())).revl_concat(" of `")).revl_concat(&n)).revl_concat("(...)`");
 }
 
-fn tk_generic_args(ps: &[String], argTys: &[String], i: i64, sub: Vec<Bind>, n: &str, ret: String, env: &[Bind]) -> TInf {
+fn tk_async_slot_args(args: &[Expr], ps: &[String], nps: i64, i: i64, what: &str) -> TInf {
+    if (((i >= nps) || (i >= args.revl_length())) || (i >= ps.revl_length())) {
+        return tk_ok(String::from(""));
+    }
+    let p = ty_parse((ps)[(i) as usize].clone());
+    let cnt = p.args.revl_length();
+    let mut slot = false;
+    if ((p.head == "->") && (cnt > 0i64)) {
+        slot = (parse_head((p.args)[((cnt).checked_sub(1i64).expect("revl: Int overflow")) as usize].clone()) == "Async");
+    }
+    if (slot && (!is_arrow((args)[(i) as usize].clone()))) {
+        return tk_no("A1", &((((((String::from("argument ").revl_concat(&(((i).checked_add(1i64).expect("revl: Int overflow"))).to_string())).revl_concat(" of ")).revl_concat(&what)).revl_concat(" is declared `")).revl_concat(&tk_render((ps)[(i) as usize].clone()))).revl_concat("` (async), but only an arrow may be passed into an async parameter in v1")));
+    }
+    return tk_async_slot_args(args, ps, nps, (i).checked_add(1i64).expect("revl: Int overflow"), what);
+}
+
+fn tk_inst_params(ps: &[String], sub: &[Bind], i: i64, acc: Vec<String>) -> Vec<String> {
+    if (i >= ps.revl_length()) {
+        return acc;
+    }
+    return tk_inst_params(ps, sub, (i).checked_add(1i64).expect("revl: Int overflow"), acc.revl_push(tk_subst((ps)[(i) as usize].clone(), sub)));
+}
+
+fn tk_generic_args(ps: &[String], argTys: &[String], i: i64, sub: Vec<Bind>, n: &str, ret: String, env: &[Bind], args: &[Expr]) -> TInf {
     if ((i >= ps.revl_length()) || (i >= argTys.revl_length())) {
+        if (!ir_stratum(env)) {
+            let a1 = tk_async_slot_args(args, &tk_inst_params(ps, &sub, 0i64, vec![]), ps.revl_length(), 0i64, &((String::from("`").revl_concat(&n)).revl_concat("(...)`")));
+            if (a1.v != "") {
+                return a1;
+            }
+        }
         return tk_ok(tk_call_result(tk_subst(ret, &sub)));
     }
     let r = tk_unify((ps)[(i) as usize].clone(), (argTys)[(i) as usize].clone(), sub.clone(), env);
     if (!r.ok) {
         return tk_mismatch(&tk_arg_where(i, n), tk_subst((ps)[(i) as usize].clone(), &r.sub), (argTys)[(i) as usize].clone());
     }
-    return tk_generic_args(ps, argTys, (i).checked_add(1i64).expect("revl: Int overflow"), r.sub.clone(), n, ret, env);
+    return tk_generic_args(ps, argTys, (i).checked_add(1i64).expect("revl: Int overflow"), r.sub.clone(), n, ret, env, args);
 }
 
 fn tk_method(c: CallN, env: &[Bind], argTys: &[String], recv: String) -> TCall {
@@ -20729,6 +20785,12 @@ fn tk_fn_call(fnTy: String, what: &str, args: &[Expr], argTys: &[String], env: &
     let nps = (parts.revl_length()).checked_sub(1i64).expect("revl: Int overflow");
     if (args.revl_length() != nps) {
         return tk_no("T1", &(((((((what.revl_concat(" is a `")).revl_concat(&tk_render(fnTy))).revl_concat("` and takes ")).revl_concat(&(nps).to_string())).revl_concat(" argument(s), ")).revl_concat(&((args.revl_length())).to_string())).revl_concat(" given")));
+    }
+    if (!ir_stratum(env)) {
+        let a1 = tk_async_slot_args(args, &parts, nps.clone(), 0i64, what);
+        if (a1.v != "") {
+            return a1;
+        }
     }
     let m = tk_fn_args(&parts, argTys, 0i64, nps.clone(), what, env);
     if (m.v != "") {

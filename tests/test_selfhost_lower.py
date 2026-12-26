@@ -4582,6 +4582,19 @@ component C provides ops: Ops { provide ops { async fn invoke(x) {
   return f(x)
 } } }
 """, "A1"),
+    ("issue 2978: an async callable passed through a generic fn into a sync slot", """
+extern emission fn send(x: Str) -> Int = @py { return 1 }
+extern emission async fn aop(x: Str) -> Str = @py { return x }
+fn app[T, U](f: (T) -> U, x: T) -> U { return f(x) }
+fn wrapper(h: (Str) -> Str) -> (Str) -> Str { return (y) => h(y) }
+fn wrapc(c: (Str) -> Async[Str]) -> (Str) -> Str { return app(wrapper, c) }
+fn get() -> (Str) -> Str { return wrapc(y => aop(y)) }
+service Ops { emission async fn invoke(x: Str) -> Str }
+component C provides ops: Ops { provide ops { async fn invoke(x) {
+  let f = emit get()
+  return f(x)
+} } }
+""", "A1"),
 ]
 
 
