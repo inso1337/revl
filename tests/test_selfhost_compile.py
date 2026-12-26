@@ -3342,6 +3342,94 @@ def test_a_host_body_the_self_host_lexer_closes_elsewhere_is_refused(compile_rvl
     assert compile_rvl["compile_to"](text, "py").startswith("REFUSED|")
 
 
+# Issue #4091: braces and quotes inside host strings, regular expressions and
+# char literals. The reference skips them with each host language's trivia
+# rules (a ts regex is not trivia: its `"` opens a string to the end of the
+# line), and so does the self-host lexer since #4079, so the driver admits the
+# document and emits what the reference emits.
+_HOST_TRIVIA_BRACES = (
+    "extern pure fn close_count(s: Str) -> Int = @py {\n"
+    "    return s.count(\"}\")\n"
+    "}\n"
+    "  = @ts {\n"
+    "    const q = '\\'';\n"
+    "    return (s.match(/[{}\"]/g) || []).length + q.length - 1;\n"
+    "  }\n"
+    "  = @rs {\n"
+    "    let open = '{';\n"
+    "    s.chars().filter(|c| *c == open).count() as i64\n"
+    "  }\n"
+    "\n"
+    "fn twice(s: Str) -> Int { return close_count(s) * 2 }\n"
+)
+
+
+@pytest.mark.parametrize("tier", ("py", "ts", "rust"))
+def test_a_host_body_with_braces_in_host_trivia_compiles_as_the_reference(
+        compile_rvl, reference_emit, tmp_path, tier):
+    doc = tmp_path / "doc.rvl"
+    doc.write_text(_HOST_TRIVIA_BRACES, encoding="utf-8")
+    assert compile_rvl["rl_lex_refusal"](_HOST_TRIVIA_BRACES) == ""
+    want = reference_emit[tier](compile_files([str(doc)]))
+    got = compile_rvl["compile_to_at"](_HOST_TRIVIA_BRACES, tier, str(doc))
+    assert got == want
+
+
+# A used module whose extern host bodies hold a `{` inside host trivia (a rust
+# char literal, an escaped ts backtick span), followed by column-0 declarations.
+# The self-host driver reads where each body ends as its lexer does, so it
+# emits what the reference emits, or refuses what the reference refuses, or,
+# for a used module's test, which its link does not carry, refuses by name.
+def _dep_extern(ts_line):
+    return (
+        "pub extern pure fn opener(s: Str) -> Int = @py {\n"
+        "    return s.count(\"{\")\n"
+        "}\n"
+        "  = @ts {\n"
+        "    " + ts_line + "\n"
+        "    return (s.match(/[{}]/g) || []).length;\n"
+        "  }\n"
+        "  = @rs {\n"
+        "    let open = '{';\n"
+        "    s.chars().filter(|c| *c == open).count() as i64\n"
+        "  }\n")
+
+
+_HOST_TRIVIA_DEPS = {
+    # (used module, the self-host's verdict when it is not the reference's
+    # output byte for byte)
+    "escaped_backtick": (_dep_extern("const t = `\\`}`;"), None),
+    "test_after_extern": (
+        _dep_extern("const t = 0;") + '\ntest "opener counts" {\n'
+        '  assert opener("{{") == 2\n}\n',
+        'which the native link does not carry'),
+    "const_after_extern": (_dep_extern("const t = 0;") + "\nconst K: Int = 3\n",
+                           None),
+}
+
+
+@pytest.mark.parametrize("tier", ("py", "ts", "rust"))
+@pytest.mark.parametrize("case", sorted(_HOST_TRIVIA_DEPS))
+def test_host_trivia_in_a_used_module_reads_as_the_reference(
+        compile_rvl, reference_emit, tmp_path, case, tier):
+    dep, refusal = _HOST_TRIVIA_DEPS[case]
+    (tmp_path / "dep.rvl").write_text(dep, encoding="utf-8")
+    root = ('use "dep.rvl" { opener }\n\n'
+            "fn total(s: Str) -> Int { return opener(s) }\n")
+    doc = tmp_path / "doc.rvl"
+    doc.write_text(root, encoding="utf-8")
+    got = compile_rvl["compile_to_at"](root, tier, str(doc))
+    try:
+        ir = compile_files([str(doc)])
+    except RevlError:
+        assert got.startswith("REFUSED|"), got[:200]
+        return
+    if refusal is not None:
+        assert got.startswith("REFUSED|") and refusal in got, got[:200]
+        return
+    assert got == reference_emit[tier](ir)
+
+
 # Issue #2396: where `expr_at` or `type_at` failed, the statement grammar left
 # the rest unread, and top-level `fn` and `test` bodies were not read by it at
 # all, so these forms the reference refuses were admitted and emitted.

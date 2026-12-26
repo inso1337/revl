@@ -88,7 +88,7 @@
 
 // One line: the self-host program grammar reads a `use` by its first line.
 use "./lower.rvl" { admit_src, admit_ambient, lower_to_ir, lower_to_ir_refs, lower_to_ir_refs_at, parse_prog, parse_refusal }
-use "./lexer.rvl" { Token, lex_src, mk_tok }
+use "./lexer.rvl" { Token, host_body_end, lex_src, mk_tok }
 use "./emit_py.rvl" { emit_py_src }
 use "./emit_rust.rvl" { emit_rust_src }
 use "./emit_ts.rvl" { emit_ts_src }
@@ -1124,38 +1124,6 @@ fn ul_dquote_end(s: Str, at: Int) -> Int {
   return end + 1
 }
 
-// The index just past the `@backend { … }` host body whose `@` is at `at`, read
-// as the self-host lexer's `scan_host_body` reads it: any `str.isspace` run may
-// sit before the `{`, and the body closes on brace depth with a `"` string
-// skipped. When no host body starts at `at`, the index just past the `@`. The
-// reference lexer also skips `'` strings, triple quotes, block comments and
-// backtick spans; a body whose brace sits in one of those is read differently
-// here, but then the self-host lexer misreads it the same way, its externs do
-// not lower, and `ul_dep_refusal` refuses the module.
-fn ul_host_body_end(s: Str, at: Int) -> Int {
-  let n = s.length()
-  if (!ul_is_word_start(s.slice(at + 1, at + 2))) { return at + 1 }
-  var j = at + 2
-  while ((j < n) && ul_is_word_char(s.slice(j, j + 1))) { j += 1 }
-  while ((j < n) && ul_is_ws(s.slice(j, j + 1))) { j += 1 }
-  if (s.slice(j, j + 1) != "{") { return at + 1 }
-  var depth = 1
-  var k = j + 1
-  while (k < n) {
-    let ch = s.slice(k, k + 1)
-    if (ch == "\"") { k = ul_dquote_end(s, k) }
-    else {
-      if (ch == "{") { depth += 1 }
-      if (ch == "}") {
-        depth -= 1
-        if (depth == 0) { return k + 1 }
-      }
-      k += 1
-    }
-  }
-  return n
-}
-
 // The start of the first line after the extern declaration whose line starts at
 // `at` (or the end of `source`): the declaration runs over its header and every
 // `@backend { … }` arm, whose host body may hold column-0 lines of host code,
@@ -1166,7 +1134,13 @@ fn ul_extern_decl_end(source: Str, at: Int) -> Int {
   var i = at
   while (i < n) {
     let ch = source.slice(i, i + 1)
-    if (ch == "@") { i = ul_host_body_end(source, i) }
+    if (ch == "@") {
+      // the host body as the self-host lexer reads it (`host_body_end`, with
+      // the host language's strings, char literals and comments skipped); an
+      // unterminated one runs to the end of the text
+      let past = host_body_end(source, i)
+      i = past < 0 ? n : past
+    }
     else {
       if (ch == "\"") { i = ul_dquote_end(source, i) }
       else {
@@ -1605,6 +1579,23 @@ fn rl_triple_trivia_end(s: Str, i: Int, triple: Str) -> Int {
   return n
 }
 
+// `_skip_trivia`'s "raw" mode for the span `c` opening at `i`: it may span
+// lines, and a backslash skips the next character, so an escaped `c` does not
+// close it (issue #3503). An unterminated span consumes to the end.
+fn rl_raw_end(s: Str, i: Int, c: Str) -> Int {
+  let n = s.length()
+  var j = i + 1
+  while (j < n) {
+    let ch = s.slice(j, j + 1)
+    if (ch == "\\") { j += 2 }
+    else {
+      if (ch == c) { return j + 1 }
+      j += 1
+    }
+  }
+  return n
+}
+
 // `_skip_trivia` under the trivia `kind`: the index just past the string,
 // char literal or comment at `i`, or `i` itself when none starts there.
 fn rl_trivia_end(s: Str, i: Int, kind: Str) -> Int {
@@ -1617,7 +1608,7 @@ fn rl_trivia_end(s: Str, i: Int, kind: Str) -> Int {
   let c = s.slice(i, i + 1)
   let mode = rl_string_mode(kind, c)
   if (mode == "char") { return rl_char_end(s, i) }
-  if (mode == "raw") { return rl_span_end(s, i, c, c) }
+  if (mode == "raw") { return rl_raw_end(s, i, c) }
   if (mode == "escape") { return rl_escape_end(s, i, c) }
   return i
 }
@@ -1724,10 +1715,10 @@ fn rl_opaque_end(s: Str, i: Int) -> Int {
 }
 
 // Issue #2359: why `s` does not lex as the reference lexer reads it, or "".
-// The self-host lexer balances a host body on `"` strings alone, so a body
-// whose `'` string or block comment holds an unmatched brace (`@ts { … /'/g …
-// }`) closes where the reference's `_match_brace` does not, and the reference
-// reports an unterminated body. Each comment, string, template and host body
+// A body whose `'` string or block comment holds an unmatched brace (`@ts { …
+// /'/g … }`) is unterminated for the reference's `_match_brace`. Since #4079
+// the self-host lexer skips the same host trivia, so a body with braces in
+// host strings, regexes or comments closes where the reference closes it. Each comment, string, template and host body
 // is stepped over as `lex` steps over it, and the first that does not close,
 // or a host body the self-host lexer closes elsewhere, is refused on its line.
 fn rl_lex_refusal(s: Str) -> Str {
@@ -1740,9 +1731,10 @@ fn rl_lex_refusal(s: Str) -> Str {
       return "line ".concat(line.to_str())
         .concat(": an unterminated string, template or host body (the reference lexer reads it to the end of the text)")
     }
-    // a host body the self-host lexer would close at another brace than the
-    // reference does carries other host text, so it is refused, not emitted
-    if ((past > i + 1) && (s.slice(i, i + 1) == "@") && (ul_host_body_end(s, i) != past)) {
+    // a host body the self-host lexer (lexer.rvl `host_body_end`, issue
+    // #4091) would close at another brace than the reference does carries
+    // other host text, so it is refused, not emitted
+    if ((past > i + 1) && (s.slice(i, i + 1) == "@") && (host_body_end(s, i) != past)) {
       return "line ".concat(line.to_str())
         .concat(": a host body whose braces sit in host strings or comments the self-host lexer does not skip")
     }
@@ -3556,8 +3548,8 @@ test "an imported service carries the public types it names (issue #2308)" {
   assert ul_foreign_decl(ext) == ""
   assert ul_foreign_decl(ext.concat(nl).concat("fn f() -> Int { return 1 }")) == "fn f() -> Int { return 1 }"
   // A `{` inside a host string does not open, and a `@` with no body is skipped.
-  assert ul_host_body_end("@ts { \"{\" } x", 0) == 11
-  assert ul_host_body_end("@py ref s from \"p\"", 0) == 1
+  assert host_body_end("@ts { \"{\" } x", 0) == 11
+  assert host_body_end("@py ref s from \"p\"", 0) == 1
   // Identifiers of a type expression, and of a key's string values only.
   let ids = ul_type_idents("Map[Str, List[Row2]]")
   assert ids.length() == 4
