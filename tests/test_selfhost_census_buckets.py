@@ -36,8 +36,12 @@ CASES = ROOT / "docs" / "census-artifact" / "cases" / "selfhost"
 # The census bucket of each self-host source, as the committed record has it.
 # A change here is a change in what the gate says about the file.
 BUCKETS = {
-    "admission.rvl": ["refuse-out-of-slice/BAD"],
-    "audit_bounds.rvl": ["refuse-out-of-slice/BAD"],
+    # admission, audit_bounds, emit_py and emit_ts moved to frontier-declined
+    # with issue #3968: `done`, `result` and `cancel` are builtin verbs of a
+    # `Task[T]` handle that the self-host front end does not lower, so the
+    # crate declines a source that calls a method by one of those names.
+    "admission.rvl": ["frontier-declined"],
+    "audit_bounds.rvl": ["frontier-declined"],
     "checker.rvl": ["frontier-declined"],
     # Re-recorded by d49c0af: the frontier scan sees 1035 items at one bracket
     # level (bound 1024), so it declines the file before admission. The file is
@@ -53,9 +57,8 @@ BUCKETS = {
     # emit_py.rvl was split (issue #3622): the entry is under the bound again
     # and is examined like the other emitters, so its record moved from
     # frontier-declined to refuse-out-of-slice/BAD; the new sibling records the
-    # same. emit_ts.rvl crossed the bound on main without a census re-run; its
-    # record now says frontier-declined (it still needs its own split).
-    "emit_py.rvl": ["refuse-out-of-slice/BAD"],
+    # same.
+    "emit_py.rvl": ["frontier-declined"],
     "emit_py_core.rvl": ["refuse-out-of-slice/BAD"],
     # emit_rust.rvl was split (issue #3621): the entry is under the bound
     # again and examined like the other emitters, so its record moved from
@@ -68,7 +71,7 @@ BUCKETS = {
     # so its record moved from frontier-declined to refuse-out-of-slice/BAD;
     # emit_ts_core.rvl and emit_ts_temporal.rvl record the same, and
     # emit_codec.rvl (issue #3611, shared by emit_py and emit_ts) too.
-    "emit_ts.rvl": ["refuse-out-of-slice/BAD"],
+    "emit_ts.rvl": ["frontier-declined"],
     "emit_ts_core.rvl": ["refuse-out-of-slice/BAD"],
     "emit_ts_temporal.rvl": ["refuse-out-of-slice/BAD"],
     "emit_wasm.rvl": ["refuse-out-of-slice/BAD"],
@@ -83,6 +86,7 @@ BUCKETS = {
     "lexer.rvl": ["agree-admit"],
     "lower.rvl": ["frontier-declined"],
     "parser.rvl": ["no-objection-out-of-slice"],
+    "policy.rvl": ["refuse-out-of-slice/BAD"],
     "py_text.rvl": ["refuse-out-of-slice/BAD"],
     "schema.rvl": ["refuse-out-of-slice/BAD"],
     "sourcemap.rvl": ["refuse-out-of-slice/BAD"],

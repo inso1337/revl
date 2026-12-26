@@ -40,8 +40,6 @@
 
 ["reference", "src/revl/export_area.py"]
 
-["reference", "src/revl/fmt.py"]
-
 ["reference", "src/revl/gen_types.py"]
 
 ["reference", "src/revl/holes.py"]
@@ -59,8 +57,6 @@
 ["reference", "src/revl/lexer.py"]
 
 ["reference", "src/revl/lower.py"]
-
-["reference", "src/revl/manifest.py"]
 
 ["reference", "src/revl/model_answer.py"]
 
