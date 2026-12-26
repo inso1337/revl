@@ -380,8 +380,95 @@ export function record(entry: string): void {
   // can reach `hostLog` or any subscriber, so a sink added tomorrow reads an
   // already-scrubbed line and cannot leak.
   const scrubbed = redactText(entry)
+  // item 259 slice 3: inside a parallel branch the record is buffered in the
+  // branch's own sink and replayed in plan order at the join (`revlParallel`).
+  const sink = _revlCurrentSink()
+  if (sink !== undefined) {
+    sink.push(scrubbed)
+    return
+  }
   hostLog.push(scrubbed)
   for (const listener of listeners) listener(scrubbed)
+}
+
+// ---------------------------------------------------------------------------
+// item 259 slice 3: checked parallel emissions - the ts runtime fan-out
+// ---------------------------------------------------------------------------
+//
+// The ts port of py's `_revl_parallel` / `_revl_branch` / `_revl_flush` /
+// `_revl_raise_first` (backends/python/runtime.py, docs/design/259-checked-
+// parallel-emissions.md §4.2). Each branch runs under its own record sink, held
+// in an `AsyncLocalStorage` so a `record` made on the branch's own async chain
+// lands in that branch's buffer; the join replays the buffers in PLAN order.
+// The storage is created on the first group that runs, never at module load
+// (see `_uiStorage`): a program with no parallel group runs exactly as before.
+// Where the host has no `AsyncLocalStorage` the branches cannot be told apart,
+// so `revlParallel` refuses the concurrency and runs them one after another.
+
+type _RevlSinkAls = { getStore(): string[] | undefined; run<T>(store: string[], fn: () => T): T }
+let _revlSinkAls: _RevlSinkAls | null | undefined
+
+function _revlSinkStorage(): _RevlSinkAls | null {
+  if (_revlSinkAls === undefined) {
+    const getBuiltin = (globalThis as any).process?.getBuiltinModule
+    const hooks = typeof getBuiltin === 'function' ? getBuiltin('node:async_hooks') : undefined
+    _revlSinkAls = hooks?.AsyncLocalStorage ? new hooks.AsyncLocalStorage() : null
+  }
+  return _revlSinkAls ?? null
+}
+
+/** The innermost branch sink, or undefined outside every parallel branch. */
+function _revlCurrentSink(): string[] | undefined {
+  if (_revlSinkAls === undefined || _revlSinkAls === null) return undefined
+  return _revlSinkAls.getStore()
+}
+
+/** One parallel branch's captured outcome, replayed at the join in plan order. */
+export interface RevlBranchResult {
+  ok: boolean
+  value: unknown
+  error: unknown
+  records: string[]
+}
+
+async function _revlBranch(thunk: () => unknown, storage: _RevlSinkAls | null): Promise<RevlBranchResult> {
+  const records: string[] = []
+  const fire = async () => await thunk()
+  try {
+    const value = storage !== null ? await storage.run(records, fire) : await fire()
+    return { ok: true, value, error: undefined, records }
+  } catch (error) {
+    // a fault is captured, never raised here: every branch is driven to
+    // completion and the join raises the first fault in plan order
+    return { ok: false, value: undefined, error, records }
+  }
+}
+
+/** Fire a group's branches concurrently and rejoin, outcomes in PLAN order.
+ *  Without an `AsyncLocalStorage` the records could not be kept apart, so the
+ *  branches run sequentially instead (same outcomes, no latency gain). */
+export async function revlParallel(thunks: Array<() => unknown>): Promise<RevlBranchResult[]> {
+  const storage = _revlSinkStorage()
+  if (storage === null) {
+    const outcomes: RevlBranchResult[] = []
+    for (const thunk of thunks) outcomes.push(await _revlBranch(thunk, null))
+    return outcomes
+  }
+  return Promise.all(thunks.map((thunk) => _revlBranch(thunk, storage)))
+}
+
+/** Replay one branch's buffered records through `record`, in order; under an
+ *  outer branch they land in that branch's sink (a group inside a group). */
+export function revlFlush(records: string[]): void {
+  for (const entry of records) record(entry)
+}
+
+/** Raise the first faulted branch's error in plan order, after every
+ *  successful branch's compensation was registered at the join. */
+export function revlRaiseFirst(outcomes: RevlBranchResult[]): void {
+  for (const outcome of outcomes) {
+    if (!outcome.ok) throw outcome.error
+  }
 }
 
 /** Labels of currently-open host resources (empty ⇔ no residue, R4). */

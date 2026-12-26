@@ -92,14 +92,15 @@ participant behind a container boundary
 speaking the same stdio control channel — because the protocol in §3 never held
 an inverse, it does not care what kind of boundary the other end is behind.
 
-Deliberately NOT here, and named so the boundary is explicit: a replicated WAL,
-a quorum coordinator, and the Ed25519 upgrade to `attest.py`. The last one is a
-HARD prerequisite for a cross-trust-domain deploy (§2.4/§5-A1): a symmetric HMAC
-verifier is also a forger, so "signer untrusted" would be a fiction. The default
-attestation is HMAC, which is honest while signer and host are one trust domain
-(the single-host case), and :func:`admit` REFUSES outright when a
-:class:`TrustStore` declares itself `cross_domain` under a symmetric algorithm,
-rather than pretending.
+Deliberately NOT here, and named so the boundary is explicit: a replicated WAL
+and a quorum coordinator. A cross-trust-domain deploy (§2.4/§5-A1) needs an
+asymmetric signature, because a symmetric HMAC verifier is also a forger and
+"signer untrusted" would be a fiction. The default attestation is HMAC, which is
+honest while signer and host are one trust domain (the single-host case); a
+cross-domain signer signs with an ECDSA key pair (`ecdsa-p256-sha256`, the
+`peer_identity` primitive) and the receiver pins only its public key. :func:`admit`
+REFUSES outright when a :class:`TrustStore` declares itself `cross_domain` but
+pins a shared secret for the signer, rather than pretending.
 """
 
 from __future__ import annotations
@@ -142,6 +143,10 @@ RUNTIME_MANIFEST = "runtime-manifest.json"
 POLICY_NAME = "policy.json"
 LOCK_NAME = "components.lock"
 GAUNTLET_NAME = "gauntlet.json"
+#: the fault-sweep dossier (`fault.sweep_dossier`'s shape, `registry`'s
+#: evidence filename). Bound by hash like `gauntlet.json`, and its counts are
+#: read on receive so a bound sweep that did not pass is refused.
+FAULT_SWEEP_NAME = "fault-sweep.json"
 ATTESTATION_NAME = "attestation.json"
 #: item 306's per-backend conformance certs, staged as `conformance/<backend>.json`.
 CONFORMANCE_ROOT = "conformance"
@@ -151,6 +156,7 @@ CONFORMANCE_ROOT = "conformance"
 FACET_POLICY = "policy"
 FACET_LOCK = "lock"
 FACET_GAUNTLET = "gauntlet"
+FACET_FAULT_SWEEP = "fault-sweep"
 
 #: The one item-31 gauntlet verdict that is evidence of admissibility, and the
 #: dossier member naming the composition the dossier was graded over. Both are
@@ -293,7 +299,8 @@ def chain_bindings(bundle_dir: Path | str, *,
     bindings: dict[str, str] = {}
     for facet, name in ((FACET_POLICY, POLICY_NAME),
                         (FACET_LOCK, LOCK_NAME),
-                        (FACET_GAUNTLET, GAUNTLET_NAME)):
+                        (FACET_GAUNTLET, GAUNTLET_NAME),
+                        (FACET_FAULT_SWEEP, FAULT_SWEEP_NAME)):
         path = root / name
         if path.is_file():
             bindings[facet] = _file_digest(path)
@@ -514,6 +521,144 @@ def _load_key(path: Path | str) -> bytes:
     return attest.load_key(str(path))
 
 
+def _fault_sweep_problem(path: Path) -> str:
+    """Why a bound fault-sweep dossier (`fault.sweep_dossier`'s shape) is not
+    evidence of a passing sweep, or `""` when it is. Fail closed: a dossier
+    that will not parse, carries no counts, or whose counts disagree with its
+    status or with each other is refused, never read as a pass."""
+    try:
+        dossier = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as error:
+        return (f"the chain binds `{FACET_FAULT_SWEEP}` but the staged "
+                f"{FAULT_SWEEP_NAME} cannot be read as JSON ({error}); "
+                "unreadable evidence is refused, never read as a pass")
+    if not isinstance(dossier, dict):
+        return (f"the staged {FAULT_SWEEP_NAME} is not a fault-sweep dossier "
+                f"(it is a {type(dossier).__name__}, not an object)")
+    counts = dossier.get("counts")
+    if not isinstance(counts, dict):
+        return (f"the staged {FAULT_SWEEP_NAME} carries no `counts`, so there "
+                "is nothing to check the sweep against")
+    values = {}
+    for member in ("steps", "passed", "failed"):
+        value = counts.get(member)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            return (f"the staged {FAULT_SWEEP_NAME} has no usable "
+                    f"counts.{member} ({value!r})")
+        values[member] = value
+    if values["passed"] + values["failed"] != values["steps"]:
+        return (f"the staged {FAULT_SWEEP_NAME} counts do not add up: "
+                f"{values['passed']} passed + {values['failed']} failed is not "
+                f"{values['steps']} steps")
+    if values["failed"] or dossier.get("status") != "passed":
+        return (f"the staged {FAULT_SWEEP_NAME} records a sweep that did not "
+                f"pass (status {dossier.get('status')!r}, "
+                f"{values['failed']} of {values['steps']} steps failed): an "
+                "honest signature over failing evidence does not make it a pass")
+    return ""
+
+
+#: The deploy backend whose staged artifact is a set of wasm modules, read back
+#: on receive for their ACTUAL import section.
+WASM_BACKEND = "wasm"
+
+
+def staged_wasm_imports(backend_dir: Path) -> dict:
+    """`{module name: sorted capability tokens}` the staged wasm modules
+    actually import, read from the bytes in hand: a `.wat` module's import
+    section via `least_authority.wasm_import_capabilities`, a binary `.wasm`
+    one via `wasm_confinement.component_imports`. Structural seams (the WAL
+    channel, the job pump, spawn/config/dispose) are not capabilities and are
+    not listed. Raises `RevlError` on a module that cannot be read."""
+    from .least_authority import wasm_import_capabilities  # noqa: PLC0415
+
+    found: dict = {}
+    for path in sorted(Path(backend_dir).rglob("*")):
+        if not path.is_file():
+            continue
+        if path.suffix == ".wat":
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as error:
+                raise RevlError(str(path), 0,
+                                f"cannot read the staged wasm module: {error}"
+                                ) from error
+            caps = wasm_import_capabilities(text)
+        elif path.suffix == ".wasm":
+            from .wasm_confinement import component_imports  # noqa: PLC0415
+
+            caps = set()
+            for imp in component_imports(path.read_bytes()):
+                module = imp.module
+                if module.startswith("coeffect:") and module != "coeffect:revl:wal":
+                    caps.add(module[len("coeffect:"):].rsplit("/", 1)[-1])
+                elif module.startswith("route:"):
+                    caps.add(module[len("route:"):].rsplit("/", 1)[-1])
+        else:
+            continue
+        name = path.name.split(".", 1)[0]
+        found[name] = sorted(set(found.get(name, ())) | set(caps))
+    return found
+
+
+def _wasm_import_problem(backend_dir: Path, ir: Mapping,
+                         ceiling: Optional[frozenset]) -> str:
+    """Why the staged wasm modules' ACTUAL imports are not admissible, or `""`.
+
+    Each module's imported capabilities must be inside what the
+    signature-bound IR declares for that component (its `requires` keys plus
+    its G8 reach), and inside this receiver's capability ceiling when it has
+    one. Fail closed: an unreadable module refuses."""
+    from .audit_diff import audit_report  # noqa: PLC0415
+    from .policy import UNBOUNDED, component_reach  # noqa: PLC0415
+
+    try:
+        actual = staged_wasm_imports(backend_dir)
+    except Exception as error:  # noqa: BLE001 - any unreadable module refuses
+        return (f"the staged emitted/{WASM_BACKEND}/ modules cannot be read "
+                f"back for their import section, so the imports cannot be "
+                f"checked: {error}")
+    try:
+        audit = audit_report(dict(ir))
+    except Exception as error:  # noqa: BLE001
+        return ("this receiver cannot derive the declared capabilities of the "
+                f"staged composition, so it cannot check its imports: {error}")
+    components = {c.get("name"): c for c in ir.get("components") or []}
+    for name, caps in sorted(actual.items()):
+        if not caps:
+            continue
+        component = components.get(name)
+        declared: set = set()
+        if component is not None:
+            declared.update((component.get("requires") or {}).keys())
+            declared.update(r.token for r in component_reach(audit, name))
+        if UNBOUNDED not in declared:
+            undeclared = sorted(set(caps) - declared)
+            if undeclared:
+                return (f"the staged wasm module `{name}` imports "
+                        f"{', '.join(undeclared)}, which the signature-bound "
+                        f"{IR_DOCUMENT} does not declare for it (declared: "
+                        f"{', '.join(sorted(declared)) or 'none'}); the actual "
+                        "import section is read from the bytes in hand, not "
+                        "taken from the emitter's word")
+        if ceiling is not None:
+            over = sorted(set(caps) - set(ceiling))
+            if over:
+                return (f"the staged wasm module `{name}` imports "
+                        f"{', '.join(over)}, outside this receiver's ceiling "
+                        f"({', '.join(sorted(ceiling)) or 'none'})")
+    return ""
+
+
+def _is_public_key(key) -> bool:
+    """Is `key` a pinned ECDSA public key (`peer_identity.PublicIdentity`)
+    rather than a shared HMAC secret? Decided by the TYPE of what this
+    receiver pinned, never by anything an attestation says about itself."""
+    from .peer_identity import PublicIdentity  # noqa: PLC0415 - cycle via attest
+
+    return isinstance(key, PublicIdentity)
+
+
 def _receipt_mac(body: Mapping, host_key: bytes) -> str:
     """The receipt MAC: domain-tagged HMAC-SHA256 over the canonical body bytes
     (`body` is the receipt with its `signature` member removed).
@@ -705,20 +850,23 @@ def admit(bundle_dir: Path | str, *, trust: TrustStore,
     # member the decider of the trust-domain question: relabel it `ed25519` and
     # the refusal evaporated, while `verify_attestation` went on MAC-ing with
     # the symmetric key regardless. The algorithm this build can verify is a
-    # property of THIS code, so it is read from this code: every attestation
-    # `attest.verify_attestation` accepts is HMAC (it now refuses any other
-    # `sign_alg`), and a symmetric verifier is a forger, so a declared
-    # cross-domain deploy is refused outright.
-    if trust.cross_domain:
+    # property of THIS code and of the key THIS receiver pins, so it is read
+    # from those: a cross-domain receiver is admitted only when the key it pins
+    # for this signer is a PUBLIC key. Then `attest.verify_attestation` checks
+    # ECDSA and nothing else (an ECDSA record re-labelled `hmac-sha256` is
+    # refused), and this receiver cannot forge what it verifies. A shared
+    # secret pinned for a cross-domain signer is refused outright, because a
+    # symmetric verifier is a forger.
+    key = trust.key_for(kid)
+    if trust.cross_domain and key is not None and not _is_public_key(key):
         return _refusal(
             LINK_SIGNER,
             "this receiver declares the signer a different trust domain, but "
-            f"every attestation this build verifies is the symmetric "
-            f"{attest.SIGN_ALG!r}. A verifier that holds the secret is also a "
-            "forger, so `signer untrusted` would be a fiction. Refusing until "
-            "the asymmetric (Ed25519) upgrade lands "
-            "(docs/design/118-revl-deploy.md §2.4).")
-    key = trust.key_for(kid)
+            f"it pins a shared {attest.SIGN_ALG!r} secret for key_id {kid!r}. "
+            "A verifier that holds the secret is also a forger, so `signer "
+            "untrusted` would be a fiction. Pin the signer's public key "
+            f"({attest.SIGN_ALG_ECDSA!r}) instead "
+            "(docs/design/118-revl-deploy.md §2.4).", key_id=kid)
     if key is None:
         known = ", ".join(sorted(trust.keys)) or "(none)"
         revoked = " (REVOKED on this receiver)" if kid in trust.revoked else ""
@@ -816,7 +964,8 @@ def admit(bundle_dir: Path | str, *, trust: TrustStore,
     # (f) every other bound facet, re-hashed from the staged file.
     for facet_name, filename in ((FACET_POLICY, POLICY_NAME),
                                  (FACET_LOCK, LOCK_NAME),
-                                 (FACET_GAUNTLET, GAUNTLET_NAME)):
+                                 (FACET_GAUNTLET, GAUNTLET_NAME),
+                                 (FACET_FAULT_SWEEP, FAULT_SWEEP_NAME)):
         if facet_name not in bindings:
             continue
         path = root / filename
@@ -914,6 +1063,15 @@ def admit(bundle_dir: Path | str, *, trust: TrustStore,
             f"chain binds no `{FACET_GAUNTLET}` facet; absent evidence is "
             "refused, never counted as evidence that passed")
 
+    # (f3) the fault-sweep COUNTS. (f) above proved the staged dossier is the
+    # signed one; this reads what it says, so a bound sweep that failed a step,
+    # or whose counts do not add up, is refused rather than carried along under
+    # an honest signature.
+    if FACET_FAULT_SWEEP in bindings:
+        problem = _fault_sweep_problem(root / FAULT_SWEEP_NAME)
+        if problem:
+            return _refusal(FACET_FAULT_SWEEP, problem)
+
     # (g) capability ceiling: a deploy may not widen authority (§2.2, G1/G9).
     #
     # Measured off `ir/ir.json`, the AUTHORITY, and never off `policy.json`,
@@ -971,6 +1129,17 @@ def admit(bundle_dir: Path | str, *, trust: TrustStore,
                     f"the staged {POLICY_NAME} does not project the staged "
                     f"composition: it records {shown}, the {IR_DOCUMENT} this "
                     f"receiver admitted reaches {sorted(wanted)}")
+
+    # (g2) the ACTUAL wasm imports. The emitter asserts at emit time that a
+    # component's host imports are inside its declared capabilities, but that
+    # is the sender's bookkeeping. Here the receiver reads the import section
+    # of the staged modules it will execute and requires every capability they
+    # import to be one the signature-bound IR declares for that component, and
+    # inside this receiver's own ceiling.
+    if trust.backend == WASM_BACKEND:
+        problem = _wasm_import_problem(backend_dir, ir, trust.capability_ceiling)
+        if problem:
+            return _refusal(LINK_CAPABILITY, problem)
 
     # (h) freshness: a signature proves authenticity, never current validity.
     #
@@ -1104,7 +1273,7 @@ def verify_receipt(receipt: Mapping, host_key: bytes) -> tuple[bool, str]:
     if receipt.get("version") != RECEIPT_VERSION:
         return False, (f"receipt version is {receipt.get('version')!r}, "
                        f"expected {RECEIPT_VERSION!r}")
-    if receipt.get("verdict") not in (ACCEPT, REFUSE, COMMITTED):
+    if receipt.get("verdict") not in (ACCEPT, REFUSE, COMMITTED, ABORTED):
         return False, f"receipt verdict is {receipt.get('verdict')!r}"
     return True, "receipt is authentic"
 
@@ -1645,6 +1814,8 @@ def serve_deploy_request(request_wire: Mapping, *,
     if kind == COMMIT_REQUEST_KIND:
         return serve_commit_request(request_wire, host_key=host_key,
                                     runtime_versions=runtime_versions, now=now)
+    if kind == ABORT_REQUEST_KIND:
+        return serve_abort_request(request_wire, host_key=host_key, now=now)
     return serve_admit_request(request_wire, key_paths=key_paths,
                                host_key=host_key,
                                require_gauntlet=require_gauntlet,
@@ -2144,6 +2315,185 @@ def request_commit(transport, request: CommitRequest, *,
     return ok, reason, response.receipt
 
 
+#: The ABORT leg of the runner protocol (S3 over a machine boundary). A host
+#: that answered COMMIT and is then told the federation aborted settles its own
+#: slice and answers with a SIGNED `ABORTED` receipt bound to the conductor's
+#: challenge. Domain-distinct kinds, as for the other two phases, so an abort
+#: can never be read as an admit or a commit.
+ABORT_REQUEST_KIND = "revl.deploy.abort-request"
+ABORT_RESPONSE_KIND = "revl.deploy.abort-response"
+ABORT_PROTOCOL_VERSION = "1.0"
+#: The fourth receipt verdict: "I settled what COMMIT loaded back to the prior
+#: generation". It shares the receipt kind and key with the other three but never
+#: a verdict, so it cannot stand in for an admission or a load.
+ABORTED = "ABORTED"
+ABORT_PHASE = "abort-unload"
+
+
+@dataclass(frozen=True)
+class AbortRequest:
+    """The conductor's ABORT request to a remote deploy-admit runner: the staged
+    bundle and backend the host committed, and a `challenge` the runner echoes
+    so the conductor binds the reply to THIS request."""
+
+    bundle: str
+    backend: str
+    challenge: str
+
+    def to_wire(self) -> dict:
+        return {"kind": ABORT_REQUEST_KIND,
+                "version": ABORT_PROTOCOL_VERSION,
+                "bundle": self.bundle,
+                "backend": self.backend,
+                "challenge": self.challenge}
+
+    @classmethod
+    def from_wire(cls, wire: Mapping) -> "AbortRequest":
+        """Parse an ABORT request off the wire, fail-closed — same discipline as
+        :meth:`CommitRequest.from_wire`."""
+        if not isinstance(wire, Mapping):
+            raise ValueError("abort request is not a mapping")
+        if wire.get("kind") != ABORT_REQUEST_KIND:
+            raise ValueError(
+                f"not a {ABORT_REQUEST_KIND} record: kind is "
+                f"{wire.get('kind')!r}")
+        if wire.get("version") != ABORT_PROTOCOL_VERSION:
+            raise ValueError(
+                f"abort request version is {wire.get('version')!r}, expected "
+                f"{ABORT_PROTOCOL_VERSION!r}")
+        values = {name: wire.get(name)
+                  for name in ("bundle", "backend", "challenge")}
+        for name, value in values.items():
+            if not isinstance(value, str) or not value:
+                raise ValueError(
+                    f"abort request {name!r} must be a non-empty string, got "
+                    f"{value!r}")
+        return cls(**values)
+
+
+@dataclass(frozen=True)
+class AbortResponse:
+    """The runner's ABORT reply: the signed `receipt` (ABORTED, or a REFUSE when
+    the host could not settle) plus the `challenge` echoed back."""
+
+    receipt: dict
+    challenge: str
+
+    def to_wire(self) -> dict:
+        return {"kind": ABORT_RESPONSE_KIND,
+                "version": ABORT_PROTOCOL_VERSION,
+                "challenge": self.challenge,
+                "receipt": dict(self.receipt)}
+
+    @classmethod
+    def from_wire(cls, wire: Mapping) -> "AbortResponse":
+        """Parse an ABORT response off the wire, fail-closed."""
+        if not isinstance(wire, Mapping):
+            raise ValueError("abort response is not a mapping")
+        if wire.get("kind") != ABORT_RESPONSE_KIND:
+            raise ValueError(
+                f"not a {ABORT_RESPONSE_KIND} record: kind is "
+                f"{wire.get('kind')!r}")
+        if wire.get("version") != ABORT_PROTOCOL_VERSION:
+            raise ValueError(
+                f"abort response version is {wire.get('version')!r}, expected "
+                f"{ABORT_PROTOCOL_VERSION!r}")
+        receipt = wire.get("receipt")
+        challenge = wire.get("challenge")
+        if not isinstance(receipt, Mapping):
+            raise ValueError("abort response carries no receipt mapping")
+        if not isinstance(challenge, str) or not challenge:
+            raise ValueError("abort response carries no challenge")
+        return cls(receipt=dict(receipt), challenge=challenge)
+
+
+def serve_abort_request(request_wire: Mapping, *,
+                        host_key: Optional[bytes] = None,
+                        now=None) -> dict:
+    """Runner side of the ABORT leg: settle this host's committed slice and
+    answer with a signed ABORTED receipt. Returns a response WIRE dict.
+
+    What a runner COMMIT holds is the load-time measurement of the staged bytes,
+    minted and returned inside that one exchange; the runner process ends with
+    the exchange and loads nothing that outlives it. So the unwind is the host's
+    own statement, signed with its own key, that nothing of the committed slice
+    remains, which the conductor verifies before it reports a rollback. A host
+    that cannot sign (no `host_key`) or cannot parse the request REFUSES, and
+    the conductor reports it `unresolved`.
+    """
+    try:
+        request = AbortRequest.from_wire(request_wire)
+    except ValueError as error:
+        challenge = ""
+        if isinstance(request_wire, Mapping):
+            got = request_wire.get("challenge")
+            challenge = got if isinstance(got, str) else ""
+        receipt = _refusal(LINK_TRANSPORT,
+                           f"the deploy abort request could not be parsed, so "
+                           f"nothing was settled: {error}")
+        return AbortResponse(receipt=receipt, challenge=challenge).to_wire()
+    if host_key is None:
+        receipt = _refusal(
+            LINK_TRANSPORT,
+            "the runner holds no signing key, so it cannot attest that it "
+            "settled its slice; an ABORT the conductor could not pin to the "
+            "host's key is refused rather than returned unsigned")
+        return AbortResponse(receipt=receipt,
+                             challenge=request.challenge).to_wire()
+    receipt = {
+        "kind": RECEIPT_KIND,
+        "version": RECEIPT_VERSION,
+        "verdict": ABORTED,
+        "phase": ABORT_PHASE,
+        "backend": request.backend,
+        "bundle": request.bundle,
+        "residue": {"clean": True, "outstanding": [],
+                    "proof": ("the runner loads nothing that outlives its "
+                              "COMMIT exchange, so the committed slice holds "
+                              "no runtime state on this host")},
+        "nonce": os.urandom(16).hex(),
+        "aborted_at": attest._now_iso(None) if now is None else str(now),
+    }
+    receipt["signature"] = _receipt_mac(receipt, host_key)
+    return AbortResponse(receipt=receipt, challenge=request.challenge).to_wire()
+
+
+def request_abort(transport, request: AbortRequest, *, host_key: bytes,
+                  now=None) -> tuple[bool, str, dict]:
+    """Conductor side of the ABORT leg. Answers `(ok, reason, receipt)`; `ok` is
+    True only for an ABORTED receipt that echoes this request's challenge and
+    verifies against the host's key. Anything else (a transport refusal, an
+    unreadable reply, an unsigned or REFUSE receipt) is `ok is False`, which the
+    caller reports `unresolved`: the conductor never reports a rollback it did
+    not obtain."""
+    try:
+        response = AbortResponse.from_wire(transport.send(request.to_wire(),
+                                                          now=now))
+    except ValueError as error:
+        refusal = _refusal(LINK_TRANSPORT,
+                           f"the runner's reply could not be read as an abort "
+                           f"response, so no settlement was received: {error}")
+        return False, refusal["reason"], refusal
+    if not hmac.compare_digest(response.challenge, request.challenge):
+        refusal = _refusal(
+            LINK_TRANSPORT,
+            "the runner's abort reply did not echo this request's challenge "
+            "nonce, so it is refused rather than mistaken for an answer to it")
+        return False, refusal["reason"], refusal
+    receipt = response.receipt
+    if receipt.get("verdict") != ABORTED:
+        return False, (f"the host did not settle its slice: "
+                       f"{receipt.get('reason') or receipt.get('verdict')}"), receipt
+    ok, why = verify_receipt(receipt, host_key)
+    if not ok:
+        return False, (f"the ABORT receipt is unattributable ({why}), so the "
+                       "rollback is not claimed"), receipt
+    if receipt.get("phase") != ABORT_PHASE:
+        return False, (f"the ABORT receipt is not a {ABORT_PHASE!r} record "
+                       f"(phase is {receipt.get('phase')!r})"), receipt
+    return True, "the host settled its slice and signed the settlement", receipt
+
+
 # ---------------------------------------------------------------------------
 # §1.2 / R4. the live cross-machine runner transport (SSH) — slice 1
 # ---------------------------------------------------------------------------
@@ -2179,9 +2529,9 @@ def request_commit(transport, request: CommitRequest, *,
 # Deliberately NOT here, and named so the boundary stays explicit (all §1.2 /
 # [REMAINS] or Deferred): the mTLS staging identity (R5; staging the sliced
 # bundle over scp under the pinned host key has since landed as
-# :func:`stage_bundle_over_ssh`), the replicated WAL, the partition-safe
-# distributed commit coordinator and its two-phase commit/ABORT over > 1 host
-# (S3), the container/microVM transport, and the Ed25519 migration a genuinely
+# :func:`stage_bundle_over_ssh`, and the ABORT leg as :func:`request_abort`),
+# the replicated WAL, the partition-safe distributed commit coordinator (S3),
+# the container/microVM transport, and the Ed25519 migration a genuinely
 # cross-trust-domain deploy needs (S2.4 / S5-A1).
 
 #: The subcommand the far host exposes as the runner. The conductor never trusts
@@ -4018,13 +4368,12 @@ class RemoteParticipant(Participant):
     different bytes than it was admitted to load REFUSES the commit here (design
     R2), so the seam does not weaken the load-measured guarantee.
 
-    `abort` is honest about this slice's boundary. The runner protocol carries
-    PREPARE and COMMIT but has no ABORT leg yet (that is the [REMAINS] two-phase
-    commit/abort over more than one host, S3), so the coordinator cannot drive a
-    remote unwind and MUST NOT report a rollback it did not obtain. It raises
-    :class:`Unreachable`, which :func:`run_deploy` records as `unresolved(...)` —
-    the same fail-closed verdict it gives any participant it cannot settle, to be
-    resolved by that host's own WAL, never a false `rolled-back`.
+    `abort` carries :func:`request_abort`: the HOST settles its committed slice
+    and returns a signed ABORTED receipt bound to this side's challenge. Only a
+    receipt that verifies against the host's key is returned as a settlement;
+    anything else raises :class:`Unreachable`, which :func:`run_deploy` records
+    as `unresolved(...)` — the coordinator MUST NOT report a rollback it did not
+    obtain (design note `docs/design/118-remote-abort.md`).
     """
 
     def __init__(self, identity: str, transport, *,
@@ -4070,11 +4419,20 @@ class RemoteParticipant(Participant):
         return {"ok": True, "receipt": receipt}
 
     def abort(self) -> dict:
-        raise Unreachable(
-            "the cross-machine ABORT leg is a later slice: the runner protocol "
-            "carries PREPARE and COMMIT but no ABORT, so this coordinator cannot "
-            "drive a remote unwind and will not report a rollback it did not "
-            f"obtain; settle participant {self.identity!r} against its own WAL")
+        request = AbortRequest(bundle=self._commit_request.bundle,
+                               backend=self._commit_request.backend,
+                               challenge=_new_challenge())
+        ok, reason, receipt = request_abort(self._transport, request,
+                                            host_key=self._host_key,
+                                            now=self._now)
+        if not ok:
+            # No signed settlement came back: the conductor will not report a
+            # rollback it did not obtain, so `run_deploy` records `unresolved`.
+            raise Unreachable(
+                f"participant {self.identity!r} did not settle on ABORT "
+                f"({reason}); settle it against its own WAL")
+        return {"ok": True, "identity": self.identity, "receipt": receipt,
+                "residue": receipt.get("residue")}
 
 
 # ---------------------------------------------------------------------------
@@ -5505,10 +5863,10 @@ def deploy_local_map(placement: Mapping, *, state_dir: Path | str,
 # reusing :func:`run_deploy` UNCHANGED. Nothing here is a second protocol — the
 # RemoteParticipant carries PREPARE (`request_admission`) and COMMIT
 # (`request_commit`, whose `compare_commit_receipt` gate is integral), and its
-# `abort` is the honest cross-machine one: the runner protocol has no ABORT leg,
-# so a committed remote is reported `unresolved`, never a rollback the conductor
-# did not obtain. The conductor holds only the commit ledger, exactly as for a
-# local deploy.
+# `abort` carries `request_abort`: a committed remote is reported rolled back only
+# on a signed ABORTED receipt from that host, and `unresolved` otherwise, never a
+# rollback the conductor did not obtain. The conductor holds only the commit
+# ledger, exactly as for a local deploy.
 #
 # The bundle is staged to each ssh host FIRST (design §1.3 step 2), over the same
 # pinned identity. A stage or a pre-flight host-key failure is a PREPARE-time

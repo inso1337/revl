@@ -12,8 +12,8 @@ that names the parameter. The codec is pinned in
 backends/typescript/tests/seam_variant.test.ts; the programs here
 (tests/fixtures/ts_seam) are real placements, two processes and a UDS seam. A
 `//=<tiers> <probe> => <answer>` line of a program is a probe of its component C;
-it runs for each pair of tiers it lists. With `REVL_REQUIRE_TIERS` naming a tier,
-a missing runtime FAILS instead of skipping.
+it runs for each pair of tiers it lists, for py to py only if it lists no ts. With
+`REVL_REQUIRE_TIERS` naming a tier, a missing runtime FAILS instead of skipping.
 
 NOT HERE, because the provider fails for a py consumer too, which has always
 sent the documented form: a java provider (its real runner does not decode a
@@ -37,12 +37,13 @@ ROOT = Path(__file__).resolve().parents[1]
 PROGRAMS = sorted((ROOT / "tests" / "fixtures" / "ts_seam").glob("*.rvl"))
 #: provider, consumer
 PAIRS = [("py", "ts"), ("ts", "ts"), ("rust", "ts"), ("go", "ts"), ("ts", "py"), ("ts", "rust"),
-         ("ts", "go")]
+         ("ts", "go"), ("py", "py")]
 
 
 def _rows(program: Path, *tiers: str) -> dict[str, str]:
     rows = re.findall(r"^//=(\S+) (.+?) => (.*)$", program.read_text(encoding="utf-8"), re.M)
-    return {p: v for on, p, v in rows if set(tiers) <= set(on.split(","))}
+    return {p: v for on, p, v in rows if set(tiers) <= set(on.split(","))
+            and ("ts" in tiers or "ts" not in on)}
 
 
 _REQUIRED = {t.strip() for t in os.environ.get("REVL_REQUIRE_TIERS", "").split(",") if t.strip()}

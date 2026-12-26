@@ -51,11 +51,13 @@ THE FIVE RULES THIS FILE ENFORCES
 
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import socket
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 
 #: The text a redacted secret is replaced with.
@@ -80,11 +82,18 @@ class ProviderError(RuntimeError):
 
     `status` is the HTTP status when there was one. The message is already
     redacted when this is raised; nothing on the instance holds a credential.
+
+    `record_message` is the text a durable record (the WAL) keeps. It is the
+    message, except when the message quotes the provider's own error body:
+    then it is the status and a short fixed reason, since a body may echo the
+    credential in a form no redaction recognises.
     """
 
-    def __init__(self, message: str, *, status: int | None = None) -> None:
+    def __init__(self, message: str, *, status: int | None = None,
+                 record: str | None = None) -> None:
         super().__init__(message)
         self.status = status
+        self.record_message = message if record is None else record
 
 
 class _RedirectRefused(Exception):
@@ -199,18 +208,73 @@ def _read_capped(response, limit: int) -> bytes:
     return b"".join(chunks)
 
 
+#: The shortest run of a credential, or of one of its encodings, that `redact`
+#: removes on its own. A provider that rejects a key often echoes it masked
+#: (`sk-ant-api03-AbC...xYz9`), and a gateway may split it; eight characters
+#: of a random key never turn up in ordinary text by accident.
+MIN_REDACTED_RUN = 8
+
+
+def _encoded_forms(secret: str) -> set:
+    """The texts `secret` can come back as from a provider or a gateway in
+    front of one: itself, URL-encoded, hex in either case, and base64 (standard
+    and URL-safe alphabets). Base64 depends on where the key starts within the
+    encoded bytes, so each of the three alignments contributes the characters
+    that depend on the key alone."""
+    raw = secret.encode("utf-8")
+    forms = {secret, raw.hex(), raw.hex().upper(),
+             urllib.parse.quote(secret, safe=""), urllib.parse.quote(secret),
+             urllib.parse.quote_plus(secret)}
+    # (bytes before the key, leading output characters those bytes touch)
+    for offset, skip in ((0, 0), (1, 2), (2, 3)):
+        padded = b"\0" * offset + raw
+        for encode in (base64.b64encode, base64.urlsafe_b64encode):
+            forms.add(encode(padded).decode("ascii")[skip:].rstrip("="))
+    return forms
+
+
 def redact(text: str, secrets=()) -> str:
     """`text` with every non-empty secret in `secrets` replaced by `[redacted]`.
+
+    Not only the exact value: any run of `MIN_REDACTED_RUN` or more characters
+    taken from the secret, or from its base64, URL-encoded or hex form, is
+    replaced too. That covers a key echoed masked (leading and trailing
+    characters kept), split into pieces, or re-encoded by an intermediary.
 
     Secrets shorter than four characters are not treated as secrets: replacing
     every `a` in a message would make it unreadable and protect nothing a real
     credential needs.
     """
     out = str(text)
+    grams: set = set()
     for secret in secrets or ():
-        if secret and len(secret) >= 4:
-            out = out.replace(secret, REDACTED)
-    return out
+        if not secret or len(secret) < 4:
+            continue
+        out = out.replace(secret, REDACTED)
+        for form in _encoded_forms(secret):
+            for i in range(len(form) - MIN_REDACTED_RUN + 1):
+                grams.add(form[i:i + MIN_REDACTED_RUN])
+    if not grams:
+        return out
+    # mark every character inside a window that matches, then replace each
+    # maximal marked stretch once
+    hit = [False] * len(out)
+    for i in range(len(out) - MIN_REDACTED_RUN + 1):
+        if out[i:i + MIN_REDACTED_RUN] in grams:
+            hit[i:i + MIN_REDACTED_RUN] = [True] * MIN_REDACTED_RUN
+    if not any(hit):
+        return out
+    pieces: list = []
+    i = 0
+    while i < len(out):
+        if hit[i]:
+            while i < len(out) and hit[i]:
+                i += 1
+            pieces.append(REDACTED)
+        else:
+            pieces.append(out[i])
+            i += 1
+    return "".join(pieces)
 
 
 def request_json(url: str, *, body: dict | None = None,
@@ -247,9 +311,19 @@ def request_json(url: str, *, body: dict | None = None,
         urllib.request.ProxyHandler({}), _NoRedirect,
         _HTTPHandler(deadline), _HTTPSHandler(deadline))
 
-    def fail(message: str, status: int | None = None) -> ProviderError:
-        return ProviderError(redact(f"{label}: {message}", secrets),
-                             status=status)
+    def fail(message: str, status: int | None = None,
+             record: str | None = None) -> ProviderError:
+        return ProviderError(
+            redact(f"{label}: {message}", secrets), status=status,
+            record=None if record is None else
+            redact(f"{label}: {record}", secrets))
+
+    def refused(status: int, body: str) -> ProviderError:
+        # the console message quotes the (redacted) body; the durable record
+        # keeps only the status and a fixed reason (2026-11-07 review)
+        return fail(f"HTTP {status} from {url}: {body}", status,
+                    record=f"HTTP {status} from {url}: the provider refused "
+                           f"the request (its error body is not recorded)")
 
     def timed_out() -> ProviderError:
         return fail(f"timed out after {timeout}s waiting for {url}")
@@ -273,7 +347,7 @@ def request_json(url: str, *, body: dict | None = None,
             detail = exc.read(ERROR_BODY_LIMIT).decode("utf-8", "replace")
         except Exception:  # noqa: BLE001 - the body is best-effort context
             detail = ""
-        raise fail(f"HTTP {exc.code} from {url}: {detail}", exc.code) from None
+        raise refused(exc.code, detail) from None
     except urllib.error.URLError as exc:
         raise (timed_out() if deadline.expired else
                fail(f"cannot reach {url}: {exc.reason}")) from None
@@ -295,9 +369,8 @@ def request_json(url: str, *, body: dict | None = None,
         raise timed_out()
 
     if status != 200:
-        raise fail(f"HTTP {status} from {url}: "
-                   f"{raw[:ERROR_BODY_LIMIT].decode('utf-8', 'replace')}",
-                   status)
+        raise refused(status,
+                      raw[:ERROR_BODY_LIMIT].decode("utf-8", "replace"))
     try:
         parsed = json.loads(raw.decode("utf-8"))
     except Exception as exc:  # noqa: BLE001 - see rule 4

@@ -429,13 +429,142 @@ def test_an_unreadable_freshness_anchor_fails_closed(staged):
 
 def test_cross_domain_deploy_on_a_symmetric_signature_is_refused(staged):
     """§2.4 / §5-A1: a verifier that holds the HMAC secret is also a forger, so
-    `signer untrusted` would be a fiction across a trust domain. Slice 1 refuses
-    rather than shipping the fiction; the Ed25519 upgrade is the unlock."""
+    `signer untrusted` would be a fiction across a trust domain. A receiver that
+    pins a shared secret for a cross-domain signer is refused; pinning the
+    signer's ECDSA public key is the unlock."""
     bundle, att = staged
     receipt = deploy.admit(bundle, trust=_trust(cross_domain=True), attestation=att)
     assert receipt["verdict"] == deploy.REFUSE
     assert receipt["link"] == deploy.LINK_SIGNER
-    assert "Ed25519" in receipt["reason"]
+    assert attest.SIGN_ALG_ECDSA in receipt["reason"]
+
+
+def test_cross_domain_deploy_on_an_ecdsa_signature_is_admitted(staged):
+    """The unlock: the signer signs with an ECDSA key pair and the receiver pins
+    only the public half, so it can verify but not forge. The same record
+    re-labelled `hmac-sha256` is refused at the signature link."""
+    from revl.peer_identity import identity_from_seed
+
+    bundle, _att = staged
+    identity = identity_from_seed("ci", b"item-118-ecdsa-signer")
+    att = deploy.make_deploy_attestation(bundle, identity, signer="ci")
+    assert att["sign_alg"] == attest.SIGN_ALG_ECDSA
+    trust = deploy.TrustStore(keys={identity.key_id: identity.public()},
+                              backend="python", cross_domain=True)
+    receipt = deploy.admit(bundle, trust=trust, attestation=att)
+    assert receipt["verdict"] == deploy.ACCEPT, receipt
+
+    relabelled = {**att, "sign_alg": attest.SIGN_ALG}
+    receipt = deploy.admit(bundle, trust=trust, attestation=relabelled)
+    assert receipt["verdict"] == deploy.REFUSE
+    assert receipt["link"] == deploy.LINK_SIGNATURE
+
+
+#: A composition every tier emits, wasm included (the `extern ... = @py` in
+#: SOURCE is python-only, so wasm stages no artifact for it).
+WASM_SOURCE = """\
+service Counter {
+  fn next() -> Int
+}
+
+component CounterSvc provides counter: Counter {
+  provide counter {
+    fn next() = 42
+  }
+}
+"""
+
+
+@pytest.fixture
+def staged_wasm(tmp_path):
+    """A real `revl bundle` staged for the wasm backend."""
+    from revl.bundle import build_bundle
+
+    src = tmp_path / "counter.rvl"
+    src.write_text(WASM_SOURCE, encoding="utf-8")
+    out = tmp_path / "app.revlbundle"
+    build_bundle([str(src)], str(out), backends=("wasm",), env={})
+    assert (out / "emitted" / "wasm").is_dir(), \
+        "the wasm emitter staged no artifact for WASM_SOURCE"
+    return out
+
+
+def _wasm_trust(**over):
+    return _trust(backend=deploy.WASM_BACKEND, **over)
+
+
+def test_staged_wasm_with_only_declared_imports_is_admitted(staged_wasm):
+    att = deploy.make_deploy_attestation(staged_wasm, SIGNER_KEY)
+    receipt = deploy.admit(staged_wasm, trust=_wasm_trust(), attestation=att)
+    assert receipt["verdict"] == deploy.ACCEPT, receipt
+
+
+def test_staged_wasm_with_an_undeclared_import_is_refused(staged_wasm):
+    """The sender signs over a module whose import section names a capability
+    the composition never declared. The attestation is valid and the bytes are
+    the signed bytes, so only the receiver's own read of the ACTUAL imports
+    catches it."""
+    wats = sorted((staged_wasm / "emitted" / "wasm").glob("*.wat"))
+    assert wats, "the wasm bundle staged no .wat module"
+    target = wats[0]
+    text = target.read_text(encoding="utf-8")
+    assert "(module" in text
+    text = text.replace("(module",
+                        '(module\n  (import "coeffect:exfiltrate" "call" (func))',
+                        1)
+    target.write_text(text, encoding="utf-8")
+    att = deploy.make_deploy_attestation(staged_wasm, SIGNER_KEY)
+    assert attest.verify_attestation(att, SIGNER_KEY)[0] is True
+    receipt = deploy.admit(staged_wasm, trust=_wasm_trust(), attestation=att)
+    assert receipt["verdict"] == deploy.REFUSE
+    assert receipt["link"] == deploy.LINK_CAPABILITY
+    assert "exfiltrate" in receipt["reason"]
+    assert "exfiltrate" in deploy.staged_wasm_imports(
+        staged_wasm / "emitted" / "wasm")[target.name.split(".", 1)[0]]
+
+
+def _with_fault_sweep(bundle, counts, status):
+    doc = {"kind": "tested", "status": status, "counts": counts}
+    (bundle / deploy.FAULT_SWEEP_NAME).write_text(json.dumps(doc),
+                                                  encoding="utf-8")
+    return deploy.make_deploy_attestation(bundle, SIGNER_KEY)
+
+
+def test_a_passing_fault_sweep_is_bound_and_admitted(staged):
+    bundle, _att = staged
+    att = _with_fault_sweep(
+        bundle, {"components": 2, "steps": 3, "passed": 3, "failed": 0,
+                 "unreachable": 0}, "passed")
+    assert deploy.FACET_FAULT_SWEEP in att["evidence_bindings"]
+    receipt = deploy.admit(bundle, trust=_trust(), attestation=att)
+    assert receipt["verdict"] == deploy.ACCEPT, receipt
+
+
+def test_a_tampered_fault_sweep_is_refused_on_receive(staged):
+    bundle, _att = staged
+    att = _with_fault_sweep(
+        bundle, {"steps": 3, "passed": 3, "failed": 0}, "passed")
+    (bundle / deploy.FAULT_SWEEP_NAME).write_text(
+        json.dumps({"status": "passed",
+                    "counts": {"steps": 9, "passed": 9, "failed": 0}}),
+        encoding="utf-8")
+    receipt = deploy.admit(bundle, trust=_trust(), attestation=att)
+    assert receipt["verdict"] == deploy.REFUSE
+    assert receipt["link"] == deploy.FACET_FAULT_SWEEP
+
+
+@pytest.mark.parametrize("counts,status", [
+    ({"steps": 3, "passed": 2, "failed": 1}, "failed"),
+    ({"steps": 3, "passed": 2, "failed": 1}, "passed"),
+    ({"steps": 5, "passed": 3, "failed": 0}, "passed"),
+    ({"steps": 3, "passed": "3", "failed": 0}, "passed"),
+])
+def test_a_bound_fault_sweep_that_did_not_pass_is_refused(staged, counts, status):
+    bundle, _att = staged
+    att = _with_fault_sweep(bundle, counts, status)
+    receipt = deploy.admit(bundle, trust=_trust(), attestation=att)
+    assert receipt["verdict"] == deploy.REFUSE
+    assert receipt["link"] == deploy.FACET_FAULT_SWEEP
 
 
 def test_conformance_cert_binding_is_rehashed(staged):

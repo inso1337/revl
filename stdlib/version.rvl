@@ -150,6 +150,34 @@
 //        and `post_json_streamed`. A vendored copy under the old stamp cannot
 //        read a server-sent-events reply as it arrives, so its author is still
 //        writing the request as a host `@py` body.
+//  19 -> the `stdlib/value.rvl` record readers answer for a `Map` on ts as they
+//        do on py (issue #4113). A vendored copy under the old stamp reads a
+//        `Map` as an empty record on ts, with no error.
+//  20 -> `stdlib/net.rvl` gains the narrow loopback allowance: the
+//        `loopback_http` field on `NetCall`, `allow_loopback_http`, and the
+//        `get_loopback`, `post_json_loopback` and `post_form_loopback` surface.
+//        Plain `http://` is accepted only when the flag is set AND the URL's
+//        host is a literal loopback address (127.0.0.0/8 or ::1, never a name
+//        that needs a lookup); every other `http://` is refused before a
+//        socket opens, and redirects are still never followed. A vendored copy
+//        under the old stamp refuses every plain-http call, so its author is
+//        still hand-writing the local service's HTTP body.
+//  21 -> adds `stdlib/derived.rvl` (derived values that go stale): the
+//        versioned input store and the derived-value record --
+//        `InputVersion`, `InputStore`, `InputUse`, `InputChange`, `Derived`,
+//        `Reading` (`Current` / `Stale` / `Retracted`), `inputs_empty`,
+//        `input_version`, `supersede_in`, `retract_in`, `unsupersede_in`,
+//        `derive` and `derived_get`. Same reason as item 104: a vendored copy
+//        under the old stamp has no way to say which input versions a
+//        derived value used, so a corrected input leaves its conclusion
+//        reading as current.
+//  22 -> `stdlib/auth.rvl`'s `Auth` service gains the read-only subject
+//        accessor `subject(who: Principal) -> Str` (issue #2951, #4278): the
+//        subject `validate` recorded in a principal it minted, as a plain
+//        `Str` -- it cannot construct, alter or widen a `Principal`, and
+//        `validate` stays the sole producer. A vendored copy under the old
+//        stamp has no owner read, so a service scoping data to an owner is
+//        still naming host code, which the untrusted-author profile refuses.
 pub fn stdlib_version() -> Str {
-  return "18"
+  return "22"
 }

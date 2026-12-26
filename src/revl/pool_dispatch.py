@@ -357,6 +357,10 @@ LOCAL_ONLY_RUN_FLAGS: tuple[tuple[str, str, Any], ...] = (
     ("receipts_worker", "--receipts-worker", None),
     ("receipts_session", "--receipts-session", None),
     ("trace", "--trace", None),
+    # issue #4025: --quiet-trace silences the host trace on THIS machine's
+    # stdout; a pool member prints its own host events, so the flag is
+    # refused by name rather than accepted and dropped.
+    ("quiet_trace", "--quiet-trace", False),
     # issue #2730: the attestation is checked against THIS machine's
     # composition and written to THIS run's trace, which a pool dispatch does
     # not write; refused by name rather than accepted and dropped.
