@@ -25,12 +25,14 @@ call it receives, and the rejected request adds none.
 The ts half: the RUN path already admits this shape — `ts_safe_ir` (roadmap
 item 144) drops the use-imported `host_validate` (no `@ts` body, issue #1554)
 from the IR before the ts emitter sees it, and no composed component reaches
-it, so the narrowed IR emits cleanly (verified by probe). Plain
-`revl emit --backend typescript` still refuses naming `host_validate`, matching
-the pinned posture for an unreached bodyless extern (evolve_loop.rvl's
-`host_propose`). The remaining work is the ts-side refusal test: booting the
-emitted module on node and proving a rejected session id is refused before the
-operation runs.
+it, so the narrowed IR emits cleanly. Plain `revl emit --backend typescript`
+still refuses naming `host_validate`, matching the pinned posture for an
+unreached bodyless extern (evolve_loop.rvl's `host_propose`). The live ts
+refusal proof — the emitted module booted on node, a rejected session id
+refused before the operation runs — is
+backends/typescript/test_auth_composition_validator_3991_ts.py, which lives
+under backends/typescript/ because that is the tree the CI job that
+provisions cordis-ts runs.
 """
 
 import importlib.util
