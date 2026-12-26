@@ -99,6 +99,7 @@ from . import leases as _leases
 from . import operator as _operator
 from ..errors import RevlError
 from .. import answer as _answer
+from . import answer_profile as _answer_profile
 from . import gauntlet as _gauntlet
 from . import quarantine as _quarantine
 from . import quorum as _quorum
@@ -8147,6 +8148,12 @@ del _BY_NAME
 # core verb literal above stays owned by the authoring loop.
 TOOLS.extend(_update_tools.TOOLS)
 
+# the answer profiles (`agent`, the MCP default, and `full`): each verb with
+# both declares `profile`, `limit` and `cursor`, and `handle` shapes its answer
+for _tool in TOOLS:
+    if _tool["name"] in _answer_profile.PAGED:
+        _tool["inputSchema"]["properties"].update(_answer_profile.SCHEMA)
+
 # issue #2532: every schema says what the dispatch enforces: a top-level key
 # the verb does not declare is refused by name, not ignored. Set here, once,
 # over the assembled list, so a verb added anywhere above cannot miss it.
@@ -8350,6 +8357,16 @@ def handle(message: dict) -> dict | None:
         # tiered list therefore stays exactly `CORE`: every verb is one listed
         # tool away, and the hatch itself adds no listed verb.
         payload = _unknown_arguments(name, arguments)
+        # the answer profile's options are the dispatcher's, not the verb's:
+        # the handler never sees them, and a bad one refuses before it runs
+        shaped = name in _answer_profile.PAGED
+        options: dict = {}
+        if payload is None and shaped:
+            arguments, options = _answer_profile.split(arguments)
+            try:
+                _answer_profile.parse(options)
+            except _answer_profile.OptionError as error:
+                payload = _session_error(str(error), category="usage")
         if payload is not None:
             pass
         elif name == _disclosure.DISCOVERY and _disclosure.is_hatch(arguments):
@@ -8376,6 +8393,13 @@ def handle(message: dict) -> dict | None:
         # `revl_verbs` is indistinguishable from a direct one here too.
         _brief.observe(SESSION, _called_verb(name, params.get("arguments") or {}),
                        payload)
+        # the answer profile: the brief above recorded the full verdict, and
+        # the agent profile is a subset of it (`answer_profile.py`)
+        if shaped and options is not None:
+            try:
+                payload = _answer_profile.shape(name, payload, options)
+            except _answer_profile.OptionError as error:
+                payload = _session_error(str(error), category="usage")
         payload = _ambient.stamp(payload, state)
         result = {
             # issue #2847: compact, because nothing reads the whitespace and

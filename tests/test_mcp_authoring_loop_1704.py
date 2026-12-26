@@ -98,7 +98,7 @@ def test_the_loop_verbs_are_real_tools():
 # ---------------------------------------------------------- 3. the self-check
 
 def test_a_clean_check_passes_all_nine_guarantees():
-    result = _call("revl_check", {"source": CLEAN})
+    result = _call("revl_check", {"source": CLEAN, "profile": "full"})
     check = result["selfCheck"]
     assert [g["code"] for g in check["guarantees"]] == [f"G{n}" for n in range(1, 10)]
     assert {g["status"] for g in check["guarantees"]} == {"pass"}

@@ -263,7 +263,8 @@ def test_the_old_fields_are_unchanged(_fresh_server_session):
     """`repair` is additive: the diagnostic beside it is the same record the
     refusal carried before (severity, code, category, file, line, message,
     guarantee and fix), and the verdict is still `ok: false`."""
-    refused = _call("revl_check", {"source": MISSING_FIELD})
+    refused = _call("revl_check", {"source": MISSING_FIELD,
+                                   "profile": "full"})
 
     assert refused["ok"] is False
     assert refused["diagnostics"] == [{
