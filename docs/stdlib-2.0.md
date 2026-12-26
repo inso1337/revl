@@ -745,6 +745,101 @@ pub extern emission fn random_token(n: Int) -> Str = @py {
 pub fn new_session_id() -> Str { return random_token(16) }
 ```
 
+## `Task[T]`: the handle of a started call (issue #3968)
+
+`let t = start <call>` in a provide-method body (docs/syntax-2.0.md §5,
+docs/design/3968-task-start.md) runs an async call without awaiting it and
+binds its handle. `T` is the type the awaited call would have produced
+(`Job.run` gives `Str`). The handle is a value with three builtins and one
+statement:
+
+| method | arity | semantics | py | ts |
+|---|---|---|---|---|
+| `done()` | 0 | `true` once the call returned, failed or was cancelled | `t.done()` | `t.done()` |
+| `result()` | 0 | non-blocking: `None` while running, `Some(Ok(v))` once returned, `Some(Err(cause))` once failed or cancelled (`cause` is `"cancelled"`, else the host error's text) | `t.result()` | `t.result()` |
+| `cancel()` | 0 | running -> cancelled, `true`; `false` when already settled | `t.cancel()` | `t.cancel()` |
+| `await t` | statement | waits until the task settles; a failed or cancelled task faults the awaiting method. An `await` is a statement, so the value is read through `result()` afterwards | `await t` | `await t` |
+
+Ownership and reporting, on both tiers:
+
+- a task belongs to the activation that started it. Its frame adopts one
+  effect at the first `start`; the disposer cancels every task still running
+  on unload, abort or swap and records `task <label> cancelled on unload`,
+  so a task started in a provide method cannot outlive its component;
+- a method still running after its activation was torn down gets a handle that
+  is already cancelled. On ts the call is not made. On python the call
+  expression has already been evaluated, so an async body never runs, but a job
+  or a recorded crossing it opened is opened and then cancelled;
+- under an E-Stop (python) teardown runs nothing, so running tasks are not
+  cancelled by it, like the inverses it leaves owed;
+- a failure is recorded when it happens (`task <label> failed: <cause>`).
+  Reading `result()` or awaiting the handle marks it read; a failure nobody
+  read is recorded again at disposal (`task <label> failed unread: <cause>`)
+  and joins the frame's task residue, which `assert no_residue` reports;
+- the call is checked as the awaited call would be: the same `emit` marker,
+  the same G4 emission reach of the method that starts it, the same
+  approvals.
+- the handle does not cross a service boundary: a service parameter or
+  return, a record field, a variant payload or a `handoff` state naming
+  `Task[T]` is refused ("a started task's handle does not cross a
+  service boundary"); pass the value read through `result()` instead.
+- the started expression is the call itself: a value computed from a call
+  (`start w.long("a").length()`) is refused, since the body would await the
+  call and the frame would receive a plain value.
+- the name is not reserved: the handle's type head is the applied `Task[T]`
+  only, so a service, record or alias a document names `Task` keeps its own
+  methods, its own well-formedness and its place in a signature.
+
+Keeping a handle between calls. A component may keep the handles of its
+running tasks in its own `Map`, and a later method call of the same component
+may read one (`done()`, `result()`) or cancel it (`cancel()`). The component's
+own `Map` is the one supported home: this adds no other, and a handle still
+does not cross a service boundary. The task stays owned by the activation that
+started it. On unload every task still running is cancelled before the `Map`
+is dropped (the call's own cleanup runs later, see below), and a swapped-in
+replacement starts with its own empty `Map`.
+
+Each `effect` on the `Map` keeps a teardown entry until the component unloads,
+as any method-body step does. Removing the handle releases nothing: the
+`effect tasks.remove(..)` adds an entry of its own, and the handle stays
+reachable from it. A long-lived component that stores one handle per piece of
+work therefore grows for as long as it stays loaded, by up to about ten
+kilobytes per piece of work plus whatever its result holds. On ts that is so
+for every insert and remove. Python has one exception: inserting again under
+the same literal or variable key, with nothing but other such inserts in
+between, keeps one entry per key and drops the overwritten handle. The frame's
+own list of tasks does not grow this way: it releases a task once it has
+settled, except that a failure nobody has read is kept until it is read or the
+component unloads.
+
+Ambient context. A task starts with a copy of the starter's context as it is at
+`start` (python `contextvars`, ts `AsyncLocalStorage`). What either side sets
+afterwards is not seen by the other, nor by another task, including across an
+`await`. `asyncio.to_thread` carries the task's context into the thread, and
+nothing the thread sets comes back.
+
+What `cancel()` reaches. The handle settles as cancelled at once; `cancel()`
+does not wait for the call to clean up, and neither does an unload. In both
+tiers a thread or a child process the call is waiting on is not interrupted:
+it runs to its end and its result is dropped, so a caller that needs the
+process gone has to end it itself. The method's `effect .. undo` and
+`compensate` steps belong to the component's activation and are not run by
+`cancel()`.
+
+- python cancels the `asyncio` task: the host body's `finally` runs on a later
+  turn of the event loop and nothing after the cancelled `await` runs.
+- A JavaScript Promise cannot be interrupted. On ts `cancel()` calls the
+  awaitable's own `cancel()` when it has one (a `Job.run` handle does) and
+  drops what the call settles to, but the method keeps running: its `finally`
+  and every step after the `await`, emissions and state writes included, happen
+  when the host call returns.
+
+On ts a call through a spawned instance is not awaited where it is written,
+with or without `start`, so do not pass one as an argument of another call.
+
+The `cause` of a failure is the host error's text, which on python starts with
+the exception type (`RuntimeError: boom`) and on ts is the message (`boom`).
+
 ## Versioning
 
 Integer division and modulo are specified in **docs/arithmetic.md**, including
