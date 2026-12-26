@@ -143,7 +143,7 @@ fn split_fn_type(name: Str) -> FnParse {
 
 // The result of parse_type. head == "" is the reference's None (an empty/None
 // spelling). A function type normalises to (FN_HEAD, params ++ [returns]).
-type Parsed = { head: Str, args: List[Str] }
+pub type Parsed = { head: Str, args: List[Str] }
 
 pub fn parse_type(name: Str) -> Parsed {
   if (name == "") { return { head: "", args: [] } }

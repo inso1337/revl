@@ -8,7 +8,7 @@ import contextvars
 import os
 import re
 import textwrap
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields as _dc_fields, is_dataclass as _is_dataclass
 
 from . import parser as _ast
 from ._paths import backends_root, relpath_or_abs, stdlib_root
@@ -1834,6 +1834,7 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     # included module declares `pub` is left out: that body is missing an
     # import, not reaching into another module's implementation.
     merged.module_private = _module_private_spellings(included, root_ids)
+    _refuse_cross_module_private_types(included, root_ids)
     _apply_module_privacy(included, carried, root_ids)
 
     for module in included:
@@ -2458,6 +2459,160 @@ def _module_private_spellings(included: list[_LoadedModule],
             elif id(module) not in root_ids:
                 private.setdefault(decl.name, relpath_or_abs(module.path))
     return {name: where for name, where in private.items() if name not in public}
+
+
+def _module_private_type_spellings(included: list[_LoadedModule],
+                                   root_ids: set[int]) -> dict[str, str]:
+    """{bare name: declaring file} for every non-`pub` TYPE of a `use`d
+    (non-root) module of `included` that no included module declares `pub`
+    (issue #3987) — the type-namespace twin of `_module_private_spellings`.
+    An `event` declaration's record half is a sibling `TypeDecl`, so an
+    event type is covered here too. A root's declaration is the composition's
+    own, never an import, so it is left out exactly as the fn/extern map
+    leaves it out."""
+    public: set[str] = set()
+    private: dict[str, str] = {}
+    for module in included:
+        for decl in module.program.type_decls:
+            if decl.public:
+                public.add(decl.name)
+            elif id(module) not in root_ids:
+                private.setdefault(decl.name, relpath_or_abs(module.path))
+    return {name: where for name, where in private.items() if name not in public}
+
+
+# issue #3987: the AST fields that carry a written type annotation. The walk
+# below recurses into every dataclass field, so no sub-expression is missed;
+# only the fields listed here are READ as annotations, which is what keeps
+# ordinary name strings (a binding, a case name, a capability token) out of
+# the check. Positions that carry their annotation inside a tuple (a service
+# method's (name, type) params, a component's (local, service, line) requires)
+# are read explicitly in the walk.
+_TYPE_ANNOTATION_FIELDS: dict[type, tuple[str, ...]] = {
+    _ast.FnParam: ("type",),
+    _ast.FnDecl: ("returns",),
+    _ast.ExternDecl: ("returns",),
+    _ast.MethodDecl: ("returns",),
+    _ast.RecordField: ("type",),
+    _ast.VariantCase: ("payload",),
+    _ast.ConfigField: ("type",),
+    _ast.ProvideMethod: ("param_types", "returns"),
+    _ast.HandoffStmt: ("state_type",),
+    _ast.LetEffect: ("declared_type",),
+    _ast.LetStmt: ("type",),
+    _ast.ExprArrow: ("written_param_types", "written_returns"),
+    _ast.ExprHole: ("type",),
+    _ast.ExprDecode: ("type",),
+}
+
+
+class _PrivateTypeAnnotationWalk:
+    """Read-only walk of one module's AST for issue #3987: every written type
+    annotation, at any depth, checked against the private-type map."""
+
+    def __init__(self, private: dict[str, str], services: set[str],
+                 path: str, own: set[str]) -> None:
+        self.private = private
+        self.services = services
+        self.path = path
+        self.own = own
+
+    def check_type(self, t, line, skip) -> None:
+        if not t:
+            return
+        head, args = parse_type(t)
+        if (head and head not in skip and head not in self.own
+                and head not in self.services
+                and head not in _BUILTIN_TYPE_NAMES
+                and not head.startswith("?")):
+            where = self.private.get(head)
+            if where is not None:
+                raise RevlError(
+                    self.path, line,
+                    f"`{head}` is module-private in `{where}` and cannot be imported (G1)",
+                    hint=f"mark `type {head}` as `pub type {head}` in {where} "
+                         f"and import it by name: `use \"...\" {{ {head} }}`",
+                    code="G1", category="binding")
+        for arg in args:
+            self.check_type(arg, line, skip)
+
+    def walk(self, node, skip=frozenset()) -> None:
+        # Iterative, not recursive: a deeply nested body must not hit the
+        # interpreter's recursion ceiling here when the parser and the
+        # lowering (which raise it while they run) admit it. Children are
+        # pushed in reverse so the visit order stays the recursive DFS order,
+        # and the first refusal raised is the one the recursive walk would
+        # raise.
+        stack = [(node, skip)]
+        while stack:
+            node, skip = stack.pop()
+            if node is None or isinstance(node, (str, int, float, bool)):
+                continue
+            if isinstance(node, (list, tuple)):
+                for item in reversed(node):
+                    stack.append((item, skip))
+                continue
+            if isinstance(node, dict):
+                for item in reversed(list(node.values())):
+                    stack.append((item, skip))
+                continue
+            if not _is_dataclass(node) or isinstance(node, type):
+                continue
+            if isinstance(node, (_ast.FnDecl, _ast.ExternDecl)):
+                skip = skip | frozenset(node.type_params or ())
+            elif isinstance(node, _ast.TypeDecl):
+                skip = skip | frozenset(node.params or ())
+            line = getattr(node, "line", 0)
+            for name in _TYPE_ANNOTATION_FIELDS.get(type(node), ()):
+                value = getattr(node, name, None)
+                if isinstance(value, list):
+                    for t in value:
+                        self.check_type(t, line, skip)
+                else:
+                    self.check_type(value, line, skip)
+            if isinstance(node, _ast.MethodDecl):
+                for _, t in node.params:
+                    self.check_type(t, line, skip)
+            elif isinstance(node, _ast.StreamIterStmt):
+                event = getattr(node, "event", None)
+                if event:
+                    self.check_type(event, line, skip)
+            elif isinstance(node, _ast.ComponentDecl):
+                for _local, spelled, req_line in list(node.requires) + list(node.provides):
+                    self.check_type(spelled, req_line, skip)
+            for f in reversed(_dc_fields(node)):
+                stack.append((getattr(node, f.name), skip))
+
+
+def _refuse_cross_module_private_types(included: list[_LoadedModule],
+                                       root_ids: set[int]) -> None:
+    """Issue #3987: a non-`pub` type of a `use`d module, named by its bare
+    name in another module's type annotation, is refused with the same G1
+    module-private diagnostic the named-import path raises (`_import_named`),
+    where a non-`pub` fn/extern named bare is already refused (issue #3004,
+    `_module_private_spellings`). Before this check the merged program
+    flattened every included module's type declarations into one table keyed
+    by bare name, so a consumer that imported only a fn could still write
+    `let h: Hidden = { ... }` against the module's private `Hidden`.
+
+    Runs BEFORE `_apply_module_privacy` renames a clashing private apart, so
+    every spelling is the one the author wrote. A module may always name its
+    own declarations, and a root module's private types stay shared with the
+    other roots, exactly as private fns/externs are under issue #3004. A name
+    any included module declares `pub` is left out of the map: that body is
+    missing an import, not reaching into another module's implementation.
+    Explicit type parameters (`fn id[T](...)`, a generic `type Box[T]`) are
+    skipped in their own signature; an explicit name that collides with a
+    declared type is already refused by `validate_explicit_tparams`."""
+    private = _module_private_type_spellings(included, root_ids)
+    if not private:
+        return
+    services = {svc.name for module in included for svc in module.program.services}
+    for module in included:
+        program = module.program
+        own = {decl.name for decl in program.type_decls}
+        own.update(ev.name for ev in getattr(program, "event_decls", ()))
+        _PrivateTypeAnnotationWalk(private, services, module.path, own).walk(program)
 
 
 def _apply_module_privacy(included: list[_LoadedModule],
