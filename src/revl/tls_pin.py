@@ -232,7 +232,7 @@ def py_pin_handler(pin: str) -> str:
                 raise TransportFault(
                     "remote: could not read the peer's TLS leaf certificate "
                     "for the pinned identity") from _exc
-            if _presented != _revl_pin_expected:
+            if not _hmac.compare_digest(_presented, _revl_pin_expected):
                 self.close()
                 raise TransportFault(
                     "remote: TLS leaf public key does not match the pinned "
@@ -248,4 +248,5 @@ def py_pin_handler(pin: str) -> str:
 
 #: The imports the pin handler needs beyond the emitted body's own. Kept beside
 #: the source so a caller cannot add the handler without them.
-PY_PIN_IMPORTS = "import hashlib as _hashlib, http.client as _http_client"
+PY_PIN_IMPORTS = ("import hashlib as _hashlib, http.client as _http_client, "
+                  "hmac as _hmac")

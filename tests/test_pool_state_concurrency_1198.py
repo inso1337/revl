@@ -376,6 +376,18 @@ def test_the_lock_is_not_reentrant_and_says_so(tmp_path):
         pass
 
 
+def test_the_lock_file_is_not_world_readable(tmp_path):
+    """Issue #4456 (P3-PP-009): the pool state lock file was created 0o644,
+    world-readable, so any local user could hold the advisory flock and block
+    every pool operation (DoS). It is now created 0o600."""
+    import stat
+
+    with ps.locked(tmp_path):
+        lock_path = tmp_path / ps.LOCK_FILE
+        mode = stat.S_IMODE(lock_path.stat().st_mode)
+        assert mode == 0o600, oct(mode)
+
+
 def test_a_failed_write_leaves_the_old_file_whole(tmp_path, monkeypatch):
     target = tmp_path / "roster.json"
     ps.write_json(target, {"members": {"a": 1}})
