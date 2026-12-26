@@ -1798,7 +1798,8 @@ def serve_deploy_request(request_wire: Mapping, *,
     and the real `revl deploy-admit` runner process (:func:`deploy_admit_command`)
     share, so the stub tested on one host and the process a live transport spawns
     route identically: a commit-request (:data:`COMMIT_REQUEST_KIND`) goes to
-    :func:`serve_commit_request`, and EVERYTHING ELSE goes to
+    :func:`serve_commit_request`, an abort-request (:data:`ABORT_REQUEST_KIND`)
+    goes to :func:`serve_abort_request`, and EVERYTHING ELSE goes to
     :func:`serve_admit_request`, which itself fail-closes on anything it cannot
     parse — so an unknown or malformed kind refuses rather than being silently
     mis-served (a commit mis-read as an admit would run a chain verify instead of
@@ -1831,9 +1832,9 @@ def serve_deploy_request(request_wire: Mapping, *,
 class InProcessTransport:
     """The orchestration channel of §1.2, stubbed to run the runner IN THIS
     PROCESS: no second machine, no ssh, no subprocess. It stands in for the
-    real SSH/scp transport so the whole PREPARE→COMMIT handshake is buildable
-    and testable on one host. :class:`StdioRunnerTransport` is the live
-    transport, over a child process (`.local`) and over ssh (`.ssh`), and
+    real SSH/scp transport so the whole PREPARE→COMMIT→ABORT handshake is
+    buildable and testable on one host. :class:`StdioRunnerTransport` is the
+    live transport, over a child process (`.local`) and over ssh (`.ssh`), and
     implements the same `send` contract.
 
     `send` carries the request through its canonical wire form and carries the
@@ -1844,10 +1845,11 @@ class InProcessTransport:
     configuration (the host's keys, evidence floor and receiver-side rules),
     exactly the state a real far host owns and the conductor never sees.
 
-    One channel carries BOTH phases, exactly as a real orchestration channel
-    does: `send` dispatches on the request `kind`, routing an admit-request to
-    :func:`serve_admit_request` (PREPARE) and a commit-request to
-    :func:`serve_commit_request` (COMMIT). The COMMIT leg reuses the host's own
+    One channel carries all three phases, exactly as a real orchestration
+    channel does: `send` dispatches on the request `kind`, routing an
+    admit-request to :func:`serve_admit_request` (PREPARE), a commit-request to
+    :func:`serve_commit_request` (COMMIT) and an abort-request to
+    :func:`serve_abort_request` (ABORT). The COMMIT leg reuses the host's own
     signing key and runtime versions but NOT its trust store — the chain was
     verified at PREPARE, and COMMIT is a fresh load-time measurement, not a
     second chain check (design R2).
@@ -1924,10 +1926,11 @@ class ProcessRunnerTransport:
     configuration lives entirely in `argv` (the runner's own key files and
     evidence floor), never in the request — the trust inversion S2.4 requires.
 
-    One long-lived process carries BOTH phases (PREPARE admit-requests and COMMIT
-    commit-requests), exactly as a real orchestration channel does; the runner
-    routes each line by its `kind` (:func:`serve_deploy_request`). It is a
-    context manager, and :meth:`close` reaps the child.
+    One long-lived process carries all three phases (PREPARE admit-requests,
+    COMMIT commit-requests and ABORT abort-requests), exactly as a real
+    orchestration channel does; the runner routes each line by its `kind`
+    (:func:`serve_deploy_request`). It is a context manager, and :meth:`close`
+    reaps the child.
 
     `now` on :meth:`send` is a same-process time hook (for TTL/freshness tests)
     and cannot cross to the child, which measures against real time; the argument
@@ -2420,6 +2423,11 @@ def serve_abort_request(request_wire: Mapping, *,
     remains, which the conductor verifies before it reports a rollback. A host
     that cannot sign (no `host_key`) or cannot parse the request REFUSES, and
     the conductor reports it `unresolved`.
+
+    The residue mint's `clean: True` is that same host signed statement about
+    its own residue, not an independent cleanliness check by the runner; an
+    independent check is deferred until a runner grows state that outlives its
+    exchange (docs/design/118-remote-abort.md:42-51, "Limits").
     """
     try:
         request = AbortRequest.from_wire(request_wire)
@@ -2447,6 +2455,12 @@ def serve_abort_request(request_wire: Mapping, *,
         "phase": ABORT_PHASE,
         "backend": request.backend,
         "bundle": request.bundle,
+        # `clean: True` is the host's signed statement about its own residue,
+        # not an independent cleanliness check by the runner: the runner loads
+        # nothing that outlives its COMMIT exchange, so there is no independent
+        # state to check against. Such a check is deferred until a runner grows
+        # state that outlives its exchange (docs/design/118-remote-abort.md:
+        # 42-51, "Limits"); do not add one here ahead of that design change.
         "residue": {"clean": True, "outstanding": [],
                     "proof": ("the runner loads nothing that outlives its "
                               "COMMIT exchange, so the committed slice holds "
@@ -5175,10 +5189,11 @@ def deploy_admit_command(args) -> int:
     trust inversion), and writes one JSON reply per line to stdout. A PREPARE
     admit-request runs the chain verify (:func:`serve_admit_request`); a COMMIT
     commit-request runs the load-time measurement (:func:`serve_commit_request`);
-    the routing is :func:`serve_deploy_request`, the same dispatch
-    :class:`InProcessTransport` uses, so this process and the one-host stub
-    behave identically. One process serves BOTH phases over its lifetime, exactly
-    as a real channel does.
+    an ABORT abort-request settles the host's committed slice
+    (:func:`serve_abort_request`); the routing is :func:`serve_deploy_request`,
+    the same dispatch :class:`InProcessTransport` uses, so this process and the
+    one-host stub behave identically. One process serves all three phases over
+    its lifetime, exactly as a real channel does.
 
     `--max-age`, `--not-before`, `--capability-ceiling`, `--revoked-key` and
     `--recheck-source` are the receiver's freshness, authority, revocation and
