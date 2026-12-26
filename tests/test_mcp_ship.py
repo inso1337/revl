@@ -279,16 +279,63 @@ def test_ship_applied_files_reuse_admission_only_for_the_same_imports(
             assert payload["next"]["tool"] == "revl_ship", payload
             assert payload["next"]["ready"] is True
             assert payload["next"]["arguments"]["apply"] is True
-        assert compiles.count(True) == (3 if case == "explicit-manifest" else 2), compiles
-        assert len(compiles) == (5 if case == "explicit-manifest" else 4)
+        # One compile per distinct argument set, not per stage: the
+        # candidate alone (check, the swap's full generation) and against
+        # the manifest (admit, plan, the swap's admission). An edited input
+        # is compiled again when the swap reads it.
+        if edited:
+            assert compiles == [False, True, False], compiles
+        else:
+            assert compiles == [False, True], compiles
         if edited:
             # Start again so admission and the plan both see the edited import.
             monkeypatch.setattr(_server, "_tool_plan", original_plan)
             compiles.clear()
             payload = _call("revl_ship", payload["next"]["arguments"])
-            assert len(compiles) == 4 and compiles.count(True) == 2, compiles
+            assert compiles == [False, True], compiles
         assert payload.get("shipped"), payload
         result = _call("revl_call", {"key": "log", "method": "note", "args": ["test"]})
         assert result["result"] == (2 if case == "edited-import" else 1), result
     finally:
         _call("revl_unload", {})
+
+def test_ship_shared_compiles_answer_as_a_compile_per_stage(tmp_path, monkeypatch):
+    """A rehearsal that shares its compiles answers byte for byte what one
+    that compiles at every stage answers, with fewer compiles."""
+    monkeypatch.setattr(_server, "SESSION", _server.Session())
+    monkeypatch.setattr(_server, "AUTHORING", _server.AuthoringTrust(roots=(str(tmp_path),)))
+    base = tmp_path / "cache.rvl"
+    base.write_text(RUNNING_SRC, encoding="utf-8")
+    (tmp_path / "value.rvl").write_text("pub fn value() -> Int { return 1 }\n", encoding="utf-8")
+    consumer = tmp_path / "watcher.rvl"
+    consumer.write_text(
+        'use "value.rvl" { value }\n'
+        'service Log { fn note(m: Str) -> Int }\n'
+        'component Watcher requires cache: Cache provides log: Log {\n'
+        '  provide log { fn note(m) = value() }\n'
+        '}\n',
+        encoding="utf-8",
+    )
+    compiles = []
+    original_compile = _server.compile_files
+
+    def count_compile(*args, **kwargs):
+        compiles.append(kwargs.get("manifest") is not None)
+        return original_compile(*args, **kwargs)
+
+    monkeypatch.setattr(_server, "compile_files", count_compile)
+    monkeypatch.setattr(import_module("revl.plan"), "compile_files", count_compile)
+    arguments = {"files": [str(base), str(consumer)],
+                 "manifest": compile_source(RUNNING_SRC)}
+
+    shared = _call("revl_ship", dict(arguments))
+    shared_compiles = list(compiles)
+    compiles.clear()
+    fresh = iter(range(1000))
+    monkeypatch.setattr(_server, "_ship_compile_key", lambda *_: str(next(fresh)))
+    alone = _call("revl_ship", dict(arguments))
+
+    assert shared["ok"] is True, shared
+    assert shared == alone
+    assert shared_compiles == [False, True], shared_compiles
+    assert compiles == [False, True, True], compiles
