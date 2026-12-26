@@ -16718,11 +16718,11 @@ fn tk_infer_raw(e: Expr, env: List[Bind]) -> TInf {
     Templ(t)    => tk_parts(t.parts, 0, env),
     Match(m)    => tk_match(m, env),
     Hole(h)     => tk_ok(h.ty),
-    // an optional chain SHORT-CIRCUITS. Its LEFT-HAND rule is ported
-    // (docs/design/457 T2d); the member's own type is not, so the chain's
-    // result stays unknown.
-    OptField(f) => tk_optchain(f.target, [], env),
-    OptCall(c)  => tk_optchain(c.target, c.args, env),
+    // an optional chain SHORT-CIRCUITS. Both rules are ported (docs/design/
+    // 457 T2d): the left must be an optional, and the member's type is
+    // computed on the unwrapped receiver (issue #4423).
+    OptField(f) => tk_optchain(f.target, f.name, [], false, env),
+    OptCall(c)  => tk_optchain(c.target, c.name, c.args, true, env),
     // item 75(a) §3.1/§3.2 (docs/design/457 T2c): an arrow always types, and
     // its body is an ordinary expression over the enclosing scope.
     Arrow(a)    => tk_arrow(a, env),
@@ -18993,9 +18993,13 @@ fn tk_fn_args(ps: List[Str], argTys: List[Str], i: Int, nps: Int,
 // `?.` REQUIRES an optional on the left and always yields one on the right. On a
 // value that is always present the short-circuit is dead syntax the strict
 // tiers cannot render (rust and java have no `?.` on a plain value), which is
-// the mirror of `??` on a non-optional. The member's own type is out of this
-// slice, so the chain's result stays unknown.
-fn tk_optchain(target: Expr, args: List[Expr], env: List[Bind]) -> TInf {
+// the mirror of `??` on a non-optional. The member's own type is computed on
+// the UNWRAPPED receiver and the chain's result is that type wrapped in `Opt`
+// (issue #4423): an empty result used to skip the return-type compatibility
+// check entirely, admitting `fn f(o: Opt[Str]) -> Int { return o?.length() }`
+// that the reference refuses.
+fn tk_optchain(target: Expr, member: Str, args: List[Expr], is_call: Bool,
+               env: List[Bind]) -> TInf {
   let t = tk_infer(target, env)
   if (t.v != "") { return t }
   if (!tk_wild(t.ty) && parse_head(t.ty) != "Opt") {
@@ -19004,7 +19008,32 @@ fn tk_optchain(target: Expr, args: List[Expr], env: List[Bind]) -> TInf {
   }
   let a = tk_arg_walk(args, 0, env, [])
   if (a.v != "") { return a.r }
-  return tk_ok("")
+  // the reference: a target whose head is not `Opt` (wild or unknown) has no
+  // known member, so the chain's result stays unknown
+  if (tk_wild(t.ty) || parse_head(t.ty) != "Opt") { return tk_ok("") }
+  let inner = type_arg1(t.ty)
+  if (is_call) {
+    // `builtin_check` on the unwrapped receiver; a bare `Opt` reads as the
+    // unknown receiver, exactly as the reference reads `inner = None` there
+    if (inner == "") {
+      let u = tk_unknown_recv_check(member, a.tys, env)
+      return u.hit ? tk_opt_wrap(u.r) : tk_ok("")
+    }
+    return tk_opt_wrap(tk_builtin_check(member, inner, a.tys, env))
+  }
+  // a field read: an optional inner is not unwrapped twice, and the member
+  // type is `infer_field`'s answer on the unwrapped receiver ("" unknown)
+  if (inner == "" || parse_head(inner) == "Opt") { return tk_ok("") }
+  return tk_opt_wrap(tk_ok(infer_field(inner, member, env)))
+}
+
+// the chain always yields an optional: the member's type wrapped in `Opt`,
+// unless it already is one — the reference does not double-wrap. A refusal or
+// an unknown member type passes through unchanged.
+fn tk_opt_wrap(r: TInf) -> TInf {
+  if (r.v != "" || r.ty == "") { return r }
+  return tk_ok(parse_head(r.ty) == "Opt" ? r.ty
+                                        : "Opt[".concat(r.ty).concat("]"))
 }
 
 // ------------------------------------------ §4.4 step 6: the LOWERING refusals
