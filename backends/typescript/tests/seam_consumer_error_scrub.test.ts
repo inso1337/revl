@@ -23,7 +23,7 @@
 // asserts it leaks. Without the consumer pass the assertion below it is the one
 // that fails — which is the leak, not a missing marker.
 import { afterEach, describe, expect, it } from 'vitest'
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import net from 'node:net'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -101,9 +101,14 @@ net.createServer((conn) => {
     if (nl < 0) return
     const request = JSON.parse(buf.slice(0, nl))
     // a caller that asks for it gets its own text back as the whole reply line,
-    // an @ in it as so many escaped quotes
+    // an @ in it as so many escaped quotes: in two writes that split its first wide
+    // character, if any, and without the end of the line if args[3] is true
     const fill = '\\\\"'.repeat(request.args[2] ?? 0)
-    if (request.args[1]) return conn.write(request.args[1].replace('@', () => fill) + '\\n')
+    const line = Buffer.from((request.args[1] ?? '').replace('@', () => fill) + '\\n')
+    const cut = line.findIndex((b) => b > 127) + 1
+    if (cut) setTimeout(() => conn.write(line.subarray(cut)), 50)
+    if (request.args[3]) return conn.end(line.subarray(0, -1))
+    if (request.args[1]) return conn.write(cut ? line.subarray(0, cut) : line)
     const error = 'Error: no entry for ' + request.args[0] + ' (vault ' + held + ')'
     conn.write(JSON.stringify({ ok: false, error }) + '\\n')
   })
@@ -117,21 +122,16 @@ net.createServer((conn) => {
  *  process, so this is the shape the gap is actually about. */
 async function hostileSeam(): Promise<string> {
   const sock = socketPath()
-  const ready = `${sock}.ready`
-  const peer = spawn(process.execPath, ['-e', HOSTILE_PROVIDER], {
-    env: { ...process.env, HOSTILE_SOCK: sock, HOSTILE_READY: ready, HOSTILE_HELD: HELD_CANARY },
+  peers.push(spawn(process.execPath, ['-e', HOSTILE_PROVIDER], {
+    env: { ...process.env, HOSTILE_SOCK: sock, HOSTILE_READY: `${sock}.ready`, HOSTILE_HELD: HELD_CANARY },
     stdio: 'ignore',
-  })
-  peers.push(peer)
-  for (let i = 0; i < 200; i += 1) {
-    if (fs.existsSync(ready)) return sock
-    await new Promise((r) => setTimeout(r, 25))
-  }
-  throw new Error('the hostile peer never came up')
+  }))
+  await appears(`${sock}.ready`)
+  return sock
 }
 
-function consumer(sock: string) {
-  const handle = makeProxy('store', ['lookup'], sock)
+function consumer(target: Parameters<typeof makeProxy>[2], deadlineMs?: number) {
+  const handle = makeProxy('store', ['lookup'], target, deadlineMs)
   proxies.push(handle)
   return handle.proxy
 }
@@ -200,6 +200,13 @@ describe('the consumer side of a seam failure', () => {
     expect(performance.now() - start).toBeLessThan(10000)
   }, 120000)
 
+  it('gives a reply whole or says why not', async () => {
+    const proxy = consumer(await hostileSeam())
+    expect(proxy.lookup('x', '{"ok":true,"value":"a😀b"}')).toBe('a😀b')
+    expect(() => proxy.lookup('x', '{"ok":true,"va', 0, true)).toThrow('the provider was lost during the call, which may have run: it closed')
+    expect(() => proxy.lookup('x', '"@"', 2 ** 25)).toThrow('the reply of store.lookup is over 64 MB')
+  }, 120000)
+
   it('scrubs the keys and values of a Map argument', () => {
     expect(seamFailure(`no ${ARG_CANARY} in ${HELD_CANARY}`, [new Map([[ARG_CANARY, HELD_CANARY]])]))
       .toBe(`no ${REDACTED_ARG} in ${REDACTED_ARG}`)
@@ -213,4 +220,111 @@ describe('the consumer side of a seam failure', () => {
     expect(scrubbed).toContain(REDACTED_ARG)
     expect(seamFailure(scrubbed, [ARG_CANARY])).toBe(scrubbed)
   })
+})
+
+/** A provider that is hard to reach. LINK_MODE `tls` is a port forwarder whose
+ *  target is still starting: it accepts three connections and closes them, then
+ *  answers over TLS. `local` answers on a unix socket, from LINK_WAIT ms on, and
+ *  `reset` closes there with part of the first request unread, then answers. The
+ *  count is of connections that carried a request: the proxy's idle one does not. */
+const LINK_PEER = `
+const fs = require('node:fs')
+const net = require('node:net')
+const tls = require('node:tls')
+const { LINK_MODE, LINK_AT, LINK_PEM, LINK_WAIT } = process.env
+let n = 0
+let calls = 0
+const answer = (conn) => {
+  let buf = ''
+  conn.on('error', () => {})
+  conn.on('data', (d) => {
+    if (!buf) fs.writeFileSync(LINK_AT + '.calls', String(calls += 1))
+    if (LINK_MODE === 'reset' && calls === 1) return conn.destroy()
+    buf += d
+    if (buf.endsWith('\\n')) conn.write('{"ok":true,"value":"reached"}\\n')
+  })
+}
+const pem = LINK_MODE === 'tls' ? fs.readFileSync(LINK_PEM) : null
+const secure = pem && tls.createServer({ key: pem, cert: pem, ca: pem, requestCert: true }, answer)
+const server = net.createServer((conn) => {
+  n += 1
+  fs.writeFileSync(LINK_AT + '.count', String(n))
+  if (secure) return n <= 3 ? conn.end() : secure.emit('connection', conn)
+  answer(conn)
+})
+setTimeout(() => server.listen(secure ? { port: 0, host: '127.0.0.1' } : LINK_AT,
+  () => fs.writeFileSync(LINK_AT + '.up', String(server.address().port ?? 'local'))), Number(LINK_WAIT ?? 0))
+`
+
+async function appears(file: string): Promise<string> {
+  for (let i = 0; i < 400; i += 1) {
+    if (fs.existsSync(file) && fs.statSync(file).size > 0) return fs.readFileSync(file, 'utf8')
+    await new Promise((r) => setTimeout(r, 25))
+  }
+  throw new Error(`${path.basename(file)} never appeared`)
+}
+
+function linkPeer(mode: string, at: string, env: Record<string, string> = {}): void {
+  peers.push(spawn(process.execPath, ['-e', LINK_PEER], {
+    env: { ...process.env, LINK_MODE: mode, LINK_AT: at, ...env }, stdio: 'ignore',
+  }))
+}
+
+describe('the one-shot client and a provider that is hard to reach', () => {
+  it('redials a TLS forwarder that closes before the handshake', async () => {
+    const at = socketPath()
+    const pem = `${at}.pem`
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=localhost',
+      '-addext', 'subjectAltName=DNS:localhost', '-keyout', pem, '-out', pem], { stdio: 'ignore' })
+    linkPeer('tls', at, { LINK_PEM: pem })
+    const port = Number(await appears(`${at}.up`))
+    const tls = { cert: pem, key: pem, ca: pem, identity: 'link', server_hostname: 'localhost' }
+    expect(consumer({ host: '127.0.0.1', port, tls }, 20000).lookup('x')).toBe('reached')
+    expect(Number(fs.readFileSync(`${at}.count`, 'utf8'))).toBeGreaterThan(3)
+  }, 60000)
+
+  it('reaches a local provider that starts late', () => {
+    const at = socketPath()
+    linkPeer('local', at, { LINK_WAIT: '700' })
+    const proxy = consumer(at)
+    expect(fs.existsSync(at)).toBe(false)
+    expect(proxy.lookup('x')).toBe('reached')
+  }, 60000)
+
+  it('does not send a request again once it has started to go out', async () => {
+    const at = socketPath()
+    linkPeer('reset', at)
+    await appears(`${at}.up`)
+    expect(() => consumer(at).lookup('a'.repeat(400000)))
+      .toThrow('the provider was lost during the call, which may have run: E')
+    expect(fs.readFileSync(`${at}.calls`, 'utf8')).toBe('1')
+  }, 60000)
+
+  it('ends when its caller is killed before it has sent the whole request', async () => {
+    const at = socketPath()
+    linkPeer('local', at)
+    // The client waits at start until its caller is gone, so what it reads is
+    // always the first part of the request and then the end of the input.
+    const hold = `${at}.hold.cjs`
+    fs.writeFileSync(hold, `if (process.env.BRIDGE_MODE) {
+      const caller = process.ppid
+      require('node:fs').writeFileSync(${JSON.stringify(`${at}.pid`)}, String(process.pid))
+      while (process.ppid === caller) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+    }`)
+    const caller = spawn(process.execPath, ['--input-type=module', '-e',
+      `const { makeProxy } = await import(${JSON.stringify(new URL('../bridge.ts', import.meta.url).href)})
+       makeProxy('store', ['lookup'], ${JSON.stringify(at)}).proxy.lookup('a'.repeat(5000000))`],
+    { env: { ...process.env, NODE_OPTIONS: `--require ${hold}` }, stdio: 'ignore' })
+    peers.push(caller)
+    const client = Number(await appears(`${at}.pid`))
+    const alive = () => { try { process.kill(client, 0); return true } catch { return false } }
+    expect(alive()).toBe(true)
+    caller.kill('SIGKILL')
+    try {
+      for (let i = 0; i < 400 && alive(); i += 1) await new Promise((r) => setTimeout(r, 25))
+      expect(alive()).toBe(false)
+    } finally {
+      if (alive()) process.kill(client, 'SIGKILL')
+    }
+  }, 60000)
 })
