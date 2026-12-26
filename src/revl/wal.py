@@ -420,6 +420,22 @@ def unresolved_crossings(records: list) -> list:
             outstanding.append({"kind": "emission", "seq": seq})
         elif kind == "deferred-emission" and index < last_approved and seq not in flushed | settled:
             outstanding.append({"kind": "deferred-emission", "seq": seq})
+    # PERF-38 (issue #4387): precompute, in one reverse pass, whether an
+    # `activation-complete` record appears before the next `header`/
+    # `generation` boundary after each position — instead of slicing
+    # `records[index + 1:]` (an O(n) copy) and scanning forward per
+    # activation-scope `approval-consumed` record (O(k·n) on a WAL that
+    # crashed without `activation-complete`).
+    n = len(records)
+    ac_before_boundary = [False] * n
+    seen_ac = False
+    for i in range(n - 1, -1, -1):
+        ac_before_boundary[i] = seen_ac
+        rkind = records[i].get("record")
+        if rkind in ("header", "generation"):
+            seen_ac = False
+        elif rkind == "activation-complete":
+            seen_ac = True
     emitted = {}
     for record in records:
         if record.get("record") == "approval-emission":
@@ -435,14 +451,7 @@ def unresolved_crossings(records: list) -> list:
         if record.get("seq") in settled:
             continue
         if record.get("scope") == "activation":
-            for following in records[index + 1:]:
-                if following.get("record") in ("header", "generation"):
-                    break
-                if following.get("record") == "activation-complete":
-                    break
-            else:
-                following = {}
-            if following.get("record") == "activation-complete":
+            if ac_before_boundary[index]:
                 continue
         outstanding.append({"kind": "approval-consumed", "seq": record.get("seq"),
                             "requestId": key[0], "use": key[1]})
