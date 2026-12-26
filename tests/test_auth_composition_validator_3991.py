@@ -22,11 +22,15 @@ session-id minter, and a request carrying a session id the minter rejects is
 refused (401) BEFORE the operation runs — the operation extern records every
 call it receives, and the rejected request adds none.
 
-The ts half is not pinned here yet: emitting this shape on ts still refuses
-because the use-imported `host_validate` (no `@ts` body, issue #1554) sits in
-the IR externs although no composed component reaches it; making that refusal
-reachability-based (reference emitter + selfhosted parity) is the remaining
-work named in the ticket report.
+The ts half: the RUN path already admits this shape — `ts_safe_ir` (roadmap
+item 144) drops the use-imported `host_validate` (no `@ts` body, issue #1554)
+from the IR before the ts emitter sees it, and no composed component reaches
+it, so the narrowed IR emits cleanly (verified by probe). Plain
+`revl emit --backend typescript` still refuses naming `host_validate`, matching
+the pinned posture for an unreached bodyless extern (evolve_loop.rvl's
+`host_propose`). The remaining work is the ts-side refusal test: booting the
+emitted module on node and proving a rejected session id is refused before the
+operation runs.
 """
 
 import importlib.util
