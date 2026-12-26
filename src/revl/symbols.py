@@ -27,7 +27,7 @@ import re
 from dataclasses import dataclass
 
 from .errors import RevlError
-from .parser import Parser, Program
+from .parser import Program
 
 
 class SymbolError(RuntimeError):
@@ -61,8 +61,14 @@ _KINDS = {"services": "service", "components": "component", "type_decls": "type"
 
 
 def _parse(text: str, name: str) -> Program:
+    # issue #4367: through the one parse of (text, name) an MCP tool call
+    # shares (issue #2194), as knowledge.py's readers already are; these
+    # readers only look at the tree, which is what the share requires. With
+    # no scope open this is exactly `Parser(text, name).parse()`.
+    from . import shared_parse  # noqa: PLC0415
+
     try:
-        return Parser(text, name).parse()
+        return shared_parse.program(text, name)
     except RevlError as error:
         raise SymbolError(f"{name} does not parse, so its symbols cannot be "
                           f"addressed: {error}") from None
@@ -266,7 +272,9 @@ def _requires_of(text: str, name: str, decl: Decl) -> dict[str, str]:
     """A component's require locals -> the services they name."""
     if decl.kind != "component":
         return {}
-    program = Parser(text, name).parse()
+    from . import shared_parse  # noqa: PLC0415 - issue #4367, the shared parse
+
+    program = shared_parse.program(text, name)
     comp = next(c for c in program.components if c.name == decl.name)
     return {local: service for local, service, _line in comp.requires}
 
@@ -524,9 +532,11 @@ def _service_params(vs: dict, component: str, key: str, op: str) -> list | None:
     for `op`, read from every buffer of the working set."""
     services: dict = {}
     provided = None
+    from . import shared_parse  # noqa: PLC0415 - issue #4367, the shared parse
+
     for (_kind, name), text in buffers(vs):
         try:
-            program = Parser(text, name).parse()
+            program = shared_parse.program(text, name)
         except RevlError:
             continue
         services.update({svc.name: svc for svc in program.services})
@@ -565,10 +575,11 @@ def remove(vs: dict, symbol: str) -> tuple[tuple[str, str], str, dict]:
 
 def _shapes(text: str, name: str) -> dict[tuple[str, str], tuple] | None:
     """(kind, name) -> (shape, node) for every top-level declaration."""
+    from . import shared_parse  # noqa: PLC0415 - issue #4367, the shared parse
     from .operator_text import shape  # noqa: PLC0415
 
     try:
-        program = Parser(text, name).parse()
+        program = shared_parse.program(text, name)
     except RevlError:
         return None
     out = {}
