@@ -8,7 +8,9 @@ Checked here:
   * the checker enforces all three type rules of §3 and refuses violations;
   * the python tier executes exactly — fresh value, original untouched;
   * the typescript tier emits the documented spread shape;
-  * rust/go/wasm/java refuse at emit time naming their tier;
+  * rust/java refuse at emit time naming their tier (go and wasm emit it);
+  * the record update row and the prose of docs/records.md §6 match what each
+    emitter does with the same program;
   * block arms parse, typecheck, and lower: the imperative subset (`var`,
     `while`, `if`, assignments) runs inside the arm and the arm still yields
     its final expression (roadmap 202); `return` and a non-expression tail
@@ -23,7 +25,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "tests"))
 
+from _load_by_path import load_by_path  # noqa: E402
 from revl import RevlError, compile_source  # noqa: E402
 
 POINT = "type Point = { x: Int, y: Int }\n"
@@ -145,6 +149,83 @@ def test_deferred_tiers_refuse_naming_the_tier(backend, tier):
     message = str(excinfo.value)
     assert tier in message
     assert "python" in message and "typescript" in message
+
+
+# ---------------------------------------------- docs/records.md §6 (#4072)
+
+TIERS = ("python", "typescript", "rust", "java", "go", "wasm")
+
+
+def _section_6() -> str:
+    text = (ROOT / "docs" / "records.md").read_text(encoding="utf-8")
+    return text.split("\n## 6. Tier status\n", 1)[1].split("\n## 7.", 1)[0]
+
+
+def _documented_row() -> dict:
+    cells = {}
+    header: list = []
+    for line in _section_6().splitlines():
+        row = [c.strip() for c in line.strip().strip("|").split("|")]
+        if row[0] == "form":
+            header = row[1:]
+        elif row[0] == "record update":
+            cells = dict(zip(header, row[1:]))
+    assert tuple(cells) == TIERS, "docs/records.md §6: record update row not found"
+    return cells
+
+
+def _emits_record_update(tier: str) -> bool:
+    backend = ROOT / "backends" / tier
+    sys.path.insert(0, str(backend))
+    try:
+        module = load_by_path(f"emit_ru_doc_{tier}", backend / "emit.py")
+        try:
+            module.emit(compile_source(POINT + MOVE))
+        except ValueError as exc:
+            # any other failure is a broken emitter, not a documented refusal
+            if "record update" not in str(exc):
+                raise
+            return False
+        return True
+    finally:
+        sys.path.remove(str(backend))
+
+
+@pytest.mark.parametrize("tier", TIERS)
+def test_documented_tier_cell_matches_the_emitter(tier):
+    cell = _documented_row()[tier]
+    assert cell == "refused" or cell.startswith("✅"), cell
+    emits = _emits_record_update(tier)
+    assert emits == cell.startswith("✅"), (
+        f"docs/records.md §6, table row `record update`, column `{tier}`: the "
+        f"cell says `{cell}` but the {tier} emitter "
+        f"{'emits' if emits else 'refuses'} a record update. Change the cell to "
+        f"`{'✅ <how>' if emits else 'refused'}` and the tier lists in the "
+        "sentence below the table and in the status line at the top.")
+
+
+def test_documented_tier_lists_match_the_row():
+    def names(tiers: list) -> str:
+        head = ", ".join(tiers[:-1])
+        return f"{head} and {tiers[-1]}" if head else "".join(tiers)
+
+    row = _documented_row()
+    emitting = names([t for t in TIERS if row[t] != "refused"])
+    refusing = names([t for t in TIERS if row[t] == "refused"])
+    text = (ROOT / "docs" / "records.md").read_text(encoding="utf-8")
+    flat = " ".join(text.split())
+    status = f"record update implemented ({emitting} emitters"
+    status += f"; {refusing} refuse it, §6)" if refusing else ")"
+    assert status in flat, f"docs/records.md status line must say: {status}"
+    section = " ".join(_section_6().split())
+    assert f"Record update is emitted on {emitting}." in section, (
+        f"docs/records.md §6 must say: Record update is emitted on {emitting}.")
+    if refusing:
+        assert f"It is refused on {refusing}." in section, (
+            f"docs/records.md §6 must say: It is refused on {refusing}.")
+    else:
+        assert "It is refused on" not in section, (
+            "every tier emits a record update: drop the refusal sentence in §6")
 
 
 # ------------------------------------------------- block arms (§4, deferred)

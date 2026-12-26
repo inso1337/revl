@@ -135,6 +135,7 @@
     "kind=hole",
     "kind=lease-acquire",
     "kind=lease-revoke",
+    "kind=start",
     "step=approval"
   ],
   "emit_rust": [
@@ -179,6 +180,7 @@
   "emit_ts": [
     "key=<activation>",
     "kind=hole",
+    "kind=start",
     "name=Err",
     "name=Ok",
     "op=!==",
@@ -241,6 +243,7 @@
     "SPAWN"
   ],
   "lower_ir": [
-    "kind=hole"
+    "kind=hole",
+    "kind=start"
   ]
 }
