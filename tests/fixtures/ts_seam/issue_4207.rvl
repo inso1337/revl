@@ -1,0 +1,8 @@
+// The program of issue #4207: a Map argument from a ts component arrived empty.
+//=py,ts,rust ops.go(3) => 1
+service S { fn f(a: Map[Str, Int]) -> Int }
+service Ops { fn go(k: Int) -> Int }
+component P provides s: S { provide s { fn f(a) { return a.size() } } }
+component C requires s: S provides ops: Ops {
+  provide ops { fn go(k) { return s.f(Map.empty().set("a", k)) } }
+}

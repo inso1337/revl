@@ -441,6 +441,22 @@ Describe validation precisely:
 Read the job's `if:` and the workflow's `on:` before claiming that a check
 ran before merge. A skipped job is not evidence of a pass.
 
+## Host-language lines only go down
+
+The compiler is being rewritten in revl. Host-language code (Python,
+TypeScript, JavaScript, Go, Rust, Java, shell and the like, plus host code
+inside `.rvl` extern bodies) may only shrink, except for the floor: the tier
+runtime libraries emitted programs import at run time and the engines behind
+stdlib extern bodies. `revl test tools/host_ratchet.rvl` checks a change
+against its merge base, and `tools/pre_merge.sh` runs it. It refuses a new
+host file outside the floor, a debt file renamed into another class, and any
+rise in debt lines or in floor plus extern-body lines beyond the debt the same
+change removes. The classes are globs in `tools/host_floor.json`; a new floor
+file must be listed there by exact path, with the reason in the PR body. No
+total is recorded, so there is nothing to update when lines go down: fill in
+"Host lines removed" and ".rvl lines added" in the PR description from the
+block the check prints. docs/host-ratchet.md has the rules.
+
 ## Adding or changing a backend tier
 
 - Read [docs/backend-ir-v3.md](docs/backend-ir-v3.md) (and
