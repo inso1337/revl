@@ -1,0 +1,75 @@
+// A WAL record with no integer seq settles nothing: read as a seq, it would
+// settle an emission effect that has none either (issues #2231, #2246). CI runs this in
+// the `backend-python` job, with the other `revl recover` tests:
+//
+//     backends/python/.venv/bin/python -m revl test tests/rvl/recover_seqless.rvl
+
+use "../../stdlib/str.rvl" { contains }
+use "./cli.rvl" { revl }
+
+// What the WAL readers answer about JSON records: the settled seqs, the flushed
+// seqs, how many deferred emissions were flushed and how many are owed, the
+// crossings `unresolved_crossings` finds and how many calls recover finds open.
+extern pure fn read(records: Str) -> Str = @py {
+  import json
+  from revl.recover_binding import _open_calls
+  from revl.recovery import _deferral_crosscheck
+  from revl.wal import seqs_of, settled_seqs, unresolved_crossings
+  records = json.loads(records)
+  out = _deferral_crosscheck(records)
+  return json.dumps([sorted(settled_seqs(records)), sorted(seqs_of(records, ("flushed",))),
+                     len(out["flushed"]), len(out["owed"]),
+                     unresolved_crossings(records), len(_open_calls(records))])
+}
+
+test "a settling record needs an integer seq" {
+  assert read(`[{"record": "emission-complete"}, {"record": "operator-resolved", "seq": "3"},
+    {"record": "emission-complete", "seq": 4}]`) == "[[4], [], 0, 0, [], 0]"
+}
+
+test "a bool seq is not seq one" {
+  assert read(`[{"record": "emission-complete", "seq": true}, {"record": "flushed", "seq": true}]`) == "[[], [], 0, 0, [], 0]"
+}
+
+test "a flushed record with no seq does not flush a deferred emission with none" {
+  assert read(`[{"record": "deferred-emission", "call": {"receiver": "s", "method": "m", "args": []}},
+    {"record": "commit-approved"}, {"record": "flushed"}]`) == "[[], [], 0, 1, [{\"kind\": \"deferred-emission\", \"seq\": null}], 1]"
+}
+
+// `commit-approved` with no `activation-complete`: recover takes the window rule
+test "an approved emission stays owed when the flushed record names no seq" {
+  let ran = revl(["recover", "--wal", "run.wal", "--json"], ["run.wal", `{"generation": 1, "record": "header", "walVersion": 1}
+{"record": "commit-approved"}
+{"record": "deferred-emission", "call": {"receiver": "s", "method": "m", "args": []}}
+{"record": "flushed"}
+`], "real")
+  assert ran[0] == "1"
+  assert contains(ran[2], "window rule")
+  assert contains(ran[2], "\"flushed\": []")
+  assert contains(ran[2], "\"seq\": null")
+  assert contains(ran[2], "\"referent\": \"s.m\"")
+  assert contains(ran[2], "committed with 1 OWED flush(es)")
+  assert contains(ran[2], "\"clean\": false")
+}
+
+test "`revl run --require-settled-wal` refuses an unsettled WAL in one line" {
+  let ran = revl(["run", "--once", "app.rvl", "--wal", "run.wal", "--require-settled-wal"], ["app.rvl", "component C { }", "run.wal",
+    `{"generation": 1, "record": "header", "walVersion": 1}
+{"boundary": {"class": "emission", "compensated": false, "detail": {"args": ["x"], "key": "bus", "method": "send", "service": "Bus"}, "referent": "process-crossing"}, "component": "Svc", "inverse": {"reason": "one-way", "reconstructible": false}, "kind": "emission", "label": "bus.send", "origin": {"phase": "activation"}, "record": "effect", "seq": 1, "site": "<f>:0", "source": null, "stepIndex": 0}
+`], "real")
+  assert ran[0] == "1"
+  assert ran[1] == `error: WAL contains unresolved crossings: [{"kind": "emission", "seq": 1}]
+`
+}
+
+test "`revl recover` still owes an emission whose completion names no seq" {
+  let ran = revl(["recover", "--wal", "run.wal", "--json"], ["run.wal", `{"generation": 1, "record": "header", "walVersion": 1}
+{"components": ["Svc"], "generation": 1, "record": "activation-complete"}
+{"boundary": {"class": "emission", "compensated": false, "detail": {"args": ["x"], "key": "bus", "method": "send", "service": "Bus"}, "referent": "process-crossing"}, "component": "Svc", "inverse": {"reason": "one-way", "reconstructible": false}, "kind": "emission", "label": "bus.send", "origin": {"phase": "activation"}, "record": "effect", "site": "<f>:0", "source": null, "stepIndex": 0}
+{"record": "emission-complete"}
+`], "real")
+  assert ran[0] == "1"
+  assert contains(ran[2], "\"clean\": false")
+  assert contains(ran[2], "\"key\": \"bus\"")
+  assert contains(ran[2], "\"method\": \"send\"")
+}
