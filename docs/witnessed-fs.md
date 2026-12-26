@@ -337,8 +337,8 @@ jail:
 | `same_file(a, b) -> Result[Bool, FsError]` | do the two spellings name the same file on disk |
 | `relation(a, b) -> Result[PathRelation, FsError]` | `Same` / `Contains` / `Within` / `Disjoint`, by disk identity |
 
-Both decide by file identity — the `(dev, ino)` of every component of each
-strict-realpath'd path, walked from the filesystem root down — so a symlink,
+Both decide by file identity: the `(dev, ino)` of every component of each
+strict-realpath'd path, walked from the filesystem root down, so a symlink,
 `/var` against `/private/var`, `..` through a link, a case-only difference on a
 case-insensitive volume, a bind mount and a hard link all answer correctly. They
 observe identity only, never content. A dangling link, a missing path or an
