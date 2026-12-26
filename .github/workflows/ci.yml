@@ -807,7 +807,7 @@ jobs:
           distribution: temurin
           java-version: "21"
       - id: install
-        run: pip install -e ".[test]"
+        run: pip install -e ".[test]" -c ci/test-constraints.txt
       # Issue #1358: every step below is INDEPENDENT of every other. They were
       # plain steps, so GitHub's default `success()` condition made each one a
       # precondition for the rest: `conformance.py --check-readme` had been
@@ -1261,7 +1261,7 @@ jobs:
           python-version: "3.12"
       # `.[test]` carries pytest and PyYAML, which the workflow-reading tests in
       # this suite import, and it installs `revl` itself.
-      - run: pip install -e ".[test]"
+      - run: pip install -e ".[test]" -c ci/test-constraints.txt
       # `tests/` carries cross-tier probes that EXECUTE emitted Go and Java, and
       # they decide whether to run from whether a toolchain answers on PATH. The
       # runner's preinstalled ones are not the pinned versions, so without these
@@ -1722,7 +1722,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
         with:
           python-version: "3.12"
-      - run: pip install -e ".[test]"
+      - run: pip install -e ".[test]" -c ci/test-constraints.txt
       - env:
           GH_TOKEN: ${{ github.token }}
         run: python tools/check_merged_prs_landed.py --repo "${GITHUB_REPOSITORY}" --pinned run
@@ -1778,7 +1778,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
         with:
           python-version: "3.12"
-      - run: pip install -e ".[test]"
+      - run: pip install -e ".[test]" -c ci/test-constraints.txt
       - name: score the diff on a set it could not read
         env:
           # a branch name is attacker-controllable text, so it reaches the
@@ -1927,7 +1927,7 @@ jobs:
             echo "the inputs above moved (filter exit $status): checking"
           fi
       - if: steps.decide.outputs.run == 'true'
-        run: pip install -e ".[test]"
+        run: pip install -e ".[test]" -c ci/test-constraints.txt
       # Issue #2165. `decide` answers "does this diff move an input?" from the
       # diff against the base ref's CURRENT tip. That is not the same question
       # as "is the tree this run verified the tree that will land": the base
@@ -2173,7 +2173,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
         with:
           python-version: "3.12"
-      - run: pip install -e ".[test]"
+      - run: pip install -e ".[test]" -c ci/test-constraints.txt
       - run: cd backends/typescript && npm ci
       # issue #1081: the frontend's `package.json` and `package-lock.json` went
       # out of sync (a dependabot bump rewrote the lock under a newer npm and
@@ -2282,7 +2282,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
         with:
           python-version: "3.12"
-      - run: pip install -e ".[test]"
+      - run: pip install -e ".[test]" -c ci/test-constraints.txt
       # `npm ci`, not `npm install`: the committed lockfile is the pinned tree
       # tests/test_app_frontend_725.py asserts does not drift, and `ci` is what
       # refuses to install past it.
@@ -2332,13 +2332,19 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
         with:
           node-version: "22"
-      - run: pip install -e ".[test]"
+      - run: pip install -e ".[test]" -c ci/test-constraints.txt
       # the wasmtime-gated tests (WAT validation, emitted-component execution)
       # used to skip silently here: the runtime was never installed. Pin a
       # release so the wasm tier's runtime coverage is real, not implied.
-      - name: Install wasmtime (pinned)
+      # The version pin alone does not stop a replaced release asset. The sha256
+      # below is the asset's digest as fetched on 2026-12-26, cross-checked
+      # against the GitHub API's asset digest (computed by GitHub at upload);
+      # a tarball swapped under the same tag fails sha256sum -c here, before
+      # anything is extracted onto PATH.
+      - name: Install wasmtime (pinned, sha256-verified)
         run: |
           curl -sSfL https://github.com/bytecodealliance/wasmtime/releases/download/v47.0.3/wasmtime-v47.0.3-x86_64-linux.tar.xz -o /tmp/wasmtime.tar.xz
+          echo "ca1fc56d1afc40c8782e96c297fd182a0da162f9a8f52a1e7b094e1dd648e178  /tmp/wasmtime.tar.xz" | sha256sum -c -
           mkdir -p /tmp/wasmtime
           tar -C /tmp/wasmtime -xJf /tmp/wasmtime.tar.xz
           echo "/tmp/wasmtime/wasmtime-v47.0.3-x86_64-linux" >> "$GITHUB_PATH"
@@ -2349,9 +2355,15 @@ jobs:
       # REVL_REQUIRE_WASMTIME=1 their toolchain probe FAILS rather than skips,
       # so the widening reds this job without this install (verified: 11
       # failures). Pinned like the wasmtime tarball above, same reason.
-      - name: Install wasm-tools (pinned)
+      # The version pin alone does not stop a replaced release asset. The sha256
+      # below is the asset's digest as fetched on 2026-12-26, cross-checked
+      # against the GitHub API's asset digest (computed by GitHub at upload);
+      # a tarball swapped under the same tag fails sha256sum -c here, before
+      # anything is extracted onto PATH.
+      - name: Install wasm-tools (pinned, sha256-verified)
         run: |
           curl -sSfL https://github.com/bytecodealliance/wasm-tools/releases/download/v1.257.1/wasm-tools-1.257.1-x86_64-linux.tar.gz -o /tmp/wasm-tools.tar.gz
+          echo "acea0a6f71b15f3b2d394f97453398f29099cec52df93bb25741a22561639b24  /tmp/wasm-tools.tar.gz" | sha256sum -c -
           mkdir -p /tmp/wasm-tools
           tar -C /tmp/wasm-tools -xzf /tmp/wasm-tools.tar.gz
           # locate the binary rather than hard-coding the archive's internal
@@ -2492,7 +2504,7 @@ jobs:
         with:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c  # stable branch @ 2026-08-05; still installs the stable toolchain
-      - run: pip install -e ".[test]"
+      - run: pip install -e ".[test]" -c ci/test-constraints.txt
       # the cargo gates resolve offline first and fall back to the networked
       # resolve when a crate is not in the local registry — which is always
       # the case on a fresh runner, so CI still fetches cordis-rs exactly as
@@ -2566,19 +2578,31 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
         with:
           node-version: "22"
-      - run: pip install -e ".[test]"
+      - run: pip install -e ".[test]" -c ci/test-constraints.txt
       # wasm-tools wraps the core module into a component and reads the import
       # section back off it. Pinned: the artifact under test is the thing this
       # binary produces.
-      - name: Install wasm-tools (pinned)
+      # The version pin alone does not stop a replaced release asset. The sha256
+      # below is the asset's digest as fetched on 2026-12-26, cross-checked
+      # against the GitHub API's asset digest (computed by GitHub at upload);
+      # a tarball swapped under the same tag fails sha256sum -c here, before
+      # anything is extracted onto PATH.
+      - name: Install wasm-tools (pinned, sha256-verified)
         run: |
           curl -sSfL https://github.com/bytecodealliance/wasm-tools/releases/download/v1.257.1/wasm-tools-1.257.1-x86_64-linux.tar.gz -o /tmp/wasm-tools.tar.gz
+          echo "acea0a6f71b15f3b2d394f97453398f29099cec52df93bb25741a22561639b24  /tmp/wasm-tools.tar.gz" | sha256sum -c -
           mkdir -p /tmp/wasm-tools
           tar -C /tmp/wasm-tools -xzf /tmp/wasm-tools.tar.gz
           echo "/tmp/wasm-tools/wasm-tools-1.257.1-x86_64-linux" >> "$GITHUB_PATH"
-      - name: Install wasmtime (pinned)
+      # The version pin alone does not stop a replaced release asset. The sha256
+      # below is the asset's digest as fetched on 2026-12-26, cross-checked
+      # against the GitHub API's asset digest (computed by GitHub at upload);
+      # a tarball swapped under the same tag fails sha256sum -c here, before
+      # anything is extracted onto PATH.
+      - name: Install wasmtime (pinned, sha256-verified)
         run: |
           curl -sSfL https://github.com/bytecodealliance/wasmtime/releases/download/v47.0.3/wasmtime-v47.0.3-x86_64-linux.tar.xz -o /tmp/wasmtime.tar.xz
+          echo "ca1fc56d1afc40c8782e96c297fd182a0da162f9a8f52a1e7b094e1dd648e178  /tmp/wasmtime.tar.xz" | sha256sum -c -
           mkdir -p /tmp/wasmtime
           tar -C /tmp/wasmtime -xJf /tmp/wasmtime.tar.xz
           echo "/tmp/wasmtime/wasmtime-v47.0.3-x86_64-linux" >> "$GITHUB_PATH"
@@ -2657,7 +2681,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - run: pip install -e ".[test]"
+      - run: pip install -e ".[test]" -c ci/test-constraints.txt
       # real-runtime scenario gate: compile cordis4j-core from source and
       # point the suite at the classes (zero runtime deps, plain javac)
       - run: |
@@ -2705,7 +2729,7 @@ jobs:
         with:
           go-version: "1.26"
       - id: install
-        run: pip install -e ".[test]"
+        run: pip install -e ".[test]" -c ci/test-constraints.txt
       # emitted Go is compiled and executed against the pinned stc-go runtime
       # (fetched from the module proxy on a fresh runner), mirroring how the
       # rust tier gates against cordis-rs and java against cordis4j.
@@ -2768,7 +2792,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
         with:
           python-version: "3.12"
-      - run: pip install -e ".[test]"
+      - run: pip install -e ".[test]" -c ci/test-constraints.txt
       - run: pytest backends/typescript backends/java backends/wasm -q
 
   # The conformance matrix's second half: emitted code must survive its own
@@ -2826,13 +2850,19 @@ jobs:
         with:
           go-version: "1.26"
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7 (v7.6.0)
-      - name: Install wasmtime (pinned)
+      # The version pin alone does not stop a replaced release asset. The sha256
+      # below is the asset's digest as fetched on 2026-12-26, cross-checked
+      # against the GitHub API's asset digest (computed by GitHub at upload);
+      # a tarball swapped under the same tag fails sha256sum -c here, before
+      # anything is extracted onto PATH.
+      - name: Install wasmtime (pinned, sha256-verified)
         run: |
           curl -sSfL https://github.com/bytecodealliance/wasmtime/releases/download/v47.0.3/wasmtime-v47.0.3-x86_64-linux.tar.xz -o /tmp/wasmtime.tar.xz
+          echo "ca1fc56d1afc40c8782e96c297fd182a0da162f9a8f52a1e7b094e1dd648e178  /tmp/wasmtime.tar.xz" | sha256sum -c -
           mkdir -p /tmp/wasmtime
           tar -C /tmp/wasmtime -xJf /tmp/wasmtime.tar.xz
           echo "/tmp/wasmtime/wasmtime-v47.0.3-x86_64-linux" >> "$GITHUB_PATH"
-      - run: pip install -e ".[test]"
+      - run: pip install -e ".[test]" -c ci/test-constraints.txt
       # the typescript validator drives tsc through the compiler API, so it
       # needs the backend's own node_modules — this same install also carries
       # the cordis-ts runtime the py<->node placement seam boots on below
@@ -3186,10 +3216,16 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
         with:
           node-version: "22"
-      - run: pip install -e ".[test]"
-      - name: Install the Temporal CLI (pinned)
+      - run: pip install -e ".[test]" -c ci/test-constraints.txt
+      # The version pin alone does not stop a replaced release asset. The sha256
+      # below is the asset's digest as fetched on 2026-12-26, cross-checked
+      # against the GitHub API's asset digest and the release's own
+      # checksums.txt; a tarball swapped under the same tag fails sha256sum -c
+      # here, before anything is extracted onto PATH.
+      - name: Install the Temporal CLI (pinned, sha256-verified)
         run: |
           curl -sSfL https://github.com/temporalio/cli/releases/download/v1.8.2/temporal_cli_1.8.2_linux_amd64.tar.gz -o /tmp/temporal.tar.gz
+          echo "d8421bda989e6514b4bdb4d63a9012a8a05a806892e881a5aad8510496349a94  /tmp/temporal.tar.gz" | sha256sum -c -
           mkdir -p /tmp/temporal
           tar -C /tmp/temporal -xzf /tmp/temporal.tar.gz
           echo "/tmp/temporal" >> "$GITHUB_PATH"
