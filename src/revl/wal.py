@@ -554,35 +554,32 @@ def read_wal(path: str) -> dict:
     records: list = []
     complete = False
     torn = False
-    # First pass: find the index of the last non-empty (content) line. This
-    # avoids building a list of all lines in memory for large WALs while still
-    # allowing the same trailing-torn-line detection as before.
+    # One streaming pass (issue #4385): the torn-vs-corrupt verdict on an
+    # unparseable line depends on whether content follows it, which is only
+    # known at EOF — so the verdict is deferred there instead of paid for
+    # with a first pass over the whole file. `bad_index` holds the first
+    # unparseable content line and `last_content` the last content line
+    # seen, so the corruption message keeps its exact line count. The file
+    # is read as BYTES so a trailing record torn mid-multibyte-character
+    # decodes as `torn` rather than raising.
+    bad_index = -1
     last_content = -1
-    with open(path, "rb") as handle:
-        for i, raw_line in enumerate(handle):
-            if raw_line.strip():
-                last_content = i
-
-    # Second pass: parse and classify records. Streaming the file avoids holding
-    # all lines in memory at once. The file is read as BYTES so a trailing record
-    # torn mid-multibyte-character decodes as `torn` rather than raising.
     with open(path, "rb") as handle:
         for index, raw_byte_line in enumerate(handle):
             if not raw_byte_line.strip():
+                continue
+            last_content = index
+            if bad_index >= 0:
+                # content after an unparseable line: the verdict is
+                # corruption, raised at EOF with the full count; there is no
+                # need to parse the lines after it.
                 continue
             try:
                 line = raw_byte_line.decode("utf-8").strip()
                 entry = json.loads(line)
             except (json.JSONDecodeError, UnicodeDecodeError):
-                if index == last_content:
-                    torn = True   # a partial FINAL record: the crash itself
-                    continue
-                raise WALIntegrityError(
-                    f"WAL {path} is corrupt at line {index + 1}: an unparseable "
-                    f"record with {last_content - index} line(s) after it. This is "
-                    "mid-file corruption, not a crash-torn trailing line; refusing "
-                    "to read past it would silently drop committed records."
-                ) from None
+                bad_index = index
+                continue
             kind = entry.get("record")
             if kind == "placement-index":
                 names = ", ".join(p.get("wal", "?")
@@ -617,6 +614,16 @@ def read_wal(path: str) -> dict:
                 records.append(entry)
             else:
                 records.append(entry)
+    if bad_index >= 0:
+        if bad_index == last_content:
+            torn = True   # a partial FINAL record: the crash itself
+        else:
+            raise WALIntegrityError(
+                f"WAL {path} is corrupt at line {bad_index + 1}: an unparseable "
+                f"record with {last_content - bad_index} line(s) after it. This is "
+                "mid-file corruption, not a crash-torn trailing line; refusing "
+                "to read past it would silently drop committed records."
+            ) from None
     return {"header": header, "records": records,
             "complete": complete, "torn": torn}
 
