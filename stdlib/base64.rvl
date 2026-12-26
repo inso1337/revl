@@ -224,35 +224,40 @@ fn utf8_encode_scalar(cp: Int) -> List[Int] {
 // transform with no error channel. `pad == true` is the standard variant's
 // `=` padding.
 fn encode_bytes(bytes: List[Int], alpha: Str, pad: Bool) -> Str {
-  var out = ""
+  // Groups are collected into a list seeded empty and joined once (PERF-83):
+  // `concat` onto the accumulated text copies it whole where strings are
+  // immutable (py, ts), which made the per-group loop O(n^2) in the output
+  // size; an empty-seeded push loop lowers to an in-place append and `join`
+  // walks the groups once.
+  var groups: List[Str] = []
   var acc = 0
   var held = 0
   for (b of bytes) {
     acc = acc * 256 + b
     held += 1
     if (held == 3) {
-      out = out.concat(char_of(alpha, acc.div_floor(262144)))
-      out = out.concat(char_of(alpha, acc.div_floor(4096).mod(64)))
-      out = out.concat(char_of(alpha, acc.div_floor(64).mod(64)))
-      out = out.concat(char_of(alpha, acc.mod(64)))
+      groups = groups.push(char_of(alpha, acc.div_floor(262144))
+        .concat(char_of(alpha, acc.div_floor(4096).mod(64)))
+        .concat(char_of(alpha, acc.div_floor(64).mod(64)))
+        .concat(char_of(alpha, acc.mod(64))))
       acc = 0
       held = 0
     }
   }
   if (held == 1) {
     // one byte, 8 bits: the top 6, then the low 2 padded with four zero bits
-    out = out.concat(char_of(alpha, acc.div_floor(4)))
-    out = out.concat(char_of(alpha, acc.mod(4) * 16))
-    if (pad) { out = out.concat("==") }
+    groups = groups.push(char_of(alpha, acc.div_floor(4))
+      .concat(char_of(alpha, acc.mod(4) * 16)))
+    if (pad) { groups = groups.push("==") }
   } else if (held == 2) {
     // two bytes, 16 bits: the top 6, the middle 6, then the low 4 padded with
     // two zero bits
-    out = out.concat(char_of(alpha, acc.div_floor(1024)))
-    out = out.concat(char_of(alpha, acc.div_floor(16).mod(64)))
-    out = out.concat(char_of(alpha, acc.mod(16) * 4))
-    if (pad) { out = out.concat("=") }
+    groups = groups.push(char_of(alpha, acc.div_floor(1024))
+      .concat(char_of(alpha, acc.div_floor(16).mod(64)))
+      .concat(char_of(alpha, acc.mod(16) * 4)))
+    if (pad) { groups = groups.push("=") }
   }
-  return out
+  return groups.join("")
 }
 
 // Unpadded base64url TEXT for the UTF-8 bytes of `text`. Total: the empty `Str`
