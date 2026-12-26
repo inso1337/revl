@@ -301,9 +301,13 @@ give the same `R || S`, and every committed fixture and pinned digest is the sam
 whichever backend built it. `tests/test_1460_signing_backend.py` checks that on
 P-256 and P-384 with three hashes, and `tests/test_ecdsa_vectors.py` checks both
 signers against the RFC's own vectors. `revl.tee_quote.signing_backend()` says
-which one this machine uses. Verification stays pure Python whatever is
-installed: its inputs are public, so its timing has nothing to leak, and the
-differential tests keep comparing it with OpenSSL.
+which one this machine uses. Verification routes through the same backend when
+it is installed (issue #4404, PERF-55): its inputs are public, so its timing has
+nothing to leak, but the pure path paid one modular inversion per point addition
+on the per-candidate-offer path, and OpenSSL pays none. Without the extra,
+verification runs in pure Python in Jacobian coordinates, one inversion per
+verification, and a backend that raises is treated as absent; the differential
+tests keep comparing both paths with OpenSSL.
 
 **A network-exposed signer refuses without the extra**, and the refusal names
 it. The line is drawn per caller, from what the code does with the signature:

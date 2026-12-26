@@ -43,8 +43,13 @@ What is implemented
   pure scalar multiplication takes time that depends on the secret nonce. The
   two backends are byte-compatible (RFC 6979 on both). A caller that signs
   where an attacker can time it passes ``network_exposed=True`` and is refused
-  rather than handed the pure path. Verification stays pure Python: its inputs
-  are public, so its timing has nothing to leak.
+  rather than handed the pure path. Verification (:func:`ecdsa_verify`) also
+  goes through `cryptography` when it is installed (issue #4404, PERF-55): its
+  inputs are public, so its timing has nothing to leak, but the pure path paid
+  one modular inversion per point addition on the per-candidate-offer path.
+  Without the backend, verification runs in pure Python in Jacobian
+  coordinates, one inversion per verification (:func:`ecdsa_verify_pure`), and
+  a backend that raises is treated as absent rather than failing.
 
 The root, and why it is not the record's business
 -------------------------------------------------
@@ -265,6 +270,119 @@ def _mul(curve: Curve, scalar: int, point: _Point) -> _Point:
     return result
 
 
+# --- Jacobian coordinates (issue #4404, PERF-55) -----------------------------
+#
+# Affine point addition costs one modular inversion per addition, and a scalar
+# multiplication is ~256 additions, so verification used to pay hundreds of
+# inversions per candidate offer. In Jacobian coordinates a point is (X, Y, Z)
+# standing for the affine point (X/Z^2, Y/Z^3); doubling and addition use only
+# multiplications, so a whole scalar multiplication costs exactly ONE inversion
+# (the conversion back to affine). Infinity is None here, as in the affine
+# helpers above. Formulas: EFD dbl-2001-b and add-2007-bl, for the short
+# Weierstrass curves this module defines (a = -3 handled through `curve.a`).
+
+
+def _jacobian_double(curve: Curve, point: tuple[int, int, int] | None
+                     ) -> tuple[int, int, int] | None:
+    if point is None:
+        return None
+    X1, Y1, Z1 = point
+    if Z1 == 0 or Y1 == 0:
+        return None
+    p = curve.p
+    XX = X1 * X1 % p
+    YY = Y1 * Y1 % p
+    YYYY = YY * YY % p
+    ZZ = Z1 * Z1 % p
+    S = 2 * ((X1 + YY) ** 2 - XX - YYYY) % p
+    M = (3 * XX + curve.a * ZZ * ZZ) % p
+    T = (M * M - 2 * S) % p
+    X3 = T
+    Y3 = (M * (S - T) - 8 * YYYY) % p
+    Z3 = ((Y1 + Z1) ** 2 - YY - ZZ) % p
+    return X3, Y3, Z3
+
+
+def _jacobian_add(curve: Curve, left: tuple[int, int, int] | None,
+                  right: tuple[int, int, int] | None
+                  ) -> tuple[int, int, int] | None:
+    if left is None:
+        return right
+    if right is None:
+        return left
+    p = curve.p
+    X1, Y1, Z1 = left
+    X2, Y2, Z2 = right
+    Z1Z1 = Z1 * Z1 % p
+    Z2Z2 = Z2 * Z2 % p
+    U1 = X1 * Z2Z2 % p
+    U2 = X2 * Z1Z1 % p
+    S1 = Y1 * Z2 % p * Z2Z2 % p
+    S2 = Y2 * Z1 % p * Z1Z1 % p
+    H = (U2 - U1) % p
+    if H == 0:
+        if (S2 - S1) % p == 0:
+            return _jacobian_double(curve, left)
+        return None  # P + (-P)
+    I = (2 * H) ** 2 % p
+    J = H * I % p
+    r = 2 * (S2 - S1) % p
+    V = U1 * I % p
+    X3 = (r * r - J - 2 * V) % p
+    Y3 = (r * (V - X3) - 2 * S1 * J) % p
+    Z3 = ((Z1 + Z2) ** 2 - Z1Z1 - Z2Z2) % p * H % p
+    return X3, Y3, Z3
+
+
+def _mul_jacobian(curve: Curve, scalar: int, point: tuple[int, int] | None
+                  ) -> tuple[int, int, int] | None:
+    """`scalar * point` in Jacobian coordinates; the single inversion is paid
+    by the caller in `_jacobian_to_affine`."""
+    if point is None or scalar == 0:
+        return None
+    result = None
+    addend = (point[0] % curve.p, point[1] % curve.p, 1)
+    while scalar:
+        if scalar & 1:
+            result = _jacobian_add(curve, result, addend)
+        addend = _jacobian_double(curve, addend)
+        scalar >>= 1
+    return result
+
+
+def _jacobian_to_affine(curve: Curve, point: tuple[int, int, int] | None
+                        ) -> tuple[int, int] | None:
+    """Convert back to affine: the ONE modular inversion of a scalar
+    multiplication."""
+    if point is None:
+        return None
+    X, Y, Z = point
+    if Z == 0:
+        return None
+    p = curve.p
+    z_inv = pow(Z, -1, p)
+    z2 = z_inv * z_inv % p
+    return X * z2 % p, Y * z2 * z_inv % p
+
+
+def _verify_point_pure(curve: Curve, point: tuple[int, int], message: bytes,
+                       r: int, s: int) -> bool:
+    """ECDSA verification in this module's own integers, in Jacobian
+    coordinates. `point` is decoded and on-curve and `r`, `s` are already range
+    checked by the caller."""
+    e = _bits2int(curve.hash(message), curve.n.bit_length()) % curve.n
+    s_inv = pow(s, -1, curve.n)
+    u1 = e * s_inv % curve.n
+    u2 = r * s_inv % curve.n
+    total = _jacobian_add(curve,
+                          _mul_jacobian(curve, u1, (curve.gx, curve.gy)),
+                          _mul_jacobian(curve, u2, point))
+    combined = _jacobian_to_affine(curve, total)
+    if combined is None:
+        return False
+    return combined[0] % curve.n == r
+
+
 def _on_curve(curve: Curve, point: tuple[int, int]) -> bool:
     x, y = point
     if not (0 <= x < curve.p and 0 <= y < curve.p):
@@ -272,14 +390,28 @@ def _on_curve(curve: Curve, point: tuple[int, int]) -> bool:
     return (y * y - x**3 - curve.a * x - curve.b) % curve.p == 0
 
 
+#: Decoded public points, keyed by (curve identity, raw key bytes), bounded so
+#: a peer spraying distinct keys cannot grow it without limit (issue #4404,
+#: PERF-55). Only successful decodes are cached: an off-curve or malformed key
+#: raises on every call, exactly as it did before the cache existed.
+_DECODE_CACHE: dict[tuple, tuple[int, int]] = {}
+_DECODE_CACHE_LIMIT = 256
+
+
 def _decode_public_key(curve: Curve, raw: Any) -> tuple[int, int]:
     """A raw `X || Y` public key as an affine point, refusing anything that is
     not one. An off-curve point, the point at infinity and a wrong length are
     each a refusal: verification against a point that is not on the curve is not
-    verification."""
+    verification. Successful decodes are memoized (bounded, see
+    `_DECODE_CACHE`), so an operator-pinned key already validated at
+    construction is not re-validated on every verification."""
     if not isinstance(raw, (bytes, bytearray)):
         raise QuoteFormatError(
             f"a public key must be raw X||Y bytes, got {type(raw).__name__}")
+    key = (curve.name, curve.p, curve.b, bytes(raw))
+    cached = _DECODE_CACHE.get(key)
+    if cached is not None:
+        return cached
     width = curve.coord_len
     body = bytes(raw)
     if len(body) == 2 * width + 1 and body[0] == 0x04:
@@ -297,7 +429,10 @@ def _decode_public_key(curve: Curve, raw: Any) -> tuple[int, int]:
     if not _on_curve(curve, (x, y)):
         raise QuoteFormatError(
             f"the {curve.name} public key is not a point on the curve")
-    return x, y
+    point = (x, y)
+    if len(_DECODE_CACHE) < _DECODE_CACHE_LIMIT:
+        _DECODE_CACHE[key] = point
+    return point
 
 
 def _encode_public_key(curve: Curve, point: tuple[int, int]) -> bytes:
@@ -477,6 +612,24 @@ def ecdsa_sign_pure(curve: Curve, private_key: int, message: bytes) -> bytes:
         k = (k + 1) % curve.n or 1
 
 
+def _parse_signature(curve: Curve, public_key: bytes,
+                     signature: bytes) -> tuple[tuple[int, int], int, int] | None:
+    """The shared preamble of verification: decode and validate the public key
+    (raising QuoteFormatError on an off-curve key, which is the operator's own
+    configuration to fix), parse `R || S`, and refuse scalars outside [1, n).
+    Returns None when the signature is malformed, which verification reports as
+    False rather than raising."""
+    width = curve.order_len
+    if not isinstance(signature, (bytes, bytearray)) or len(signature) != 2 * width:
+        return None
+    point = _decode_public_key(curve, public_key)
+    r = int.from_bytes(bytes(signature)[:width], "big")
+    s = int.from_bytes(bytes(signature)[width:], "big")
+    if not (1 <= r < curve.n and 1 <= s < curve.n):
+        return None
+    return point, r, s
+
+
 def ecdsa_verify(curve: Curve, public_key: bytes, message: bytes,
                  signature: bytes) -> bool:
     """Is ``signature`` (raw `R || S`, big-endian) a valid ECDSA signature over
@@ -487,23 +640,37 @@ def ecdsa_verify(curve: Curve, public_key: bytes, message: bytes,
     configuration, not the peer's record, so it raises
     :class:`QuoteFormatError` where it can be fixed. A scalar of zero or one at
     or above the group order is refused, which closes the classic "signature of
-    all zeroes" admission."""
-    width = curve.order_len
-    if not isinstance(signature, (bytes, bytearray)) or len(signature) != 2 * width:
+    all zeroes" admission.
+
+    The math runs through the `cryptography` backend when it is installed
+    (issue #4404, PERF-55) and through :func:`ecdsa_verify_pure` otherwise; the
+    verdict is the same either way, which the differential tests pin. A backend
+    that raises is treated as absent: verification answers from the pure path
+    rather than failing, exactly as it did before the backend was consulted.
+    """
+    parsed = _parse_signature(curve, public_key, signature)
+    if parsed is None:
         return False
-    point = _decode_public_key(curve, public_key)
-    r = int.from_bytes(bytes(signature)[:width], "big")
-    s = int.from_bytes(bytes(signature)[width:], "big")
-    if not (1 <= r < curve.n and 1 <= s < curve.n):
+    point, r, s = parsed
+    try:
+        if _ecdsa_backend.supports(curve):
+            return _ecdsa_backend.verify(curve, point, bytes(message), r, s)
+    except Exception:  # noqa: BLE001 - a broken backend must not break verification
+        pass
+    return _verify_point_pure(curve, point, message, r, s)
+
+
+def ecdsa_verify_pure(curve: Curve, public_key: bytes, message: bytes,
+                      signature: bytes) -> bool:
+    """:func:`ecdsa_verify` in this module's own integers, whatever is
+    installed, in Jacobian coordinates (one modular inversion per
+    verification). It is public so the differential tests can name the
+    implementation they check; production code calls :func:`ecdsa_verify`."""
+    parsed = _parse_signature(curve, public_key, signature)
+    if parsed is None:
         return False
-    e = _bits2int(curve.hash(message), curve.n.bit_length()) % curve.n
-    s_inv = pow(s, -1, curve.n)
-    combined = _add(curve,
-                    _mul(curve, e * s_inv % curve.n, (curve.gx, curve.gy)),
-                    _mul(curve, r * s_inv % curve.n, point))
-    if combined is None:
-        return False
-    return combined[0] % curve.n == r
+    point, r, s = parsed
+    return _verify_point_pure(curve, point, message, r, s)
 
 
 # --------------------------------------------------------------------------
