@@ -52,6 +52,7 @@ from . import arg_check as _arg_check
 from . import operator as _operator
 from . import quorum as _quorum
 from . import identity as _identity
+from .inline_loop import InlineLoop
 from .approval import ApprovalRequired
 from .undo_record import undo_cold_start_note, undo_dropped_state_note
 from .approval import UnencodableTicketArgs
@@ -1444,6 +1445,17 @@ class Session:
     fails at once; a host body that boots one on a worker thread it joins
     lends it the turn (`_lend_turn`). `estop` does not wait."""
 
+    # issue #3417: drive the session on the host's own running loop. True by
+    # default where the page's event loop is always the running one
+    # (`sys.platform == "emscripten"`, Pyodide, no JSPI, no worker thread);
+    # a native host inside its own running loop (a notebook) may set it per
+    # session. When true, `_loop_for_drive` makes an `InlineLoop`: a
+    # selector-less loop that steps the host's running loop aside for as long
+    # as it runs, instead of a loop of its own that `run_until_complete`
+    # would refuse to nest. False keeps the default selector loop and the
+    # refusal under a running loop.
+    inline_loop: bool = sys.platform == "emscripten"
+
     def __init__(self, *, max_text: int | None = None,
                  max_list: int | None = None) -> None:
         # issue #3426: the memory bound a host gives this session — the
@@ -1528,7 +1540,7 @@ class Session:
         # `snapshot` is a persist re-admittable bundle (None when the generation
         # was loaded without sources — an undo to it is then refused, never
         # rehydrated past the gate). See docs/generation-history.md.
-        self._history: list[dict] = []
+        self._history, self._former_realms = [], {}  # #2586: _record_generation
         # the server-side working source an agent edits with `revl_edit`
         # (deltas, not documents — docs/mcp-bridge.md, roadmap item 50). None
         # means "no uncommitted edits": the working source re-derives from
@@ -1969,7 +1981,10 @@ class Session:
             # owner, and the owner reaches back to the session. Made under
             # an empty context, the loop holds no such reference, so a
             # session dropped while loaded can still be collected.
-            self._loop = contextvars.Context().run(asyncio.new_event_loop)
+            # issue #3417: with `inline_loop`, the loop is an `InlineLoop`
+            # that drives itself on the host's running loop instead.
+            make = InlineLoop if self.inline_loop else asyncio.new_event_loop
+            self._loop = contextvars.Context().run(make)
             # a session dropped while still loaded never reaches `_reset`;
             # close its loop when it is collected rather than leave that to
             # the loop's own finalizer and its ResourceWarning (issue #1720)
@@ -2442,7 +2457,7 @@ class Session:
         # issue #2690: a fresh load is a fresh unit of work, so the attempt
         # count restarts even though the generation number does not.
         self._load_epoch += 1
-        self._history = []
+        self._history, self._former_realms = [], {}
         # item 473: a fresh driver has recorded nothing and a fresh session has
         # sealed nothing, so the producer starts at the origin of both
         # populations. Armed here, before activation, because the load's own
@@ -4081,7 +4096,8 @@ class Session:
         from ..errors import RevlError  # noqa: PLC0415
 
         try:
-            check_no_realm_removal(self.ir, target, profile)
+            check_no_realm_removal(self.ir, target, profile, None,
+                                   self._former_realms)
         except RevlError as error:
             message = error.message + (f" ({error.hint})" if error.hint else "")
             raise SessionError(
@@ -4527,6 +4543,12 @@ class Session:
         if offered is not None:
             entry["renderOffered"] = offered
         self._history.append(entry)
+        # issue #2586: each component's realm set as last admitted, kept past
+        # its withdrawal, so a later change cannot add the name back outside
+        # the realms a rule written by realm selected it by. Not bounded by
+        # the retention below: aging out must not reopen the gap.
+        from ..admit_profile import _realm_sets  # noqa: PLC0415 — lazy
+        self._former_realms.update(_realm_sets(self.ir or {}))
         # bounded retention: the oldest generations age out. `undo --to` below
         # the floor is refused (see `undo`) instead of reaching for one gone.
         if len(self._history) > HISTORY_LIMIT:
@@ -4816,7 +4838,8 @@ class Session:
             # refused like any target that no longer admits, before it goes
             # live.
             from ..admit_profile import check_no_realm_removal  # noqa: PLC0415
-            check_no_realm_removal(self.ir, target_ir, profile)
+            check_no_realm_removal(self.ir, target_ir, profile, None,
+                                   self._former_realms)
         except RevlError as error:
             diag = classify(error)
             # nothing ran, so no state was dropped: the lists (`components`
@@ -6781,7 +6804,7 @@ class Session:
         # is at 0, and the next `load` moves it to 1 alongside the generation
         # (design 460 §3).
         self._surface_epoch = 0
-        self._history = []
+        self._history, self._former_realms = [], {}
         # item 246: the class map, the outstanding-ticket table, and the approval
         # ledger are session-scoped — a new session starts with none, so a token
         # minted in one session can never be replayed in a later one over the same

@@ -5243,9 +5243,9 @@ def _codec_offender(type_name: str, types: dict) -> tuple[str, str, str]:
 # issue #3611: the binders of the body being lowered whose WRITTEN type mentions
 # `Secret` (a parameter `xs: List[Secret[Str]]`, and a `let` that reads one),
 # name -> written type. The taint pass strips the qualifier off a parameter
-# before lowering and mints taint for the OUTERMOST `Secret[T]` alone, so a
-# nested secret reaches `encode` with no other trace; `_codec_secret_operand`
-# reads this table instead. Set per fn / provide-method body.
+# before lowering, so a secret declared in the binder's type reaches `encode`
+# with no trace in the lowered type; `_codec_secret_operand` reads this table
+# instead. Set per fn / provide-method body.
 _CODEC_SECRET_BINDERS: contextvars.ContextVar[dict] = contextvars.ContextVar(
     "codec_secret_binders", default={})
 
@@ -6422,6 +6422,12 @@ def _lower_externs(program: Program, filename: str, types: dict,
             # IR is byte-identical.
             **({"config": [_ir_config_field(f) for f in decl.config]}
                if decl.config else {}),
+            # the declared host packages, `[{"name", "spec"}]`. Absent unless the
+            # author wrote `packages [...]`, so every existing extern's IR is
+            # byte-identical. The driver and `revl doctor` check them before boot.
+            **({"packages": [{"name": n, "spec": s}
+                             for n, s in decl.packages]}
+               if getattr(decl, "packages", ()) else {}),
             # item 257: the `validated` flag and the derived response schema, a
             # compile-time-constant dict the emit-side validate seam checks the
             # completion against, plus item 513's derived decoding grammar, the
@@ -21314,6 +21320,59 @@ def _spawn_base_with_model(base: dict, components: list[dict], services: dict,
             for name, caps in base.items()}
 
 
+def _check_fallback_ceilings(comp: dict, actions: dict, roles: dict,
+                              where: str) -> None:
+    """A fallback runs within what the primary has left (issue #1193).
+
+    The reach fold strips ceilings (decision 6), so it never compares a
+    budget. A fallback in an item-515 ordered set is the HEAD's substitute,
+    so for every cone the head reaches it may bind no larger `calls`/`size`
+    budget and no later `time` deadline, and may not drop a ceiling the head
+    declares (a missing ceiling is unbounded, hence wider). The comparison is
+    `_ceiling_attenuation_check`, the item-260 rule, with the head on the left
+    in place of a spawner. A council placement is not a candidate set (its
+    `candidates` are members asked together), so it is skipped."""
+    for action in sorted(actions):
+        for origin in sorted(actions[action]):
+            placement = actions[action][origin]
+            if placement.get("council") is not None:
+                continue
+            candidates = placement.get("candidates") or ()
+            if len(candidates) < 2:
+                continue
+            head = roles[candidates[0]]
+            head_reach = _model_reach_caps(head)
+            for name in candidates[1:]:
+                bad = _ceiling_attenuation_check(
+                    head_reach, _model_reach_caps(roles[name]))
+                if not bad:
+                    continue
+                bad.sort(key=lambda v: (v["cap"].to_str(), v["param"]))
+                offending = ", ".join(
+                    (f"`{v['cap'].to_str()}` drops the `{v['param']}` "
+                     f"ceiling of {v['parent']} that `{head.name}` binds"
+                     if v["child"] is None else
+                     f"`{v['cap'].to_str()}` binds `{v['param']}` to "
+                     f"{v['child']} over `{head.name}`'s {v['parent']}")
+                    for v in bad)
+                raise RevlError(
+                    where, placement.get("line", comp.get("line", 1)),
+                    f"`{comp['name']}` routes `{action}` ({origin}) to "
+                    f"`{head.name}` with fallback `{name}`, which runs with "
+                    f"more than the primary has left: {offending} - a "
+                    f"fallback may only narrow the primary's budget and "
+                    f"deadline (G-MODEL-PLACE)",
+                    hint=f"a fallback is the primary's substitute, so its "
+                         f"`calls`/`size` budget and `time` deadline must be "
+                         f"at or below `{head.name}`'s, and a ceiling the "
+                         f"primary binds may not be dropped (a missing "
+                         f"ceiling is unbounded). Narrow `{name}`'s "
+                         f"`reaches [...]` ceilings, or widen `{head.name}`'s "
+                         f"(docs/design/541-model-in-attenuation.md)",
+                    code=_model_route.CODE,
+                    category="capability-attenuation",
+                )
+
 def _check_model_attenuation(components: list[dict], services: dict,
                              roles: dict, routes: dict,
                              filename: str,
@@ -21373,6 +21432,7 @@ def _check_model_attenuation(components: list[dict], services: dict,
         if not edges:
             continue
         where = comp.get("source") or filename
+        _check_fallback_ceilings(comp, actions, roles, where)
         held_str = _model_held_str(held)
         for edge in edges:
             role = roles[edge["role"]]

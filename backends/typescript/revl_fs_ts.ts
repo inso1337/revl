@@ -149,6 +149,20 @@
 // re-checked. A ts tier that needs the py tier's guarantee needs an `*at()`
 // binding, which is a native-addon decision this module does not get to make.
 //
+// `list_dir`: the chain is walked and the directory opened `O_DIRECTORY |
+// O_NOFOLLOW`, which holds it by identity. On Linux the names are then read
+// through that descriptor (`/proc/self/fd/N` reaches the open directory, not a
+// path resolved again), so the listing is the admitted directory's. Node has no
+// such door elsewhere (macOS's `/dev/fd/N` cannot be read as a directory), so
+// there the names are read by path, and the listing is kept only if, after the
+// read, the walk still reaches the same `(dev, ino)` and the ctime of every
+// directory from the root down to the listed one's parent is unchanged (a
+// rename changes it and it cannot be set back). A raced listing is taken again
+// up to `OPEN_ATTEMPTS` times, then answers `ERACE`. The residual, named: on a
+// host without `/proc`, a swap made and undone within one timestamp tick of the
+// filesystem is not detected; and a sibling created or removed in a parent
+// directory on every attempt answers `ERACE` where py lists.
+//
 // The APFS CoW clone is the other casualty: `fs.copyFileSync` with
 // `COPYFILE_FICLONE` clones BY NAME, and reopening the target by name is
 // exactly the race the fd exists to avoid, so `snapshotPreimage` copies through
@@ -264,7 +278,7 @@ export const PATH_FAMILIES: Record<string, readonly string[]> = {
     'parkCapturedSidecar', 'installParkedSidecar',
     'removeConfined', 'mkdirConfined', 'rmdirConfined', 'closeHandle',
     'discardWrite', 'readPinnedConfined', 'readBytesConfined',
-    'readTextConfined'],
+    'readTextConfined', 'listDirConfined'],
 }
 
 /** Read-only helpers an entry point may call. They observe and mutate nothing,
@@ -277,9 +291,20 @@ export const PATH_FAMILIES: Record<string, readonly string[]> = {
  * existed the only way to reach it from a user-origin body was to guess a
  * relative specifier into the install tree. Widening this list is still a
  * deliberate edit: a read helper is a new way to LOOK at the filesystem through
- * the jail. Peer of py `READ_HELPERS`. */
+ * the jail. Peer of py `READ_HELPERS`.
+ *
+ * `sameFileIdentity` and `pathRelation` are the one deliberate exception to
+ * "through the jail": they answer a question ABOUT the boundary rather than
+ * inside it — whether two spellings name the same file on disk — so they take
+ * ARBITRARY paths and never consult the workspace root. That is what
+ * `stdlib/fs.rvl`'s `same_file`/`relation` need: an operator grant is checked
+ * against the application's own state directory, the user's home and the
+ * filesystem root, all outside any session workspace. They observe identity
+ * only (`dev:ino` along each resolved ancestry), never content, and every
+ * failure is a named `FsOpError` — never a guessed answer. */
 export const READ_HELPERS: readonly string[] = ['lexistsConfined', 'isDirConfined',
-  'readPinnedConfined', 'readBytesConfined', 'readTextConfined']
+  'readPinnedConfined', 'readBytesConfined', 'readTextConfined',
+  'listDirConfined', 'sameFileIdentity', 'pathRelation']
 
 /** Which positional arguments of a `syscall-time` entry point are PATHS (and so
  * must have come from a family 1-3 guard). The rest are handles or data. Peer
@@ -301,6 +326,7 @@ export const SYSCALL_PATH_ARGS: Record<string, readonly number[]> = {
   readPinnedConfined: [0],
   readBytesConfined: [0],
   readTextConfined: [0],
+  listDirConfined: [0],
 }
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0
@@ -1926,6 +1952,125 @@ function rawIsDirConfined(real: string): boolean {
   }
 }
 
+// ---------------------------------------------------------------------------
+// disk-identity queries: same file / containment, decided by (dev, ino)
+// ---------------------------------------------------------------------------
+// `same_file`/`relation` on `stdlib/fs.rvl` answer "do these two spellings
+// name the same thing on disk?" A lexical comparison of resolved strings misses
+// the cases an operator grant actually meets: a symlink, `/var` against
+// `/private/var`, `..` through a link, a case-only difference on a
+// case-insensitive volume, a bind mount, a hard link. So the answer is walked
+// from file identity instead: strict-realpath each spelling (every existing
+// component resolved, so links and `..`-through-a-link are canonicalized), then
+// stat each prefix of the result from the filesystem root down and compare
+// the `dev:ino` chains. A case-only difference on a case-insensitive volume
+// stats to the same inode; a bind mount and a hard link share the leaf's
+// inode; a symlink spelling collapses in realpath. What cannot be decided is
+// refused with a named `FsOpError` — a dangling link, a missing path, an
+// unreadable component — and never answered `Disjoint`. Peer of py
+// `_identity_chain`/`same_file_identity`/`path_relation`.
+//
+// These two are READ helpers in the enumeration (so an entry point may call them
+// and they are total), but they are NOT confined to the workspace root: the
+// grant check compares a candidate directory against paths outside any session
+// jail (the application's state directory, the home directory, the filesystem
+// root). They observe identity only, never content, and their refusals name
+// the caller's own spelling, never a resolved target.
+
+/** The `dev:ino` of `p` as one comparable string. A READ. */
+function identityOf(p: string, spelled: string): string {
+  try {
+    const st = fs.statSync(p)
+    return `${st.dev}:${st.ino}`
+  } catch (e) {
+    // the message carries the code only: node's own message embeds the resolved
+    // path, and a refusal names the caller's spelling, never the resolved one
+    throw new FsOpError(
+      errnoCode(e),
+      `a component of the resolved path cannot be stat'ed (${errnoCode(e)})`,
+      sanitized(spelled))
+  }
+}
+
+/** The `dev:ino` of every component of `spelled`'s strict realpath, from the
+ * filesystem root down to the leaf. Throws `FsOpError` (ENOENT for a missing
+ * path or a dangling link, ELOOP for a link loop, EACCES for an unreadable
+ * component, EINVAL for a NUL) naming the caller's spelling. Peer of py
+ * `_identity_chain`. */
+function identityChain(spelled: string): string[] {
+  refuseUnusablePath(spelled)
+  const abs = path.resolve(spelled)
+  let real: string
+  try {
+    real = fs.realpathSync.native(abs)
+  } catch (e) {
+    const code = errnoCode(e)
+    if (code === 'ENOENT') {
+      let dangling = false
+      try {
+        dangling = fs.lstatSync(abs).isSymbolicLink()
+      } catch {
+        dangling = false
+      }
+      if (dangling) {
+        // the message carries no path: node's own message embeds the
+        // resolved realpath, and a refusal names the caller's spelling only
+        throw new FsOpError(
+          'ENOENT',
+          'dangling symlink: its target does not exist (ENOENT)',
+          sanitized(spelled))
+      }
+    }
+    throw new FsOpError(code, `path cannot be resolved (${code})`,
+      sanitized(spelled))
+  }
+  // the realpath'd spelling has no symlink components left, so stat'ing each
+  // prefix follows nothing new; a component that vanished or was swapped
+  // mid-walk is the lost race this observation honestly cannot close, and it
+  // throws rather than answering.
+  const ids: string[] = []
+  let cur = path.parse(real).root
+  ids.push(identityOf(cur, spelled))
+  for (const part of pathComponents(real)) {
+    if (part === '') continue
+    cur = path.join(cur, part)
+    ids.push(identityOf(cur, spelled))
+  }
+  return ids
+}
+
+/** Do `a` and `b` name the same file on disk, whatever the spelling? A READ:
+ * the leaf `dev:ino` of each strict-realpath'd chain, compared. True for a
+ * symlinked spelling, `/var` against `/private/var`, a case-only difference on
+ * a case-insensitive volume, a bind mount and a hard link — every case a
+ * lexical string comparison misses. Total through `makeTotal`; a missing or
+ * dangling path is a named `FsOpError`, never a `false`. */
+function rawSameFileIdentity(a: string, b: string): boolean {
+  const chainA = identityChain(a)
+  const chainB = identityChain(b)
+  return chainA[chainA.length - 1] === chainB[chainB.length - 1]
+}
+
+/** How `a` and `b` relate on disk: 'same', 'contains' (`a` is an ancestor
+ * directory of `b`), 'within' (`b` is an ancestor directory of `a') or
+ * 'disjoint'. Decided by identity along each path's resolved ancestry, so it
+ * holds for every spelling that names the same files. 'disjoint' is answered
+ * only when both chains were fully walked and share no prefix beyond the common
+ * ancestors; any failure throws instead. Total through `makeTotal`. */
+function rawPathRelation(a: string, b: string): string {
+  const chainA = identityChain(a)
+  const chainB = identityChain(b)
+  if (chainA[chainA.length - 1] === chainB[chainB.length - 1]) return 'same'
+  let common = 0
+  for (let i = 0; i < Math.min(chainA.length, chainB.length); i++) {
+    if (chainA[i] !== chainB[i]) break
+    common++
+  }
+  if (common === chainA.length) return 'contains'
+  if (common === chainB.length) return 'within'
+  return 'disjoint'
+}
+
 /** An asset digest is a sha256 written as 64 lowercase hex characters, the
  * spelling `src/revl/hostref.py` pins into the handle at compile time. Peer of
  * py `_SHA256_HEX`. */
@@ -2087,6 +2232,193 @@ function rawReadTextConfined(real: string): string {
   return text
 }
 
+/** One entry of a directory listing. Mirrors `stdlib/fs.rvl`'s
+ * `DirEntry = { name, kind, inside }`. */
+export interface DirEntry {
+  name: string
+  kind: string
+  inside: boolean
+}
+
+/** The entries of the directory `real`, one level, sorted by name. A READ
+ * helper (issue #3979), peer of py `list_dir_confined`: `stdlib/fs.rvl`'s
+ * `list_dir` is built from this.
+ *
+ * Node has no `fdopendir`, so the listing itself is read by name. What holds
+ * it to the directory the membership test admitted:
+ *
+ *   * every component from the root down to `real` is walked
+ *     (`assertRealDirChain`), refusing a symlinked component by type;
+ *   * `real` is then opened `O_DIRECTORY | O_NOFOLLOW`, so a link at the leaf
+ *     is refused, and the descriptor pins the directory's identity;
+ *   * after the names are read and typed, the chain is walked again and the
+ *     name's `(dev, ino)` must still equal the descriptor's, else `ERACE`.
+ *
+ * Kinds come from the directory entries themselves (`withFileTypes`), so a
+ * link is `link` and is never followed, an entry needs no per-name `lstat`
+ * (a readable directory without search permission lists as it does on py),
+ * and an entry removed while the listing runs is still listed rather than
+ * failing the call. An entry whose type the host cannot report is `other`.
+ * A link's `inside` is whether `resolveWithin` admits it and the resolved
+ * path holds no symlink, so a link loop answers `false` here as on py. The
+ * order is UTF-8 byte order, which is code point order, the order py sorts
+ * by; JS's default string order (UTF-16 units) differs outside the BMP. */
+function rawListDirConfined(real: string): DirEntry[] {
+  // A listing that raced a writer is taken again, a bounded number of times,
+  // before answering `ERACE`: on the by-name path an unrelated sibling
+  // created in a parent directory also moves the stamp.
+  for (let attempt = 0; attempt < OPEN_ATTEMPTS; attempt++) {
+    let fd = -1
+    try {
+      assertRealDirChain(real)
+      fd = fs.openSync(
+        real, fs.constants.O_RDONLY | DIR_OPEN_FLAG | O_NOFOLLOW | O_NONBLOCK)
+    } catch (e) {
+      const code = errnoCode(e)
+      if (code === 'ENOENT') {
+        throw new FsOpError(
+          'ENOENT', 'the directory to list does not exist', sanitized(real))
+      }
+      if (code === 'ENOTDIR') {
+        throw new FsOpError(
+          'ENOTDIR', 'the path to list is not a directory', sanitized(real))
+      }
+      if (code === 'ELOOP') {
+        throw new ConfinementError(
+          'EOUTSIDE',
+          'the directory to list is a symlink, so the listing would leave the '
+          + 'session workspace root',
+          sanitized(real))
+      }
+      throw e
+    }
+    try {
+      const st = fs.fstatSync(fd)
+      if (!st.isDirectory()) {
+        throw new FsOpError(
+          'ENOTDIR', 'the path to list is not a directory', sanitized(real))
+      }
+      let readFrom = real
+      if (listDirThroughFd()) {
+        const viaFd = `${PROC_FD_DIR}/${fd}`
+        const held = fs.statSync(viaFd, { bigint: true })
+        if (`${held.dev}:${held.ino}` === fdIdentity(fd)) readFrom = viaFd
+      }
+      const byName = readFrom === real
+      const before = byName ? parentChainStamp(real) : ''
+      const dirents = fs.readdirSync(readFrom, { withFileTypes: true })
+      const found = dirents.map((d) => {
+        let kind = 'other'
+        if (d.isSymbolicLink()) kind = 'link'
+        else if (d.isDirectory()) kind = 'dir'
+        else if (d.isFile()) kind = 'file'
+        return { name: String(d.name), kind }
+      })
+      found.sort((a, b) =>
+        Buffer.compare(Buffer.from(a.name, 'utf8'), Buffer.from(b.name, 'utf8')))
+      const out = found.map(({ name, kind }) => ({
+        name, kind,
+        inside: kind !== 'link' || linkInside(path.join(real, name)),
+      }))
+      if (before === null || !dirIsFd(fd, real)
+          || (byName && parentChainStamp(real) !== before)) {
+        continue
+      }
+      return out
+    } finally {
+      fs.closeSync(fd)
+    }
+  }
+  throw new FsOpError(
+    'ERACE',
+    'the directory to list, or a directory above it, kept changing while it '
+    + 'was being read, so no listing was returned',
+    sanitized(real))
+}
+
+/** Where `/proc/self/fd/N` reaches the open file itself (Linux), the listing
+ * is read through the held descriptor rather than by name. */
+const PROC_FD_DIR = '/proc/self/fd'
+
+/** Does this host list through the held descriptor? True on Linux with
+ * `/proc` mounted; false elsewhere (macOS's `/dev/fd/N` cannot be read as a
+ * directory), where the by-name read with the identity and ctime checks is
+ * used. */
+export function listDirThroughFd(): boolean {
+  if (process.platform !== 'linux') return false
+  try {
+    return fs.statSync(PROC_FD_DIR).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/** `O_DIRECTORY` where the host has it, so the open itself refuses a
+ * non-directory; the `fstat` check after the open covers a host without it. */
+const DIR_OPEN_FLAG = fs.constants.O_DIRECTORY ?? 0
+
+/** `(ino, ctime)` of every directory from the workspace root down to the
+ * PARENT of `real`, or `null` when one cannot be read. Renaming a name in a
+ * directory changes that directory's ctime, and ctime cannot be set back by a
+ * caller, so a swap of `real` (or of any directory above it) that is made and
+ * undone while the listing is read still changes this stamp. */
+function parentChainStamp(real: string): string | null {
+  const root = workspaceRoot()
+  const rel = path.relative(root, path.dirname(real))
+  if (real === root || rel.startsWith('..')) return ''
+  const parts = rel === '' ? [] : rel.split(path.sep)
+  const out: string[] = []
+  let cur = root
+  try {
+    for (const part of ['', ...parts]) {
+      if (part !== '') cur = path.join(cur, part)
+      const st = fs.lstatSync(cur, { bigint: true })
+      out.push(`${st.ino}:${st.ctimeNs}`)
+    }
+  } catch {
+    return null
+  }
+  return out.join('/')
+}
+
+/** Does the directory `real` still name the inode `fd` holds? The chain is
+ * walked again first, so a component swapped for a symlink answers no. */
+function dirIsFd(fd: number, real: string): boolean {
+  try {
+    assertRealDirChain(real)
+  } catch {
+    return false
+  }
+  const named = nameIdentity(real)
+  return named !== null && named === fdIdentity(fd)
+}
+
+/** Does the link `full` resolve inside the jail? Asked of the family-1 guard,
+ * plus one check: the resolved path must hold no symlink component, which is
+ * what a link loop leaves behind (an unresolvable path). Never opens the
+ * target. Peer of py `_link_inside`. */
+function linkInside(full: string): boolean {
+  let resolved: string
+  try {
+    resolved = resolveWithin(full)
+  } catch (e) {
+    if (e instanceof FsOpError) return false
+    throw e
+  }
+  const root = workspaceRoot()
+  const rel = path.relative(root, resolved)
+  let cur = root
+  for (const part of rel === '' ? [] : rel.split(path.sep)) {
+    cur = path.join(cur, part)
+    try {
+      if (fs.lstatSync(cur).isSymbolicLink()) return false
+    } catch {
+      return true      // a missing component: a dangling target, judged by place
+    }
+  }
+  return true
+}
+
 // ---------------------------------------------------------------------------
 // apply totality over the enumeration, then export the wrapped entry points
 // ---------------------------------------------------------------------------
@@ -2122,6 +2454,9 @@ const RAW: Record<string, (...a: never[]) => unknown> = {
   readPinnedConfined: rawReadPinnedConfined as (...a: never[]) => unknown,
   readBytesConfined: rawReadBytesConfined as (...a: never[]) => unknown,
   readTextConfined: rawReadTextConfined as (...a: never[]) => unknown,
+  listDirConfined: rawListDirConfined as (...a: never[]) => unknown,
+  sameFileIdentity: rawSameFileIdentity as (...a: never[]) => unknown,
+  pathRelation: rawPathRelation as (...a: never[]) => unknown,
 }
 
 const GUARD: Record<string, (...a: never[]) => unknown> = {}
@@ -2194,6 +2529,14 @@ export const readBytesConfined =
 /** read helper, see `rawReadTextConfined`. */
 export const readTextConfined =
   GUARD.readTextConfined as typeof rawReadTextConfined
+/** read helper, see `rawListDirConfined`. */
+export const listDirConfined =
+  GUARD.listDirConfined as typeof rawListDirConfined
+/** identity read helper, see `rawSameFileIdentity`. */
+export const sameFileIdentity =
+  GUARD.sameFileIdentity as typeof rawSameFileIdentity
+/** identity read helper, see `rawPathRelation`. */
+export const pathRelation = GUARD.pathRelation as typeof rawPathRelation
 
 // -------------------------------------------------------- per-extern entry points
 // item 410 stage 5: the entry points a `stdlib/fs.rvl` `= @ts ref` thunk imports
@@ -2544,6 +2887,64 @@ export function fsReadText(p: string): FsResult<string> {
   try {
     const target = resolveWithin(p)
     return { kind: 'Ok', value: readTextConfined(target) }
+  } catch (e) {
+    if (e instanceof FsOpError) return { kind: 'Err', value: e.asError() }
+    throw e
+  }
+}
+
+/** The entries of the directory `p` names, once confined. The ts body of
+ * `stdlib/fs.rvl`'s `list_dir` (issue #3979). Same guard and same refusal
+ * vocabulary as `fsReadBytes`, with `ENOTDIR` for a path that is not a
+ * directory. */
+export function fsListDir(p: string): FsResult<DirEntry[]> {
+  try {
+    const target = resolveWithin(p)
+    return { kind: 'Ok', value: listDirConfined(target) }
+  } catch (e) {
+    if (e instanceof FsOpError) return { kind: 'Err', value: e.asError() }
+    throw e
+  }
+}
+
+/** The ts spelling of `stdlib/fs.rvl`'s `PathRelation` variant: the emitted
+ * runtime carries a variant as `{ kind: CaseName, value? }`. */
+export type PathRelation =
+  | { kind: 'Same' } | { kind: 'Contains' } | { kind: 'Within' } | { kind: 'Disjoint' }
+
+/** Do `a` and `b` name the same file on disk, whatever the spelling? The ts body
+ * of `stdlib/fs.rvl`'s `same_file`.
+ *
+ * Deliberately NOT confined to the workspace root: the operator-grant check it
+ * serves compares a candidate directory against the application's own state
+ * directory, the user's home and the filesystem root, all outside any session
+ * jail. It observes identity only (the leaf `dev:ino` of each strict-realpath'd
+ * ancestry), never content, and refuses a dangling link, a missing path or an
+ * unresolvable name with a named `FsError` naming the caller's own spelling —
+ * never with a guessed `false`. Peer of py `same_file_identity`. */
+export function fsSameFile(a: string, b: string): FsResult<boolean> {
+  try {
+    return { kind: 'Ok', value: sameFileIdentity(a, b) }
+  } catch (e) {
+    if (e instanceof FsOpError) return { kind: 'Err', value: e.asError() }
+    throw e
+  }
+}
+
+/** How `a` and `b` relate on disk: `Same`, `Contains` (`a` is an ancestor
+ * directory of `b`), `Within` or `Disjoint`. The ts body of `stdlib/fs.rvl`'s
+ * `relation`. Same unconfined, identity-only shape as `fsSameFile`: `Disjoint`
+ * is answered only when both ancestries were fully walked, any failure is a
+ * named `FsError` instead. Peer of py `path_relation`. */
+export function fsRelation(a: string, b: string): FsResult<PathRelation> {
+  try {
+    const rel = pathRelation(a, b)
+    const value: PathRelation =
+      rel === 'same' ? { kind: 'Same' }
+      : rel === 'contains' ? { kind: 'Contains' }
+      : rel === 'within' ? { kind: 'Within' }
+      : { kind: 'Disjoint' }
+    return { kind: 'Ok', value }
   } catch (e) {
     if (e instanceof FsOpError) return { kind: 'Err', value: e.asError() }
     throw e

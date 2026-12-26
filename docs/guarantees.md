@@ -194,6 +194,9 @@ the witness is the field a crash log keeps. That field shows the placeholder too
 `Result[Secret[W], E]` on the extern or `Secret[W]` on the inverse's parameter.
 See `docs/design/243-witnessed-externs.md` rule 4.
 
+The text of a key of a `Secret` Map is hidden wherever it appears, numeric keys
+included, and a step whose recorded arguments contain it has to be undone by hand.
+
 ## Sandbox isolation rungs
 
 From `docs/design/411-sandbox-placement.md` (item 411). Isolation is a

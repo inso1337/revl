@@ -318,13 +318,34 @@ there?" is the confinement decision, and a consumer must not answer it for
 itself. A body that calls `os.path.exists` on a raw path has skipped the guard,
 and the case it gets wrong is a symlink inside the root pointing out of it.
 
-Three `pure` externs expose that half:
+These `pure` externs expose that half (`read_bytes` and `read_text`, the content reads, are `pure` observations too):
 
 | observation | answers |
 |---|---|
 | `resolve_within(path) -> Result[Str, FsError]` | the confinement decision alone: the resolved absolute path, or the guard's own refusal |
 | `lexists(path) -> Result[Bool, FsError]` | does it name something, once confined |
 | `is_dir(path) -> Result[Bool, FsError]` | is it a directory, once confined |
+| `list_dir(path) -> Result[List[DirEntry], FsError]` | the entries of a directory, once confined: one level, sorted by name (code point order), hidden names included; each `DirEntry` is `{ name, kind, inside }` with `kind` an `EntryKind` (`EntryFile`, `EntryDir`, `EntryLink`, `EntryOther`) taken from the entry itself, and `inside` whether `resolve_within` admits it (for a link, whether its target lands in the jail; a loop, and every link in pinned mode, answers false). A link is never followed. `ENOENT` for a missing path, `ENOTDIR` for a file, `ERACE` when the directory, or one above it, kept changing while it was read, after a bounded number of retries (issue #3979) |
+
+Two further `pure` externs answer a question *about* the boundary rather than
+inside it, so they are deliberately not confined to the workspace root. An
+operator grant is checked against the application's own state directory, the
+user's home and the filesystem root, all of which live outside any session
+jail:
+
+| observation | answers |
+|---|---|
+| `same_file(a, b) -> Result[Bool, FsError]` | do the two spellings name the same file on disk |
+| `relation(a, b) -> Result[PathRelation, FsError]` | `Same` / `Contains` / `Within` / `Disjoint`, by disk identity |
+
+Both decide by file identity — the `(dev, ino)` of every component of each
+strict-realpath'd path, walked from the filesystem root down — so a symlink,
+`/var` against `/private/var`, `..` through a link, a case-only difference on a
+case-insensitive volume, a bind mount and a hard link all answer correctly. They
+observe identity only, never content. A dangling link, a missing path or an
+unresolvable name is refused with a named `FsError` naming the caller's own
+spelling; `relation` never answers `Disjoint` when it could not decide. Covered
+by `tests/test_fs_identity.py` on both tiers.
 
 They go through the same family-1 `resolve_within` guard every mutation and
 every inverse uses, so the jail is unchanged: a path these refuse is a path no

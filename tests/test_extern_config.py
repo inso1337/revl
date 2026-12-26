@@ -167,3 +167,69 @@ def test_driver_no_config_extern_resolves_to_empty():
 
     ir = compile_source('extern emission fn f(x: Str) -> Str = @py { return x }')
     assert _resolve_extern_config(ir, {}) == {}
+
+
+# -- declared host packages -------------------------------------------------
+
+_NEEDS_MISSING = (
+    'extern pure fn transcribe(p: Str) -> Str\n'
+    '  packages ["revl-no-such-pkg-xyz>=1.0", "pytest"]\n'
+    '  = @py { import revl_no_such_pkg_xyz; return p }\n'
+)
+
+
+def test_parser_reads_packages_clause():
+    decl = Parser(_NEEDS_MISSING, "t.rvl").parse().externs[0]
+    assert decl.packages == (("revl-no-such-pkg-xyz", ">=1.0"), ("pytest", None))
+
+
+def test_parser_refuses_duplicate_package():
+    with pytest.raises(RevlError, match="duplicate package"):
+        Parser('extern pure fn f() -> Str packages ["a", "A"] = @py { return "" }',
+               "t.rvl").parse()
+
+
+def test_lower_carries_packages_and_omits_them_when_absent():
+    ext = _extern_ir(compile_source(_NEEDS_MISSING), "transcribe")
+    assert ext["packages"] == [
+        {"name": "revl-no-such-pkg-xyz", "spec": ">=1.0"},
+        {"name": "pytest", "spec": None},
+    ]
+    plain = compile_source('extern emission fn f(x: Str) -> Str = @py { return x }')
+    assert "packages" not in _extern_ir(plain, "f")
+
+
+def test_boot_preflight_refuses_missing_package_naming_package_and_extern():
+    from revl.run import _packages_problem  # noqa: PLC0415
+
+    problem = _packages_problem(compile_source(_NEEDS_MISSING))
+    assert problem is not None
+    assert "extern transcribe" in problem
+    assert "revl-no-such-pkg-xyz>=1.0" in problem
+    # an installed package is not reported
+    assert '"pytest"' not in problem
+
+
+def test_boot_preflight_passes_when_every_package_is_installed():
+    from revl.run import _packages_problem  # noqa: PLC0415
+
+    ir = compile_source(
+        'extern pure fn f() -> Str packages ["pytest"] = @py { return "" }')
+    assert _packages_problem(ir) is None
+
+
+def test_boot_preflight_refuses_installed_package_outside_its_version_spec():
+    from revl.run import _packages_problem  # noqa: PLC0415
+
+    ir = compile_source(
+        'extern pure fn f() -> Str packages ["pytest<1"] = @py { return "" }')
+    problem = _packages_problem(ir)
+    assert problem is not None
+    assert 'extern f needs package "pytest<1", but' in problem
+    assert "is installed" in problem
+
+
+def test_parser_refuses_malformed_package():
+    with pytest.raises(RevlError, match="malformed package"):
+        Parser('extern pure fn f() -> Str packages [""] = @py { return "" }',
+               "t.rvl").parse()

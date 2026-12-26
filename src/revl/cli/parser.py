@@ -241,6 +241,38 @@ class _Parser(argparse.ArgumentParser):
         super().error(message)
 
 
+def _add_emit_target_options(emit_cmd) -> None:
+    """`revl emit`'s target-specific options, kept out of `build_parser` so
+    that function stays within its size budget."""
+    emit_cmd.add_argument("--experimental", action="store_true",
+                          help="required by experimental targets: `--target ax` "
+                               "prints an AX task manifest for the alpha google/ax "
+                               "schema examples/ax pins "
+                               "(docs/design/ax-task-manifest.md)")
+    emit_cmd.add_argument("--runtime-import", default=None, metavar="PATH",
+                          help="the import specifier the emitted module writes for the "
+                               "runtime (typescript backend only; default "
+                               "'../runtime.ts'). The browser target loads a flat "
+                               "'./runtime.js' beside the module, so a build outside "
+                               "this checkout passes `--runtime-import ./runtime.ts` "
+                               "and lists its own runtime copy as a strip input "
+                               "(docs/ts-runtime-contract.md, issue #3531)")
+
+
+def _add_audit_files_and_profile(audit) -> None:
+    """`revl audit FILES` and its `--profile` check (the deterministic
+    profile, docs/design/deterministic-profile.md). Without `--profile` the
+    audit is unchanged."""
+    audit.add_argument("files", nargs="+")
+    audit.add_argument(
+        "--profile", choices=["deterministic"], default=None,
+        help="check the files against an audit profile: `deterministic` "
+             "lists every time, network, filesystem, randomness or opaque "
+             "host source reachable from each component and every loop or "
+             "recursion without a certified bound, and exits nonzero when "
+             "any ambient source is reachable")
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Assemble the full `revl` subcommand parser."""
     parser = _Parser(prog="revl")
@@ -393,6 +425,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="skip the per-tier compile+boot smoke test (report only)")
     doctor.add_argument("--smoke-timeout", type=int, default=None, metavar="SECONDS",
                         help="per-tier smoke-test timeout (default: 90)")
+    doctor.add_argument("files", nargs="*", default=[], metavar="FILE",
+                        help="program files whose externs' declared host packages "
+                             "(`packages [...]`) are checked against this interpreter")
 
     scaffold = sub.add_parser(
         "scaffold",
@@ -505,7 +540,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="overrides", help="the invocation overlay (see `revl composition`)")
 
     audit = sub.add_parser("audit", help="composition manifest + G8 boundary surface")
-    audit.add_argument("files", nargs="+")
+    _add_audit_files_and_profile(audit)
     audit.add_argument("--json", action="store_true", help="machine-readable output")
     audit.add_argument(
         "--wal", metavar="FILE", default=None,
@@ -2058,6 +2093,12 @@ def build_parser() -> argparse.ArgumentParser:
                           "imports (docs/boundary-policy.md)")
     run.add_argument("--watch", action="store_true",
                      help="watch the sources and recompile on change; a rejected edit is refused, the run keeps going")
+    run.add_argument("--quiet-trace", action="store_true",
+                     help="leave the host trace (the `host` channel) out of "
+                          "stdout so a long-running program's log holds its own "
+                          "output (issue #4025); one printed host line is bounded "
+                          "at 300 characters with its original length shown; "
+                          "refused with --placement or a non-py --backend")
     run.add_argument("--record", action="store_true",
                      help="record the effect accumulator so the REPL can step "
                           "backwards over it (`:timeline`, `:back k`) — see docs/replay.md")
@@ -3139,14 +3180,7 @@ def build_parser() -> argparse.ArgumentParser:
                                "for the backend's native runtime")
     emit_cmd.add_argument("-o", "--output", default=None, metavar="PATH",
                           help="output path (default: stdout)")
-    emit_cmd.add_argument("--runtime-import", default=None, metavar="PATH",
-                          help="the import specifier the emitted module writes for the "
-                               "runtime (typescript backend only; default "
-                               "'../runtime.ts'). The browser target loads a flat "
-                               "'./runtime.js' beside the module, so a build outside "
-                               "this checkout passes `--runtime-import ./runtime.ts` "
-                               "and lists its own runtime copy as a strip input "
-                               "(docs/ts-runtime-contract.md, issue #3531)")
+    _add_emit_target_options(emit_cmd)
 
     verify_cmd = sub.add_parser(
         "verify",

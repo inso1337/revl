@@ -1,0 +1,58 @@
+// Derived values that go stale (stdlib/derived.rvl, docs/stdlib-derived.md).
+//
+// A quote is computed from a price. The quote records the price VERSION it
+// used, so when the price is superseded the quote reads as stale, with the old
+// and the new price, instead of still reading as current. A withdrawn price
+// makes the quote refuse its value. Staleness is information for the reader:
+// it grants and removes no authority, and a quote computed from an untrusted
+// price is still untrusted.
+
+use "stdlib/derived.rvl" { inputs_empty, supersede_in, retract_in, unsupersede_in, derive, derived_get, Reading, Derived, InputStore }
+
+service QuoteSvc {
+  fn quote(price: Str, revised: Str) -> Str
+  fn withdrawn(price: Str) -> Str
+}
+
+fn describe(r: Reading) -> Str {
+  return match r {
+    Current(v) => v,
+    Stale(cs) => {
+      var out = "stale:"
+      for (c of cs) {
+        out = out + " " + c.key + " " + c.old_value + " -> " + c.new_value
+      }
+      out
+    },
+    Retracted(ks) => "withdrawn: " + ks.join(","),
+  }
+}
+
+component Quotes provides quotes: QuoteSvc {
+  provide quotes {
+    fn quote(price, revised) {
+      let s1 = supersede_in(inputs_empty(), "price", price)
+      let q = derive(s1, ["price"], "quote at " + price)
+      let s2 = supersede_in(s1, "price", revised)
+      return describe(derived_get(s2, q))
+    }
+
+    fn withdrawn(price) {
+      let s1 = supersede_in(inputs_empty(), "price", price)
+      let q = derive(s1, ["price"], "quote at " + price)
+      return describe(derived_get(retract_in(s1, "price"), q))
+    }
+  }
+}
+
+lifecycle test "a revised price makes the quote stale, a withdrawn one refuses it" {
+  load Quotes
+  let same = call quotes.quote("10", "10")
+  assert same == "stale: price 10 -> 10"
+  let moved = call quotes.quote("10", "12")
+  assert moved == "stale: price 10 -> 12"
+  let gone = call quotes.withdrawn("10")
+  assert gone == "withdrawn: price"
+  unload Quotes
+  assert no_residue
+}

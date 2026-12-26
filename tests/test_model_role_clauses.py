@@ -319,3 +319,97 @@ def test_a_council_member_reaching_past_the_component_is_refused():
     assert err.code == CODE
     assert "near" in text
     assert "shell.exec" in text
+
+# --------------------------------------------------------------------------
+# A fallback runs within what the primary has left (issue #1193, coverage)
+# --------------------------------------------------------------------------
+#
+# The reach fold strips ceilings (decision 6), so it never compares a budget.
+# A fallback is the primary's substitute, so it may not run with a larger
+# `calls` budget or a later `time` deadline than the head, and may not drop a
+# ceiling the head declares.
+
+def test_a_fallback_with_a_larger_budget_than_the_primary_is_refused():
+    src = PORTFOLIO_THAT_CONSULTS % ("model.complete(calls=3)",
+                                     "model.complete(calls=10)")
+    err = _refuses(src, "fallback_budget.rvl")
+    text = str(err)
+    assert err.code == CODE
+    assert "small" in text and "fast" in text
+    assert "calls" in text
+    assert "10" in text and "3" in text      # both values named
+
+def test_a_fallback_with_a_later_deadline_than_the_primary_is_refused():
+    src = PORTFOLIO_THAT_CONSULTS % ('model.complete(time="2s")',
+                                     'model.complete(time="5s")')
+    err = _refuses(src, "fallback_deadline.rvl")
+    text = str(err)
+    assert err.code == CODE
+    assert "time" in text
+    assert "2000" in text and "5000" in text
+
+def test_a_fallback_that_drops_the_primarys_budget_is_refused():
+    """A missing ceiling is unbounded, hence wider."""
+    src = PORTFOLIO_THAT_CONSULTS % ("model.complete(calls=3)",
+                                     "model.complete")
+    err = _refuses(src, "fallback_dropped.rvl")
+    assert err.code == CODE
+    assert "calls" in str(err)
+
+def test_a_fallback_within_the_primarys_budget_is_admitted():
+    src = PORTFOLIO_THAT_CONSULTS % ('model.complete(calls=3, time="2s")',
+                                     'model.complete(calls=2, time="1s")')
+    rows = (compile_source(src, "narrow.rvl").get("manifest")
+            or {})["model_reach"]
+    assert [r["role"] for r in rows] == ["fast", "small"]
+
+# A three-candidate chain: every fallback, not only the second, is held to
+# the head's ceilings, so a third candidate wider than the primary is refused
+# even when the second is narrow.
+CHAIN_THAT_CONSULTS = """
+model role fast on_device device gpu memory 6144 quant q4_k_m reaches [%s]
+model role small on_device device cpu memory 512 quant int8 reaches [%s]
+model role tiny on_device device cpu memory 256 quant int8 reaches [%s]
+
+service Completions { emission[model.complete] fn complete(p: Str) -> Str }
+service Answer { emission[llm] fn classify(text: Str) -> Str }
+
+component Classifier requires llm: Completions provides out: Answer {
+  route model on classify { * -> fast | small | tiny }
+  provide out { fn classify(text) = emit llm.complete(text) }
+}
+"""
+
+def test_a_third_fallback_wider_than_the_primary_is_refused():
+    src = CHAIN_THAT_CONSULTS % ("model.complete(calls=3)",
+                                 "model.complete(calls=2)",
+                                 "model.complete(calls=7)")
+    err = _refuses(src, "fallback_chain.rvl")
+    text = str(err)
+    assert err.code == CODE
+    assert "tiny" in text and "fast" in text
+    assert "7" in text and "3" in text
+
+def test_a_third_fallback_that_drops_the_primarys_deadline_is_refused():
+    src = CHAIN_THAT_CONSULTS % ('model.complete(time="2s")',
+                                 'model.complete(time="1s")',
+                                 "model.complete")
+    err = _refuses(src, "fallback_chain_dropped.rvl")
+    assert err.code == CODE
+    assert "tiny" in str(err) and "time" in str(err)
+
+def test_a_swap_to_a_fallback_over_the_primarys_budget_is_refused():
+    """A swap compiles the successor against the running manifest
+    (`replacing=`), which runs the same fallback-ceiling check a fresh
+    admission runs."""
+    running = compile_source(
+        PORTFOLIO_THAT_CONSULTS % ("model.complete(calls=3)",
+                                   "model.complete(calls=2)"), "swap.rvl")
+    with pytest.raises(RevlError) as excinfo:
+        compile_source(
+            PORTFOLIO_THAT_CONSULTS % ("model.complete(calls=3)",
+                                       "model.complete(calls=10)"),
+            "swap.rvl", manifest=running, replacing=("Classifier",))
+    text = str(excinfo.value)
+    assert excinfo.value.code == CODE
+    assert "calls" in text and "10" in text and "3" in text

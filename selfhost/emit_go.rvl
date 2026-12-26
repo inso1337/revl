@@ -437,7 +437,8 @@ test "record_type_for_fields infers a nominal struct from its field set" {
   let ctx = typed_ctx()
   assert go_record_type_for_fields(ctx, ["x", "y"]) == "Point"
   assert go_record_type_for_fields(ctx, ["y", "x"]) == "Point"
-  assert go_record_type_for_fields(ctx, ["q"]) == "<<DEFER-record>>"
+  assert go_record_type_for_fields(ctx, ["q"]) == "<<UNSUPPORTED-RECORD-TYPE:q>>"
+  assert go_record_type_for_fields(ctx, ["z", "q"]) == "<<UNSUPPORTED-RECORD-TYPE:q,z>>"
 }
 
 test "a declared Secret[T] extern return wraps its verbatim body" {

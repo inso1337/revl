@@ -44597,6 +44597,9 @@ fn p_postfix(ts: &[Token], i: i64, d: i64) -> PR {
                 }
                 let nm2 = tk(ts, (acc.i).checked_add(1i64).expect("revl: Int overflow")).text;
                 if at(ts, (acc.i).checked_add(2i64).expect("revl: Int overflow"), "(") {
+                    if (tk(ts, (acc.i).checked_add(2i64).expect("revl: Int overflow")).line > tk(ts, (acc.i).checked_add(1i64).expect("revl: Int overflow")).line) {
+                        return bad(String::from("a ( at the start of a line is not a call on the previous line's value"));
+                    }
                     let s = p_seq(ts, (acc.i).checked_add(3i64).expect("revl: Int overflow"), ")", (d).checked_add(1i64).expect("revl: Int overflow"));
                     if (!s.ok) {
                         return bad(s.msg.clone());
@@ -44610,6 +44613,9 @@ fn p_postfix(ts: &[Token], i: i64, d: i64) -> PR {
                 if at(ts, acc.i, "(") {
                     if optional {
                         return bad(String::from("call after ?."));
+                    }
+                    if (tk(ts, acc.i).line > tk(ts, (acc.i).checked_sub(1i64).expect("revl: Int overflow")).line) {
+                        return bad(String::from("a ( at the start of a line is not a call on the previous line's value"));
                     }
                     let s2 = p_seq(ts, (acc.i).checked_add(1i64).expect("revl: Int overflow"), ")", (d).checked_add(1i64).expect("revl: Int overflow"));
                     if (!s2.ok) {

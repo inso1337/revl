@@ -1813,6 +1813,12 @@ class ExternDecl:
     # extern is unaffected; the validation and the refusals that carry it live
     # in `revl.taint` with the rest of the retention admission surface.
     derivation: "Derivation | None" = None
+    # the host packages an extern's bodies need, spelled `packages ["name", "name==1.2"]`
+    # after the return type. A tuple of `(name, version_spec_or_None)` pairs, empty
+    # unless written, so every existing extern's IR stays byte-identical. Checked by
+    # `revl doctor` and before boot: a missing package refuses the run, naming the
+    # package and the extern, before anything activates.
+    packages: tuple = ()
 
 
 @dataclass
@@ -3933,6 +3939,13 @@ class Parser:
         reaches: tuple[str, ...] | None = None
         if self.at("ident", "reaches"):
             reaches = self._reaches_clause("an extern")
+        # the declared host packages, `packages ["name", "name>=1.2"]`, after
+        # `reaches` and before the trailing clauses. `packages` is a CONTEXTUAL
+        # identifier read only in this slot, so the lexer's KEYWORDS set needs no
+        # sync and an extern without the clause is byte-identical.
+        packages: tuple = ()
+        if self.at("ident", "packages"):
+            packages = self._packages_clause(name)
         # item 310: the `cache` trailing clause, after the return type and before
         # the teardown clauses (design §Surface: "before `=` or `undo`"). Grammar-
         # legal but admission-refused for externs until the interior-crossing slice
@@ -4068,7 +4081,43 @@ class Parser:
                           idempotent=idempotent,
                           idempotency_key=idempotency_key, cache=cache,
                           validated=validated, retry=retry_budget,
-                          derivation=derivation)
+                          derivation=derivation, packages=packages)
+
+    def _packages_clause(self, owner: str) -> tuple:
+        """`packages ["name", "name>=1.2"]`: the host packages a declaration's
+        bodies import. Each entry is a string literal holding a distribution
+        name and an optional version specifier; the result is a tuple of
+        `(name, spec_or_None)` pairs. A duplicate name is refused, as is an
+        empty or malformed entry."""
+        import re  # noqa: PLC0415
+        self.expect("ident", value="packages")
+        self.expect("[", what="`[` after `packages`")
+        entries: list = []
+        seen: set = set()
+        while not self.at("]"):
+            tok = self.expect("string", what='a package string such as "numpy>=1.26"')
+            raw = tok.value.strip()
+            m = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._-]*)\s*((?:[<>=!~]=?|===)\s*\S.*)?", raw)
+            if m is None:
+                raise self.err(
+                    tok.line,
+                    f"malformed package {tok.value!r} in `packages [...]` of `{owner}`",
+                    hint='write a distribution name with an optional version '
+                         'specifier, such as "faster-whisper" or "numpy>=1.26"')
+            pname = m.group(1)
+            key = re.sub(r"[-_.]+", "-", pname).lower()
+            if key in seen:
+                raise self.err(
+                    tok.line,
+                    f"duplicate package `{pname}` in `packages [...]` of `{owner}`",
+                    hint="name each package once")
+            seen.add(key)
+            spec = m.group(2)
+            entries.append((pname, spec.replace(" ", "") if spec else None))
+            if self.at(","):
+                self.next()
+        self.expect("]")
+        return tuple(entries)
 
     def _retry_budget(self) -> int:
         """The positive integer literal after a `retry` modifier (item 257 §5.2).
@@ -6883,43 +6932,9 @@ class Parser:
             acting = self._acting_clause() if self._at_acting_clause() else None
             return LetStmt(bind, bound, mutable, tok.line, declared, acting)
         if tok.kind == "kw" and tok.value == "verified":
-            # `verified effect … undo …` — the effect is marked for inverse
-            # round-trip testing (syntax-2.0 §7, roadmap item 26). `verified`
-            # heads a body statement only before `effect`; `verified fn` is a
-            # top-level declaration, never a body statement.
-            self.next()
-            if not self.at("kw", "effect"):
-                tok2 = self.peek()
-                raise self.err(tok2.line,
-                               f"expected `effect` after `verified`, found {tok2.value!r}",
-                               hint="inside a body, `verified` marks an effect for inverse "
-                                    "round-trip testing: `verified effect … undo …`")
-            acquire, undo, line, setup, is_async, mode, replay = \
-                self.effect_form(tok.line)
-            if mode == "shared":
-                raise self.err(
-                    line,
-                    "`effect shared …` must be bound: a shared handle is a "
-                    "COUNTED holder, so the acquiring frame must name it",
-                    hint="write `let h = effect shared <cap>.open() undo "
-                         "h.close()`; the binding is holder #1 of the shared "
-                         "grant (item 308, S1)")
-            _refuse_unbound_replay(self, replay, line)
-            return EffectStmt(acquire, undo, line, setup, verified=True,
-                              is_async=is_async)
+            return self._stmt_verified(tok)
         if tok.kind == "kw" and tok.value == "effect":
-            acquire, undo, line, setup, is_async, mode, replay = \
-                self.effect_form(tok.line)
-            if mode == "shared":
-                raise self.err(
-                    line,
-                    "`effect shared …` must be bound: a shared handle is a "
-                    "COUNTED holder, so the acquiring frame must name it",
-                    hint="write `let h = effect shared <cap>.open() undo "
-                         "h.close()`; the binding is holder #1 of the shared "
-                         "grant (item 308, S1)")
-            _refuse_unbound_replay(self, replay, line)
-            return EffectStmt(acquire, undo, line, setup, is_async=is_async)
+            return self._stmt_effect(tok)
         if tok.kind == "kw" and tok.value == "subscribe":
             # item 130: a subscription must be bound — its inverse `close` names
             # the subscription handle, so a bare `subscribe orders undo …` has no
@@ -6977,15 +6992,7 @@ class Parser:
                 )
             return self.timer()
         if tok.kind == "kw" and tok.value == "fail":
-            if in_method:
-                raise self.err(
-                    tok.line,
-                    "`fail` is only allowed in a component activation body (A8)",
-                    hint="provide-method bodies run while the component is ACTIVE; "
-                         "deliberate L-Raise is an activation-time transition",
-                )
-            self.next()
-            return FailStmt(self.pure_expr(), tok.line)
+            return self._stmt_fail(tok, in_method)
         if tok.kind == "kw" and tok.value == "if":
             if in_method:
                 # issue #548 review item 2: an `if` STATEMENT in a provide-method
@@ -7030,13 +7037,7 @@ class Parser:
                 return self._emit_stmt(tok.line, is_async=True)
             return AwaitStmt(self.pure_expr(), tok.line)
         if tok.kind == "kw" and tok.value == "return":
-            if not in_method:
-                raise self.err(tok.line, "`return` is only allowed inside a provide method body")
-            self.next()
-            # a void operation returns nothing: `fn f(x) { return }`
-            if self.at("}"):
-                return ReturnStmt(None, tok.line)
-            return ReturnStmt(self.pure_expr(), tok.line)
+            return self._stmt_return(tok, in_method)
         if tok.kind == "kw" and tok.value == "isolate":
             if in_method:
                 raise self.err(tok.line, "`isolate` is not allowed inside a method body")
@@ -7075,24 +7076,11 @@ class Parser:
                          "reach before any dependency access (item 512)")
             return self.model_route_stmt()
         if tok.kind == "kw" and tok.value == "intercept":
-            if in_method:
-                raise self.err(tok.line, "`intercept` is not allowed inside a method body")
-            self.next()
-            key = self._provision_key()
-            self.expect("kw", "with")
-            return InterceptStmt(key, self.record_literal(), tok.line)
+            return self._stmt_intercept(tok, in_method)
         if tok.kind == "kw" and tok.value == "handoff":
-            if in_method:
-                raise self.err(tok.line, "`handoff` is not allowed inside a method body")
-            self.next()
-            key = self._provision_key(what="a provided key")
-            self.expect(":")
-            state_type = self.type_()
-            return HandoffStmt(key, state_type, tok.line)
+            return self._stmt_handoff(tok, in_method)
         if tok.kind == "kw" and tok.value == "provide":
-            if in_method:
-                raise self.err(tok.line, "`provide` is not allowed inside a method body")
-            return self.provide()
+            return self._stmt_provide(tok, in_method)
         if tok.kind == "kw" and tok.value in ("break", "continue"):
             # issue #548: a provide-method `while`/`for` body now carries
             # `break`/`continue` too, so inside a method loop they land as loop
@@ -7128,6 +7116,85 @@ class Parser:
             f"expected a statement (`let`, `effect`, `emit`, `fail`, `if`{', `return`' if in_method else ', `provide`'}), found {tok.value!r}",
             hint="revl bodies contain only effect forms — plain expressions have no effect to record (G6)",
         )
+
+    # --- keyword-dispatched statements (QUAL-05) ------------------------------
+    # Each handler takes the statement's head token (not yet consumed) and the
+    # stratum flag `stmt` received; `stmt` calls each one from the branch that
+    # tests for its keyword, so the grammar derivation still reads the branch.
+
+    def _stmt_intercept(self, tok, in_method: bool):
+        if in_method:
+            raise self.err(tok.line, "`intercept` is not allowed inside a method body")
+        self.next()
+        key = self._provision_key()
+        self.expect("kw", "with")
+        return InterceptStmt(key, self.record_literal(), tok.line)
+
+    def _stmt_handoff(self, tok, in_method: bool):
+        if in_method:
+            raise self.err(tok.line, "`handoff` is not allowed inside a method body")
+        self.next()
+        key = self._provision_key(what="a provided key")
+        self.expect(":")
+        state_type = self.type_()
+        return HandoffStmt(key, state_type, tok.line)
+
+    def _stmt_provide(self, tok, in_method: bool):
+        if in_method:
+            raise self.err(tok.line, "`provide` is not allowed inside a method body")
+        return self.provide()
+
+    def _stmt_fail(self, tok, in_method: bool):
+        if in_method:
+            raise self.err(
+                tok.line,
+                "`fail` is only allowed in a component activation body (A8)",
+                hint="provide-method bodies run while the component is ACTIVE; "
+                     "deliberate L-Raise is an activation-time transition",
+            )
+        self.next()
+        return FailStmt(self.pure_expr(), tok.line)
+
+    def _bare_effect_stmt(self, tok, verified: bool) -> "EffectStmt":
+        acquire, undo, line, setup, is_async, mode, replay = \
+            self.effect_form(tok.line)
+        if mode == "shared":
+            raise self.err(
+                line,
+                "`effect shared …` must be bound: a shared handle is a "
+                "COUNTED holder, so the acquiring frame must name it",
+                hint="write `let h = effect shared <cap>.open() undo "
+                     "h.close()`; the binding is holder #1 of the shared "
+                     "grant (item 308, S1)")
+        _refuse_unbound_replay(self, replay, line)
+        return EffectStmt(acquire, undo, line, setup, verified=verified,
+                          is_async=is_async)
+
+    def _stmt_verified(self, tok):
+        # `verified effect … undo …` — the effect is marked for inverse
+        # round-trip testing (syntax-2.0 §7, roadmap item 26). `verified`
+        # heads a body statement only before `effect`; `verified fn` is a
+        # top-level declaration, never a body statement.
+        self.next()
+        if not self.at("kw", "effect"):
+            tok2 = self.peek()
+            raise self.err(tok2.line,
+                           f"expected `effect` after `verified`, found {tok2.value!r}",
+                           hint="inside a body, `verified` marks an effect for inverse "
+                                "round-trip testing: `verified effect … undo …`")
+        return self._bare_effect_stmt(tok, verified=True)
+
+    def _stmt_effect(self, tok):
+        return self._bare_effect_stmt(tok, verified=False)
+
+    def _stmt_return(self, tok, in_method: bool):
+        if not in_method:
+            raise self.err(tok.line, "`return` is only allowed inside a provide method body")
+        self.next()
+        # a void operation returns nothing: `fn f(x) { return }`
+        if self.at("}"):
+            return ReturnStmt(None, tok.line)
+        return ReturnStmt(self.pure_expr(), tok.line)
 
     # --- provide-method control flow (issue #548) --------------------------
     # `if`/`while`/`for` STATEMENTS in a provide-method body. Their arms hold
@@ -9586,6 +9653,8 @@ class Parser:
                 self.next()
                 name = self._record_key_name()
                 if self.at("("):
+                    if self._newline_call_paren():
+                        raise self._newline_call_paren_error()
                     self.next()
                     args = []
                     while not self.at(")"):
@@ -9600,6 +9669,8 @@ class Parser:
             elif self.at("("):
                 if optional:
                     raise self._optional_chain_error()
+                if self._newline_call_paren():
+                    raise self._newline_call_paren_error()
                 self.next()
                 args = []
                 while not self.at(")"):
@@ -9638,6 +9709,31 @@ class Parser:
             else:
                 break
         return node
+
+    def _newline_call_paren(self) -> bool:
+        """Whether the postfix `(` at the cursor starts on a later line than
+        the token before it. Read as a call, it would silently rebind the
+        previous line (`let y = 1` followed by `(xs.push(1))` bound `y` to a
+        call whose callee is the literal `1`), so the ambiguity is refused:
+        the writer joins the lines or starts the line as its own statement.
+        A grouping `(` is a primary parsed in `_primary`, so a parenthesised
+        operand that begins a line (a binary-operator continuation, a call
+        argument spanning lines) never reaches here. The `-> bool` annotation
+        is load-bearing: the grammar derivation reads a bool-annotated method
+        as lookahead that consumes nothing (source_grammar._is_predicate), so
+        the `(` guard the enclosing `self.at("(")` proved still covers the
+        `self.next()` below."""
+        return self.peek().line > self.toks[self.pos - 1].line
+
+    def _newline_call_paren_error(self) -> RevlError:
+        return self.err(
+            self.peek().line,
+            "a `(` at the start of a line is not a call on the "
+            "previous line's value",
+            hint="join the lines so the `(` follows the value it "
+                 "calls, or start the line as its own statement "
+                 "(for example with a `let`)",
+        )
 
     def _optional_chain_error(self) -> RevlError:
         tok = self.peek()
