@@ -209,23 +209,30 @@ def diff(before: dict, after: dict) -> dict:
     broken_after = _broken(af)
     newly_broken = sorted(broken_after - _broken(bf))
 
+    # PERF-29 (issue #4378): precompute component->touched indexes in one
+    # pass instead of re-scanning every crossing/scope/extern/provider list
+    # per component — O(C × T) with per-token string splitting and a full
+    # _moved_externs recomputation per component. Each index is a set built
+    # once; the loop below is then O(C) set-membership checks.
+    cross_touched = {_split(t)[1] for t in cross["added"] + cross["removed"]}
+    scope_touched = {_split(t)[1]
+                     for t in scopes["scope_widened"] + scopes["scope_tightened"]}
+    moved_externs = _moved_externs(cross, backends, bodies)
+    extern_touched: set[str] = set()
+    for extern in moved_externs:
+        extern_touched |= reachers.get(extern, set())
+    req_touched = {c for (c, _k, _r) in req_added + req_removed}
+    prov_touched = {p["component"] for p in prov_added + prov_removed}
+    prov_touched |= {p["from"] for p in prov_changed}
+    prov_touched |= {p["to"] for p in prov_changed}
+
     # a component present in both generations is *changed* if any of its three
     # surfaces moved
     changed_c = []
     for name in sorted(common_c):
-        touched = any(_split(t)[1] == name for t in cross["added"] + cross["removed"])
-        touched = touched or any(
-            _split(t)[1] == name
-            for t in scopes["scope_widened"] + scopes["scope_tightened"])
-        touched = touched or any(
-            name in reachers.get(extern, ())
-            for extern in _moved_externs(cross, backends, bodies))
-        req_moved = any(c == name for (c, _k, _r) in req_added + req_removed)
-        prov_moved = (
-            any(p["component"] == name for p in prov_added + prov_removed)
-            or any(p["from"] == name or p["to"] == name
-                   for p in prov_changed))
-        if touched or req_moved or prov_moved:
+        if (name in cross_touched or name in scope_touched
+                or name in extern_touched or name in req_touched
+                or name in prov_touched):
             changed_c.append(name)
 
     delta = {
