@@ -38737,6 +38737,11 @@ pub fn lower_to_ir_at(src: String, fname: String) -> String {
 }
 
 pub fn lower_to_ir_refs_at(src: String, fname: String, rows: Vec<String>) -> String {
+    let mut none: Vec<String> = vec![];
+    return lower_to_ir_linked_refs_at(src, fname, rows, none);
+}
+
+pub fn lower_to_ir_linked_refs_at(src: String, fname: String, rows: Vec<String>, links: Vec<String>) -> String {
     let ts = lex_src_at(src.clone(), fname.clone());
     let al = alias_map(ts.clone());
     let pg = parse_prog_ts(ts.clone());
@@ -38745,9 +38750,16 @@ pub fn lower_to_ir_refs_at(src: String, fname: String, rows: Vec<String>) -> Str
     let plan = mono_plan(&pg.fns, colored.clone(), slots.clone(), al.clone());
     let alx = codec_schema_rows(ts.clone(), { let mut c = ({ let mut c = plan.al.clone(); c.insert(String::from("@srcfile"), fname.clone()); c }).clone(); c.insert(String::from("@srclines"), src.clone()); c });
     let fnty = extern_callable_binds(ts.clone(), plan.al.clone(), if (plan.origins.revl_length() == 0i64) { vec![] } else { module_callable_fnty(ts.clone(), plan.al.clone()) });
+    let mut fntyAll = fnty;
+    let mut li = 0i64;
+    while (li < links.revl_length()) {
+        let lts = lex_src_at((links)[(li) as usize].clone(), fname.clone());
+        fntyAll = extern_callable_binds(lts.clone(), alias_map(lts.clone()), fntyAll.clone());
+        li = (li).checked_add(1i64).expect("revl: Int overflow");
+    }
     let a = ir_walk(ts.clone(), 0i64, mk_iracc(String::from(""), String::from(""), false, false, plan.colored.clone(), slots.clone()), &fname, codec_schema_rows(ts.clone(), al.clone()), src_text(&src));
     let ver = if a.v3 { String::from("3") } else { if a.v2 { String::from("2") } else { String::from("1") } };
-    let fo = fns_walk(ts.clone(), 0i64, String::from(""), return_only_rows(ts.clone(), case_binds(ts.clone(), plan.al.clone()), plan.al.clone()), &plan.colored, own_program_summary(ts.clone()), alx.clone(), plan.monos.clone(), &plan.origins, &fnty, std::collections::HashMap::new());
+    let fo = fns_walk(ts.clone(), 0i64, String::from(""), return_only_rows(ts.clone(), case_binds(ts.clone(), plan.al.clone()), plan.al.clone()), &plan.colored, own_program_summary(ts.clone()), alx.clone(), plan.monos.clone(), &plan.origins, &fntyAll, std::collections::HashMap::new());
     let taken = lift_taken(&ts);
     let lx = lift_expand(fo.js.clone(), 0i64, String::from(""), std::collections::HashMap::new(), &taken, std::collections::HashMap::new());
     let mut fnsjs = if lx.ok { lx.js.clone() } else { lift_unexpanded_fn() };
@@ -38780,7 +38792,7 @@ pub fn lower_to_ir_refs_at(src: String, fname: String, rows: Vec<String>) -> Str
     if (bnd.rows.revl_length() > 0i64) {
         out = ((out.revl_concat(", \"secrets\": [")).revl_concat(&sec_rows_json(&bnd.rows))).revl_concat("]");
     }
-    let secs = test_secs_walk(ts.clone(), 0i64, TestSecs { tests: String::from(""), faults: String::from("") }, return_only_rows(ts.clone(), case_binds(ts.clone(), al.clone()), al.clone()), own_program_summary(ts.clone()), alx.clone());
+    let secs = test_secs_walk(ts.clone(), 0i64, TestSecs { tests: String::from(""), faults: String::from("") }, append_binds(return_only_rows(ts.clone(), case_binds(ts.clone(), al.clone()), al.clone()), &fntyAll), own_program_summary(ts.clone()), alx.clone());
     if (secs.tests != "") {
         out = ((out.revl_concat(", \"tests\": [")).revl_concat(&secs.tests)).revl_concat("]");
     }
@@ -43213,26 +43225,26 @@ fn singles() -> String {
     return String::from("{}()[],:=.+-*/%<>!?;|@&^~");
 }
 
-fn op_at(source: &str, i: i64, source_revl_cs: &[char]) -> String {
-    let three = { let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (i) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((i).checked_add(3i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() };
+fn op_at(source: &str, i: i64) -> String {
+    let three = source.revl_slice(i, (i).checked_add(3i64).expect("revl: Int overflow"));
     if (ops3().revl_index_of(&three) != (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
         return three;
     }
-    let two = { let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (i) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((i).checked_add(2i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() };
+    let two = source.revl_slice(i, (i).checked_add(2i64).expect("revl: Int overflow"));
     if (ops2().revl_index_of(&two) != (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
         return two;
     }
     return String::from("");
 }
 
-fn scan_word(source: &str, i: i64, source_revl_cs: &[char]) -> Scan {
+fn scan_word(source: &str, i: i64) -> Scan {
     let mut j = i;
-    let n = (source_revl_cs.len() as i64);
-    while ((j < n) && ({ let _rc: &str = &({ source_revl_cs[(j) as usize].to_string() }); ("0" <= _rc && _rc <= "9") || ("a" <= _rc && _rc <= "z") || ("A" <= _rc && _rc <= "Z") } || ({ source_revl_cs[(j) as usize].to_string() } == "_"))) {
+    let n = source.revl_length();
+    while ((j < n) && ({ let _rc: &str = &({ source.chars().nth((j) as usize).unwrap().to_string() }); ("0" <= _rc && _rc <= "9") || ("a" <= _rc && _rc <= "z") || ("A" <= _rc && _rc <= "Z") } || ({ source.chars().nth((j) as usize).unwrap().to_string() } == "_"))) {
         j = (j).checked_add(1i64).expect("revl: Int overflow");
     }
     let jj = j;
-    return Scan { j: jj, out: { let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (i) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = (jj) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() }, nl: 0i64 };
+    return Scan { j: jj, out: source.revl_slice(i, jj), nl: 0i64 };
 }
 
 fn scan_digits(source: &str, i: i64, source_revl_cs: &[char]) -> Scan {
@@ -43245,15 +43257,15 @@ fn scan_digits(source: &str, i: i64, source_revl_cs: &[char]) -> Scan {
     return Scan { j: jj, out: { let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (i) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = (jj) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() }, nl: 0i64 };
 }
 
-fn scan_grouped(source: &str, i: i64, valid: &str, source_revl_cs: &[char]) -> Scan {
+fn scan_grouped(source: &str, i: i64, valid: &str) -> Scan {
     let mut j = i;
-    let n = (source_revl_cs.len() as i64);
+    let n = source.revl_length();
     let mut out = String::from("");
     let mut prev_us = false;
     let mut has = false;
     let mut go = true;
     while (go && (j < n)) {
-        let ch = { source_revl_cs[(j) as usize].to_string() };
+        let ch = { source.chars().nth((j) as usize).unwrap().to_string() };
         if (ch == "_") {
             if ((!has) || prev_us) {
                 return Scan { j: (0i64).checked_sub(1i64).expect("revl: Int overflow"), out: String::from(""), nl: 0i64 };
@@ -43311,19 +43323,19 @@ fn radix_value(digits: &str, base: i64) -> i64 {
     return v;
 }
 
-fn scan_quoted(source: &str, i: i64, q: i64, source_revl_cs: &[char]) -> Scan {
+fn scan_quoted(source: &str, i: i64, q: i64) -> Scan {
     let mut j = i;
-    let n = (source_revl_cs.len() as i64);
+    let n = source.revl_length();
     let mut out = String::from("");
     while (j < n) {
-        let cc = { source_revl_cs[(j) as usize] as u32 as i64 };
+        let cc = { source.chars().nth((j) as usize).unwrap() as u32 as i64 };
         if ((cc == 92i64) && ((j).checked_add(1i64).expect("revl: Int overflow") < n)) {
-            let ncc = { source_revl_cs[((j).checked_add(1i64).expect("revl: Int overflow")) as usize] as u32 as i64 };
+            let ncc = { source.chars().nth(((j).checked_add(1i64).expect("revl: Int overflow")) as usize).unwrap() as u32 as i64 };
             if ((ncc == q) || (ncc == 92i64)) {
-                out.push_str(&({ source_revl_cs[((j).checked_add(1i64).expect("revl: Int overflow")) as usize].to_string() }));
+                out.push_str(&({ source.chars().nth(((j).checked_add(1i64).expect("revl: Int overflow")) as usize).unwrap().to_string() }));
                 j = (j).checked_add(2i64).expect("revl: Int overflow");
             } else {
-                out.push_str(&({ source_revl_cs[(j) as usize].to_string() }));
+                out.push_str(&({ source.chars().nth((j) as usize).unwrap().to_string() }));
                 j = (j).checked_add(1i64).expect("revl: Int overflow");
             }
         } else {
@@ -43335,41 +43347,41 @@ fn scan_quoted(source: &str, i: i64, q: i64, source_revl_cs: &[char]) -> Scan {
             if (cc == 10i64) {
                 return Scan { j: (0i64).checked_sub(1i64).expect("revl: Int overflow"), out: String::from(""), nl: 0i64 };
             }
-            out.push_str(&({ source_revl_cs[(j) as usize].to_string() }));
+            out.push_str(&({ source.chars().nth((j) as usize).unwrap().to_string() }));
             j = (j).checked_add(1i64).expect("revl: Int overflow");
         }
     }
     return Scan { j: (0i64).checked_sub(1i64).expect("revl: Int overflow"), out: String::from(""), nl: 0i64 };
 }
 
-fn is_triple_at(source: &str, j: i64, source_revl_cs: &[char]) -> bool {
-    if (code0(&({ let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (j) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((j).checked_add(1i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() })) != 34i64) {
+fn is_triple_at(source: &str, j: i64) -> bool {
+    if (code0(&(source.revl_slice(j, (j).checked_add(1i64).expect("revl: Int overflow")))) != 34i64) {
         return false;
     }
-    if (code0(&({ let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = ((j).checked_add(1i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((j).checked_add(2i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() })) != 34i64) {
+    if (code0(&(source.revl_slice((j).checked_add(1i64).expect("revl: Int overflow"), (j).checked_add(2i64).expect("revl: Int overflow")))) != 34i64) {
         return false;
     }
-    return (code0(&({ let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = ((j).checked_add(2i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((j).checked_add(3i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() })) == 34i64);
+    return (code0(&(source.revl_slice((j).checked_add(2i64).expect("revl: Int overflow"), (j).checked_add(3i64).expect("revl: Int overflow")))) == 34i64);
 }
 
-fn scan_triple(source: &str, i: i64, source_revl_cs: &[char]) -> Scan {
+fn scan_triple(source: &str, i: i64) -> Scan {
     let mut j = i;
-    let n = (source_revl_cs.len() as i64);
+    let n = source.revl_length();
     let mut out = String::from("");
     let mut nl = 0i64;
-    if (code0(&({ let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (j) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((j).checked_add(1i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() })) == 10i64) {
+    if (code0(&(source.revl_slice(j, (j).checked_add(1i64).expect("revl: Int overflow")))) == 10i64) {
         nl = (nl).checked_add(1i64).expect("revl: Int overflow");
         j = (j).checked_add(1i64).expect("revl: Int overflow");
     }
     while (j < n) {
-        if is_triple_at(source, j, source_revl_cs) {
+        if is_triple_at(source, j) {
             let jj = j;
             let text = out.clone();
             let lines = nl;
             return Scan { j: (jj).checked_add(3i64).expect("revl: Int overflow"), out: text, nl: lines };
         }
-        let c = { source_revl_cs[(j) as usize].to_string() };
-        if ({ source_revl_cs[(j) as usize] as u32 as i64 } == 10i64) {
+        let c = { source.chars().nth((j) as usize).unwrap().to_string() };
+        if ({ source.chars().nth((j) as usize).unwrap() as u32 as i64 } == 10i64) {
             nl = (nl).checked_add(1i64).expect("revl: Int overflow");
         }
         out.push_str(&c);
@@ -43444,14 +43456,14 @@ fn trim__m9(s: &str) -> String {
     return s.revl_slice(aa, bb);
 }
 
-fn skip_dquote(source: &str, j: i64, n: i64, source_revl_cs: &[char]) -> i64 {
-    return skip_escaped(source, j, n, 34i64, source_revl_cs);
+fn skip_dquote(source: &str, j: i64, n: i64) -> i64 {
+    return skip_escaped(source, j, n, 34i64);
 }
 
-fn skip_escaped(source: &str, j: i64, n: i64, q: i64, source_revl_cs: &[char]) -> i64 {
+fn skip_escaped(source: &str, j: i64, n: i64, q: i64) -> i64 {
     let mut k = (j).checked_add(1i64).expect("revl: Int overflow");
     while (k < n) {
-        let cc = { source_revl_cs[(k.clone()) as usize] as u32 as i64 };
+        let cc = { source.chars().nth((k.clone()) as usize).unwrap() as u32 as i64 };
         if (cc == 92i64) {
             k = (k).checked_add(2i64).expect("revl: Int overflow");
         } else {
@@ -43467,35 +43479,35 @@ fn skip_escaped(source: &str, j: i64, n: i64, q: i64, source_revl_cs: &[char]) -
     return n;
 }
 
-fn starts_at(source: &str, j: i64, s: &str, source_revl_cs: &[char]) -> bool {
-    return ({ let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (j) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((j).checked_add(s.revl_length()).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() } == s);
+fn starts_at(source: &str, j: i64, s: &str) -> bool {
+    return (source.revl_slice(j, (j).checked_add(s.revl_length()).expect("revl: Int overflow")) == s);
 }
 
-fn skip_char_lit(source: &str, j: i64, n: i64, source_revl_cs: &[char]) -> i64 {
+fn skip_char_lit(source: &str, j: i64, n: i64) -> i64 {
     let mut k = (j).checked_add(1i64).expect("revl: Int overflow");
-    if ((k >= n) || ({ source_revl_cs[(k.clone()) as usize] as u32 as i64 } == 10i64)) {
+    if ((k >= n) || ({ source.chars().nth((k.clone()) as usize).unwrap() as u32 as i64 } == 10i64)) {
         return j;
     }
-    if ({ source_revl_cs[(k.clone()) as usize] as u32 as i64 } == 92i64) {
+    if ({ source.chars().nth((k.clone()) as usize).unwrap() as u32 as i64 } == 92i64) {
         k = (k).checked_add(2i64).expect("revl: Int overflow");
-        while (((k < n) && ({ source_revl_cs[(k.clone()) as usize] as u32 as i64 } != 39i64)) && ({ source_revl_cs[(k.clone()) as usize] as u32 as i64 } != 10i64)) {
+        while (((k < n) && ({ source.chars().nth((k.clone()) as usize).unwrap() as u32 as i64 } != 39i64)) && ({ source.chars().nth((k.clone()) as usize).unwrap() as u32 as i64 } != 10i64)) {
             k = (k).checked_add(1i64).expect("revl: Int overflow");
         }
-        if ((k < n) && ({ source_revl_cs[(k.clone()) as usize] as u32 as i64 } == 39i64)) {
+        if ((k < n) && ({ source.chars().nth((k.clone()) as usize).unwrap() as u32 as i64 } == 39i64)) {
             return (k).checked_add(1i64).expect("revl: Int overflow");
         }
         return j;
     }
-    if ((({ source_revl_cs[(k.clone()) as usize] as u32 as i64 } != 39i64) && ((k).checked_add(1i64).expect("revl: Int overflow") < n)) && ({ source_revl_cs[((k).checked_add(1i64).expect("revl: Int overflow")) as usize] as u32 as i64 } == 39i64)) {
+    if ((({ source.chars().nth((k.clone()) as usize).unwrap() as u32 as i64 } != 39i64) && ((k).checked_add(1i64).expect("revl: Int overflow") < n)) && ({ source.chars().nth(((k).checked_add(1i64).expect("revl: Int overflow")) as usize).unwrap() as u32 as i64 } == 39i64)) {
         return (k).checked_add(2i64).expect("revl: Int overflow");
     }
     return j;
 }
 
-fn skip_block(source: &str, j: i64, n: i64, closer: &str, source_revl_cs: &[char]) -> i64 {
+fn skip_block(source: &str, j: i64, n: i64, closer: &str) -> i64 {
     let mut k = (j).checked_add(2i64).expect("revl: Int overflow");
     while (k < n) {
-        if starts_at(source, k.clone(), closer, source_revl_cs) {
+        if starts_at(source, k.clone(), closer) {
             return (k).checked_add(closer.revl_length()).expect("revl: Int overflow");
         }
         k = (k).checked_add(1i64).expect("revl: Int overflow");
@@ -43503,10 +43515,10 @@ fn skip_block(source: &str, j: i64, n: i64, closer: &str, source_revl_cs: &[char
     return n;
 }
 
-fn skip_triple(source: &str, j: i64, n: i64, triple: &str, source_revl_cs: &[char]) -> i64 {
+fn skip_triple(source: &str, j: i64, n: i64, triple: &str) -> i64 {
     let mut k = (j).checked_add(3i64).expect("revl: Int overflow");
-    while ((k < n) && (!starts_at(source, k.clone(), triple, source_revl_cs))) {
-        if ({ source_revl_cs[(k.clone()) as usize] as u32 as i64 } == 92i64) {
+    while ((k < n) && (!starts_at(source, k.clone(), triple))) {
+        if ({ source.chars().nth((k.clone()) as usize).unwrap() as u32 as i64 } == 92i64) {
             k = (k).checked_add(1i64).expect("revl: Int overflow");
         }
         k = (k).checked_add(1i64).expect("revl: Int overflow");
@@ -43530,50 +43542,50 @@ fn host_family(backend: &str) -> String {
     return String::from("c");
 }
 
-fn skip_host_trivia(source: &str, j: i64, n: i64, fam: &str, source_revl_cs: &[char]) -> i64 {
-    let cc = { source_revl_cs[(j) as usize] as u32 as i64 };
+fn skip_host_trivia(source: &str, j: i64, n: i64, fam: &str) -> i64 {
+    let cc = { source.chars().nth((j) as usize).unwrap() as u32 as i64 };
     if ((fam == "c") || (fam == "ts")) {
-        if starts_at(source, j, "/*", source_revl_cs) {
-            return skip_block(source, j, n, "*/", source_revl_cs);
+        if starts_at(source, j, "/*") {
+            return skip_block(source, j, n, "*/");
         }
     }
     if (fam == "wasm") {
-        if starts_at(source, j, "(;", source_revl_cs) {
-            return skip_block(source, j, n, ";)", source_revl_cs);
+        if starts_at(source, j, "(;") {
+            return skip_block(source, j, n, ";)");
         }
     }
     if (fam == "py") {
-        if starts_at(source, j, "\"\"\"", source_revl_cs) {
-            return skip_triple(source, j, n, "\"\"\"", source_revl_cs);
+        if starts_at(source, j, "\"\"\"") {
+            return skip_triple(source, j, n, "\"\"\"");
         }
-        if starts_at(source, j, "'''", source_revl_cs) {
-            return skip_triple(source, j, n, "'''", source_revl_cs);
+        if starts_at(source, j, "'''") {
+            return skip_triple(source, j, n, "'''");
         }
     }
     if (cc == 34i64) {
-        return skip_escaped(source, j, n, 34i64, source_revl_cs);
+        return skip_escaped(source, j, n, 34i64);
     }
     if (cc == 39i64) {
         if (fam == "c") {
-            return skip_char_lit(source, j, n, source_revl_cs);
+            return skip_char_lit(source, j, n);
         }
         if ((fam == "ts") || (fam == "py")) {
-            return skip_escaped(source, j, n, 39i64, source_revl_cs);
+            return skip_escaped(source, j, n, 39i64);
         }
     }
     if ((cc == 96i64) && ((fam == "c") || (fam == "ts"))) {
-        return skip_backtick(source, j, n, source_revl_cs);
+        return skip_backtick(source, j, n);
     }
     return j;
 }
 
-fn skip_backtick(source: &str, j: i64, n: i64, source_revl_cs: &[char]) -> i64 {
+fn skip_backtick(source: &str, j: i64, n: i64) -> i64 {
     let mut k = (j).checked_add(1i64).expect("revl: Int overflow");
     while (k < n) {
-        if ({ source_revl_cs[(k.clone()) as usize] as u32 as i64 } == 92i64) {
+        if ({ source.chars().nth((k.clone()) as usize).unwrap() as u32 as i64 } == 92i64) {
             k = (k).checked_add(2i64).expect("revl: Int overflow");
         } else {
-            if ({ source_revl_cs[(k.clone()) as usize] as u32 as i64 } == 96i64) {
+            if ({ source.chars().nth((k.clone()) as usize).unwrap() as u32 as i64 } == 96i64) {
                 return (k).checked_add(1i64).expect("revl: Int overflow");
             }
             k = (k).checked_add(1i64).expect("revl: Int overflow");
@@ -43582,29 +43594,29 @@ fn skip_backtick(source: &str, j: i64, n: i64, source_revl_cs: &[char]) -> i64 {
     return n;
 }
 
-fn skip_line_comment(source: &str, j: i64, n: i64, source_revl_cs: &[char]) -> i64 {
+fn skip_line_comment(source: &str, j: i64, n: i64) -> i64 {
     let mut k = (j).checked_add(2i64).expect("revl: Int overflow");
-    while ((k < n) && ({ source_revl_cs[(k.clone()) as usize] as u32 as i64 } != 10i64)) {
+    while ((k < n) && ({ source.chars().nth((k.clone()) as usize).unwrap() as u32 as i64 } != 10i64)) {
         k = (k).checked_add(1i64).expect("revl: Int overflow");
     }
     return k;
 }
 
-fn scan_interp(source: &str, i: i64, source_revl_cs: &[char]) -> Scan {
+fn scan_interp(source: &str, i: i64) -> Scan {
     let mut j = i;
-    let n = (source_revl_cs.len() as i64);
+    let n = source.revl_length();
     let mut depth = 1i64;
     let mut nl = 0i64;
     while (j < n) {
-        let cc = { source_revl_cs[(j) as usize] as u32 as i64 };
+        let cc = { source.chars().nth((j) as usize).unwrap() as u32 as i64 };
         if (cc == 34i64) {
-            j = skip_dquote(source, j, n, source_revl_cs);
+            j = skip_dquote(source, j, n);
         } else {
             if (cc == 96i64) {
-                j = skip_backtick(source, j, n, source_revl_cs);
+                j = skip_backtick(source, j, n);
             } else {
-                if (((cc == 47i64) && ((j).checked_add(1i64).expect("revl: Int overflow") < n)) && ({ source_revl_cs[((j).checked_add(1i64).expect("revl: Int overflow")) as usize] as u32 as i64 } == 47i64)) {
-                    j = skip_line_comment(source, j, n, source_revl_cs);
+                if (((cc == 47i64) && ((j).checked_add(1i64).expect("revl: Int overflow") < n)) && ({ source.chars().nth(((j).checked_add(1i64).expect("revl: Int overflow")) as usize).unwrap() as u32 as i64 } == 47i64)) {
+                    j = skip_line_comment(source, j, n);
                 } else {
                     if (cc == 123i64) {
                         depth = (depth).checked_add(1i64).expect("revl: Int overflow");
@@ -43614,7 +43626,7 @@ fn scan_interp(source: &str, i: i64, source_revl_cs: &[char]) -> Scan {
                         if (depth == 0i64) {
                             let jj = j;
                             let lines = nl;
-                            return Scan { j: jj, out: { let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (i) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = (jj) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() }, nl: lines };
+                            return Scan { j: jj, out: source.revl_slice(i, jj), nl: lines };
                         }
                     }
                     if (cc == 10i64) {
@@ -43629,15 +43641,15 @@ fn scan_interp(source: &str, i: i64, source_revl_cs: &[char]) -> Scan {
     return Scan { j: (0i64).checked_sub(1i64).expect("revl: Int overflow"), out: String::from(""), nl: lines2 };
 }
 
-fn scan_template(source: &str, i: i64, source_revl_cs: &[char]) -> Scan {
+fn scan_template(source: &str, i: i64) -> Scan {
     let mut j = i;
-    let n = (source_revl_cs.len() as i64);
+    let n = source.revl_length();
     let mut parts: Vec<String> = vec![];
     let mut buf = String::from("");
     let mut nl = 0i64;
     while (j < n) {
-        let c = { source_revl_cs[(j) as usize].to_string() };
-        let cc = { source_revl_cs[(j) as usize] as u32 as i64 };
+        let c = { source.chars().nth((j) as usize).unwrap().to_string() };
+        let cc = { source.chars().nth((j) as usize).unwrap() as u32 as i64 };
         if (cc == 96i64) {
             if (buf != "") {
                 parts.push(String::from("t:").revl_concat(&esc(&buf)));
@@ -43649,8 +43661,8 @@ fn scan_template(source: &str, i: i64, source_revl_cs: &[char]) -> Scan {
         }
         if (cc != 96i64) {
             let mut handled = false;
-            if ((cc == 36i64) && ({ let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = ((j).checked_add(1i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((j).checked_add(2i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() } == "{")) {
-                let inner = scan_interp(source, (j).checked_add(2i64).expect("revl: Int overflow"), source_revl_cs);
+            if ((cc == 36i64) && (source.revl_slice((j).checked_add(1i64).expect("revl: Int overflow"), (j).checked_add(2i64).expect("revl: Int overflow")) == "{")) {
+                let inner = scan_interp(source, (j).checked_add(2i64).expect("revl: Int overflow"));
                 if (inner.j == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
                     let lines2 = (nl).checked_add(inner.nl).expect("revl: Int overflow");
                     return Scan { j: (0i64).checked_sub(1i64).expect("revl: Int overflow"), out: String::from(""), nl: lines2 };
@@ -43671,9 +43683,9 @@ fn scan_template(source: &str, i: i64, source_revl_cs: &[char]) -> Scan {
             }
             if (!handled) {
                 if ((cc == 92i64) && ((j).checked_add(1i64).expect("revl: Int overflow") < n)) {
-                    let nx = { source_revl_cs[((j).checked_add(1i64).expect("revl: Int overflow")) as usize] as u32 as i64 };
+                    let nx = { source.chars().nth(((j).checked_add(1i64).expect("revl: Int overflow")) as usize).unwrap() as u32 as i64 };
                     if ((nx == 96i64) || (nx == 92i64)) {
-                        buf.push_str(&({ source_revl_cs[((j).checked_add(1i64).expect("revl: Int overflow")) as usize].to_string() }));
+                        buf.push_str(&({ source.chars().nth(((j).checked_add(1i64).expect("revl: Int overflow")) as usize).unwrap().to_string() }));
                         j = (j).checked_add(2i64).expect("revl: Int overflow");
                         handled = true;
                     }
@@ -43692,10 +43704,10 @@ fn scan_template(source: &str, i: i64, source_revl_cs: &[char]) -> Scan {
     return Scan { j: (0i64).checked_sub(1i64).expect("revl: Int overflow"), out: String::from(""), nl: lines };
 }
 
-fn scan_comment(source: &str, i: i64, source_revl_cs: &[char]) -> Scan {
+fn scan_comment(source: &str, i: i64) -> Scan {
     let mut j = i;
-    let n = (source_revl_cs.len() as i64);
-    while ((j < n) && ({ source_revl_cs[(j) as usize] as u32 as i64 } != 10i64)) {
+    let n = source.revl_length();
+    while ((j < n) && ({ source.chars().nth((j) as usize).unwrap() as u32 as i64 } != 10i64)) {
         j = (j).checked_add(1i64).expect("revl: Int overflow");
     }
     let jj = j;
@@ -43715,13 +43727,13 @@ fn count_nl(s: &str) -> i64 {
     return c;
 }
 
-fn scan_host_body(source: &str, k: i64, backend: &str, source_revl_cs: &[char]) -> Scan {
+fn scan_host_body(source: &str, k: i64, backend: &str) -> Scan {
     let mut j = (k).checked_add(1i64).expect("revl: Int overflow");
-    let n = (source_revl_cs.len() as i64);
+    let n = source.revl_length();
     let fam = host_family(backend);
     let mut depth = 1i64;
     while (j < n) {
-        let cc = { source_revl_cs[(j.clone()) as usize] as u32 as i64 };
+        let cc = { source.chars().nth((j.clone()) as usize).unwrap() as u32 as i64 };
         if (cc == 123i64) {
             depth = (depth).checked_add(1i64).expect("revl: Int overflow");
             j = (j).checked_add(1i64).expect("revl: Int overflow");
@@ -43730,11 +43742,11 @@ fn scan_host_body(source: &str, k: i64, backend: &str, source_revl_cs: &[char]) 
                 depth = (depth).checked_sub(1i64).expect("revl: Int overflow");
                 if (depth == 0i64) {
                     let jj = j.clone();
-                    return Scan { j: (jj).checked_add(1i64).expect("revl: Int overflow"), out: { let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = ((k).checked_add(1i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = (jj.clone()) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() }, nl: 0i64 };
+                    return Scan { j: (jj).checked_add(1i64).expect("revl: Int overflow"), out: source.revl_slice((k).checked_add(1i64).expect("revl: Int overflow"), jj.clone()), nl: 0i64 };
                 }
                 j = (j).checked_add(1i64).expect("revl: Int overflow");
             } else {
-                let t = skip_host_trivia(source, j.clone(), n, &fam, source_revl_cs);
+                let t = skip_host_trivia(source, j.clone(), n, &fam);
                 j = if (t > j) { t } else { (j).checked_add(1i64).expect("revl: Int overflow") };
             }
         }
@@ -43742,66 +43754,66 @@ fn scan_host_body(source: &str, k: i64, backend: &str, source_revl_cs: &[char]) 
     return Scan { j: (0i64).checked_sub(1i64).expect("revl: Int overflow"), out: String::from(""), nl: 0i64 };
 }
 
-fn step(source: &str, i: i64, line: i64, source_revl_cs: &[char]) -> Step {
+fn step(source: &str, i: i64, line: i64) -> Step {
     let none = Tok { kind: String::from(""), text: String::from(""), line: line };
-    let c = { source_revl_cs[(i) as usize].to_string() };
-    let cc = { source_revl_cs[(i) as usize] as u32 as i64 };
+    let c = { source.chars().nth((i) as usize).unwrap().to_string() };
+    let cc = { source.chars().nth((i) as usize).unwrap() as u32 as i64 };
     if (cc == 10i64) {
         return Step { i: (i).checked_add(1i64).expect("revl: Int overflow"), line: (line).checked_add(1i64).expect("revl: Int overflow"), tok: none };
     }
     if is_py_space(&c, cc) {
         return Step { i: (i).checked_add(1i64).expect("revl: Int overflow"), line: line, tok: none };
     }
-    if ({ let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (i) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((i).checked_add(2i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() } == "//") {
-        let sc = scan_comment(source, i, source_revl_cs);
+    if (source.revl_slice(i, (i).checked_add(2i64).expect("revl: Int overflow")) == "//") {
+        let sc = scan_comment(source, i);
         return Step { i: sc.j, line: line, tok: none };
     }
-    let op = op_at(source, i, source_revl_cs);
+    let op = op_at(source, i);
     if (op != "") {
         let kind = if (op == "->") { String::from("arrow") } else { op.clone() };
         return Step { i: (i).checked_add(op.revl_length()).expect("revl: Int overflow"), line: line, tok: Tok { kind: kind, text: op.clone(), line: line } };
     }
     if (cc == 34i64) {
-        if is_triple_at(source, i, source_revl_cs) {
-            let ts = scan_triple(source, (i).checked_add(3i64).expect("revl: Int overflow"), source_revl_cs);
+        if is_triple_at(source, i) {
+            let ts = scan_triple(source, (i).checked_add(3i64).expect("revl: Int overflow"));
             if (ts.j == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-                return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("unterminated triple string"), line: line } };
+                return Step { i: source.revl_length(), line: line, tok: Tok { kind: String::from("error"), text: String::from("unterminated triple string"), line: line } };
             }
             return Step { i: ts.j, line: (line).checked_add(ts.nl).expect("revl: Int overflow"), tok: Tok { kind: String::from("string"), text: ts.out.clone(), line: line } };
         }
-        let ss = scan_quoted(source, (i).checked_add(1i64).expect("revl: Int overflow"), 34i64, source_revl_cs);
+        let ss = scan_quoted(source, (i).checked_add(1i64).expect("revl: Int overflow"), 34i64);
         if (ss.j == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("unterminated string"), line: line } };
+            return Step { i: source.revl_length(), line: line, tok: Tok { kind: String::from("error"), text: String::from("unterminated string"), line: line } };
         }
         if dollar_interp(&ss.out) {
-            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("plain string does not interpolate"), line: line } };
+            return Step { i: source.revl_length(), line: line, tok: Tok { kind: String::from("error"), text: String::from("plain string does not interpolate"), line: line } };
         }
         return Step { i: ss.j, line: line, tok: Tok { kind: String::from("string"), text: ss.out.clone(), line: line } };
     }
     if (cc == 96i64) {
-        let st = scan_template(source, (i).checked_add(1i64).expect("revl: Int overflow"), source_revl_cs);
+        let st = scan_template(source, (i).checked_add(1i64).expect("revl: Int overflow"));
         if (st.j == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("bad template"), line: line } };
+            return Step { i: source.revl_length(), line: line, tok: Tok { kind: String::from("error"), text: String::from("bad template"), line: line } };
         }
         return Step { i: st.j, line: (line).checked_add(st.nl).expect("revl: Int overflow"), tok: Tok { kind: String::from("template"), text: st.out.clone(), line: line } };
     }
     if is_alpha(&c) {
-        let sw = scan_word(source, i, source_revl_cs);
+        let sw = scan_word(source, i);
         let kind2 = if (keywords().revl_index_of(&sw.out) != (0i64).checked_sub(1i64).expect("revl: Int overflow")) { String::from("kw") } else { String::from("ident") };
         return Step { i: sw.j, line: line, tok: Tok { kind: kind2, text: sw.out.clone(), line: line } };
     }
     if (cc == 39i64) {
-        let sq = scan_quoted(source, (i).checked_add(1i64).expect("revl: Int overflow"), 39i64, source_revl_cs);
+        let sq = scan_quoted(source, (i).checked_add(1i64).expect("revl: Int overflow"), 39i64);
         if (sq.j == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("unterminated string"), line: line } };
+            return Step { i: source.revl_length(), line: line, tok: Tok { kind: String::from("error"), text: String::from("unterminated string"), line: line } };
         }
         if dollar_interp(&sq.out) {
-            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("plain string does not interpolate"), line: line } };
+            return Step { i: source.revl_length(), line: line, tok: Tok { kind: String::from("error"), text: String::from("plain string does not interpolate"), line: line } };
         }
         return Step { i: sq.j, line: line, tok: Tok { kind: String::from("string"), text: sq.out.clone(), line: line } };
     }
     if is_digit(&c) {
-        let nx = { let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = ((i).checked_add(1i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((i).checked_add(2i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() };
+        let nx = source.revl_slice((i).checked_add(1i64).expect("revl: Int overflow"), (i).checked_add(2i64).expect("revl: Int overflow"));
         if ((c == "0") && ((((((nx == "x") || (nx == "X")) || (nx == "b")) || (nx == "B")) || (nx == "o")) || (nx == "O"))) {
             let mut base = 16i64;
             let mut valid = String::from("0123456789abcdefABCDEF");
@@ -43813,47 +43825,47 @@ fn step(source: &str, i: i64, line: i64, source_revl_cs: &[char]) -> Step {
                 base = 8i64;
                 valid = String::from("01234567");
             }
-            let g = scan_grouped(source, (i).checked_add(2i64).expect("revl: Int overflow"), &valid, source_revl_cs);
+            let g = scan_grouped(source, (i).checked_add(2i64).expect("revl: Int overflow"), &valid);
             if (g.j == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-                return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("bad numeric literal"), line: line } };
+                return Step { i: source.revl_length(), line: line, tok: Tok { kind: String::from("error"), text: String::from("bad numeric literal"), line: line } };
             }
             let val = radix_value(&g.out, base);
             if (val == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-                return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("int literal out of 64-bit range"), line: line } };
+                return Step { i: source.revl_length(), line: line, tok: Tok { kind: String::from("error"), text: String::from("int literal out of 64-bit range"), line: line } };
             }
             let gj = g.j;
             return Step { i: gj, line: line, tok: Tok { kind: String::from("int"), text: (val).to_string(), line: line } };
         }
-        let ip = scan_grouped(source, i, "0123456789", source_revl_cs);
+        let ip = scan_grouped(source, i, "0123456789");
         if (ip.j == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("bad numeric literal"), line: line } };
+            return Step { i: source.revl_length(), line: line, tok: Tok { kind: String::from("error"), text: String::from("bad numeric literal"), line: line } };
         }
         let mut j = ip.j;
         let mut isf = false;
         let mut fracpart = String::from("");
-        if (({ let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (j) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((j).checked_add(1i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() } == ".") && is_digit(&({ let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = ((j).checked_add(1i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((j).checked_add(2i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() }))) {
-            let fr = scan_grouped(source, (j).checked_add(1i64).expect("revl: Int overflow"), "0123456789", source_revl_cs);
+        if ((source.revl_slice(j, (j).checked_add(1i64).expect("revl: Int overflow")) == ".") && is_digit(&(source.revl_slice((j).checked_add(1i64).expect("revl: Int overflow"), (j).checked_add(2i64).expect("revl: Int overflow"))))) {
+            let fr = scan_grouped(source, (j).checked_add(1i64).expect("revl: Int overflow"), "0123456789");
             if (fr.j == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-                return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("bad numeric literal"), line: line } };
+                return Step { i: source.revl_length(), line: line, tok: Tok { kind: String::from("error"), text: String::from("bad numeric literal"), line: line } };
             }
             fracpart = String::from(".").revl_concat(&fr.out);
             j = fr.j;
             isf = true;
         }
         let mut exppart = String::from("");
-        let e = { let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (j) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((j).checked_add(1i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() };
+        let e = source.revl_slice(j, (j).checked_add(1i64).expect("revl: Int overflow"));
         if ((e == "e") || (e == "E")) {
             let mut k = (j).checked_add(1i64).expect("revl: Int overflow");
-            let sign = { let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (k.clone()) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((k).checked_add(1i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() };
+            let sign = source.revl_slice(k.clone(), (k).checked_add(1i64).expect("revl: Int overflow"));
             let mut signstr = String::from("");
             if ((sign == "+") || (sign == "-")) {
                 signstr = sign.clone();
                 k = (k).checked_add(1i64).expect("revl: Int overflow");
             }
-            if is_digit(&({ let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (k.clone()) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((k).checked_add(1i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() })) {
-                let ex = scan_grouped(source, k.clone(), "0123456789", source_revl_cs);
+            if is_digit(&(source.revl_slice(k.clone(), (k).checked_add(1i64).expect("revl: Int overflow")))) {
+                let ex = scan_grouped(source, k.clone(), "0123456789");
                 if (ex.j == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-                    return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("bad numeric literal"), line: line } };
+                    return Step { i: source.revl_length(), line: line, tok: Tok { kind: String::from("error"), text: String::from("bad numeric literal"), line: line } };
                 }
                 exppart = (String::from("e").revl_concat(&signstr)).revl_concat(&ex.out);
                 j = ex.j;
@@ -43867,29 +43879,29 @@ fn step(source: &str, i: i64, line: i64, source_revl_cs: &[char]) -> Step {
         }
         let ival = radix_value(&ip.out, 10i64);
         if (ival == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("int literal out of 64-bit range"), line: line } };
+            return Step { i: source.revl_length(), line: line, tok: Tok { kind: String::from("error"), text: String::from("int literal out of 64-bit range"), line: line } };
         }
         return Step { i: jj, line: line, tok: Tok { kind: String::from("int"), text: (ival).to_string(), line: line } };
     }
     if (cc == 64i64) {
-        let nxt = { let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = ((i).checked_add(1i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((i).checked_add(2i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() };
+        let nxt = source.revl_slice((i).checked_add(1i64).expect("revl: Int overflow"), (i).checked_add(2i64).expect("revl: Int overflow"));
         if ((nxt != "") && is_alpha(&nxt)) {
-            let n1 = (source_revl_cs.len() as i64);
+            let n1 = source.revl_length();
             let mut jb = (i).checked_add(1i64).expect("revl: Int overflow");
-            while ((jb < n1) && ({ let _rc: &str = &({ source_revl_cs[(jb.clone()) as usize].to_string() }); ("0" <= _rc && _rc <= "9") || ("a" <= _rc && _rc <= "z") || ("A" <= _rc && _rc <= "Z") } || ({ source_revl_cs[(jb.clone()) as usize].to_string() } == "_"))) {
+            while ((jb < n1) && ({ let _rc: &str = &({ source.chars().nth((jb.clone()) as usize).unwrap().to_string() }); ("0" <= _rc && _rc <= "9") || ("a" <= _rc && _rc <= "z") || ("A" <= _rc && _rc <= "Z") } || ({ source.chars().nth((jb.clone()) as usize).unwrap().to_string() } == "_"))) {
                 jb = (jb).checked_add(1i64).expect("revl: Int overflow");
             }
-            let backend = { let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = ((i).checked_add(1i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = (jb.clone()) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() };
+            let backend = source.revl_slice((i).checked_add(1i64).expect("revl: Int overflow"), jb.clone());
             let mut kb = jb.clone();
-            while ((kb < n1) && is_py_space(&({ source_revl_cs[(kb.clone()) as usize].to_string() }), { source_revl_cs[(kb.clone()) as usize] as u32 as i64 })) {
+            while ((kb < n1) && is_py_space(&({ source.chars().nth((kb.clone()) as usize).unwrap().to_string() }), { source.chars().nth((kb.clone()) as usize).unwrap() as u32 as i64 })) {
                 kb = (kb).checked_add(1i64).expect("revl: Int overflow");
             }
-            if ((kb < n1) && ({ source_revl_cs[(kb.clone()) as usize].to_string() } == "{")) {
-                let hb = scan_host_body(source, kb.clone(), &backend, source_revl_cs);
+            if ((kb < n1) && ({ source.chars().nth((kb.clone()) as usize).unwrap().to_string() } == "{")) {
+                let hb = scan_host_body(source, kb.clone(), &backend);
                 if (hb.j == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-                    return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("unterminated host body"), line: line } };
+                    return Step { i: source.revl_length(), line: line, tok: Tok { kind: String::from("error"), text: String::from("unterminated host body"), line: line } };
                 }
-                let nl = count_nl(&({ let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (i) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = (hb.j) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() }));
+                let nl = count_nl(&(source.revl_slice(i, hb.j)));
                 return Step { i: hb.j, line: (line).checked_add(nl).expect("revl: Int overflow"), tok: Tok { kind: String::from("hostbody"), text: (backend.revl_concat("{")).revl_concat(&hb.out), line: line } };
             }
         }
@@ -43906,23 +43918,22 @@ pub fn lex_src(source: String) -> Vec<Token> {
 }
 
 pub fn lex_src_at(source: String, fname: String) -> Vec<Token> {
-    let source_revl_cs: std::vec::Vec<char> = source.chars().collect();
     let mut out: Vec<Token> = vec![];
     let mut i = 0i64;
     let mut line = 1i64;
     let mut prev = 0i64;
-    let n = (source_revl_cs.len() as i64);
+    let n = source.revl_length();
     while (i < n) {
-        let s = step(&source, i, line, &source_revl_cs);
+        let s = step(&source, i, line);
         if (s.tok.kind != "") {
-            out.push(Token { kind: s.tok.kind.clone(), text: s.tok.text.clone(), line: s.tok.line, before: { let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (prev) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = (i) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() }, raw: { let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (i) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = (s.i) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() }, file: fname.clone() });
+            out.push(Token { kind: s.tok.kind.clone(), text: s.tok.text.clone(), line: s.tok.line, before: source.revl_slice(prev, i), raw: source.revl_slice(i, s.i), file: fname.clone() });
             prev = s.i;
         }
         i = s.i;
         line = s.line;
     }
     let ll = line;
-    out.push(Token { kind: String::from("eof"), text: String::from(""), line: ll, before: { let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (prev) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = (n) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() }, raw: String::from(""), file: fname.clone() });
+    out.push(Token { kind: String::from("eof"), text: String::from(""), line: ll, before: source.revl_slice(prev, n), raw: String::from(""), file: fname.clone() });
     return out;
 }
 
