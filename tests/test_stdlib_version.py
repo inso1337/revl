@@ -57,7 +57,8 @@ def test_stamp_is_the_expected_bumped_counter():
     # The stamp is a monotonic counter bumped once per public stdlib change
     # (add/remove/signature). Pinning the literal here makes every future bump
     # DELIBERATE: a public addition that forgets to bump reds this test instead
-    # of shipping a stale stamp. It is "27" after the catch-up bump of the five
+    # of shipping a stale stamp. It is "28" as of `stdlib/fs.rvl`'s `list_dir`,
+    # `DirEntry` and `EntryKind` (issue #3979); "27" after the catch-up bump of the five
     # additions that landed without one (issue #3880, 23..27: `value_float` on
     # value.rvl, the `bytes.rvl` byte kit, `hex_to_bytes` on crypto.rvl,
     # `unescape_uri`/`parse_query` on escape.rvl, `lower`/`upper`/`lines`/
@@ -94,8 +95,8 @@ def test_stamp_is_the_expected_bumped_counter():
     # that landed without a bump (fs.rvl is_dir/lexists/resolve_within,
     # shell.rvl plan_op_name). Raise it here in lock-step with the next public
     # change.
-    assert EXPECTED_STDLIB_VERSION == "27"
-    assert read_stamp(STDLIB) == "27"
+    assert EXPECTED_STDLIB_VERSION == "28"
+    assert read_stamp(STDLIB) == "28"
 
 
 def test_repo_stamp_matches_expected():

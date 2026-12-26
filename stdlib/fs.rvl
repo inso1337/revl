@@ -87,7 +87,7 @@
 // its module docstring. rs / go / java / wasm bodies remain Slice 2b.
 //
 // ----------------------------------------------------- the observation half
-// Five `pure` externs that only LOOK inside the jail, and never mutate:
+// Six `pure` externs that only LOOK inside the jail, and never mutate:
 //   resolve_within(path) -> Result[Str, FsError]
 //       The confinement decision alone: the resolved absolute path, or the
 //       guard's own refusal. Hand the Ok path to your own host body to read.
@@ -97,6 +97,9 @@
 //   read_text(path)      -> Result[Str, FsError]
 //       The content reads (issue #3456), with distinct errors for missing
 //       (`ENOENT`), not readable (`EACCES`) and not UTF-8 (`EENCODING`).
+//   list_dir(path)       -> Result[List[DirEntry], FsError]
+//       One level of a directory, sorted by name, each entry's `EntryKind`
+//       taken from the entry itself, links never followed (issue #3979).
 //
 // Two more `pure` externs look at the filesystem as a whole, because the
 // question they answer is about the boundary rather than inside it — whether an
@@ -126,7 +129,8 @@
 // same way:
 //
 //     use "stdlib/fs.rvl" { write, rm, move, mkdir }
-//     use "stdlib/fs.rvl" { resolve_within, lexists, is_dir, read_bytes, read_text }
+//     use "stdlib/fs.rvl" { resolve_within, lexists, is_dir, read_bytes, read_text,
+//                           list_dir }
 
 // ------------------------------------------------------------------------ types
 // The per-op witnesses. Each is a flat record of WAL-serializable data — no
@@ -173,12 +177,12 @@ pub type MkdirWitness = { path: Str }
 pub type PathRelation = Same | Contains | Within | Disjoint
 
 // A fallible-op error. `code` is a short machine tag (`EOUTSIDE`, `ENOENT`,
-// `EEXIST`, `EWORKSPACE`, `EINVAL` for a name the host cannot express such as
-// one holding a NUL, `ENOTFILE`, `EMULTILINK`, `ESNAPSHOT` when no preimage
-// could be taken so the write would not be reversible, `ERACE` when a competing
-// writer parted the name from the inode that was written), `message` a human
-// sentence naming what the author can do next (item 274), `path` the offending
-// target (realpath'd where known).
+// `EEXIST`, `ENOTDIR`, `EWORKSPACE`, `EINVAL` for a name the host cannot
+// express such as one holding a NUL, `ENOTFILE`, `EMULTILINK`, `ESNAPSHOT` when
+// no preimage could be taken so the write would not be reversible, `ERACE` when
+// a competing writer parted the name from the inode that was written),
+// `message` a human sentence naming what the author can do next (item 274),
+// `path` the offending target (realpath'd where known).
 //
 // The guard's entry points are TOTAL: each raises `FsOpError` or nothing, so
 // every failure reaches these bodies as an `Err(FsError)` and the declared
@@ -186,7 +190,7 @@ pub type PathRelation = Same | Contains | Within | Disjoint
 pub type FsError = { code: Str, message: Str, path: Str }
 
 // ------------------------------------------------------------- the observations
-// The OTHER half of this module: five `pure` externs that only LOOK.
+// The OTHER half of this module: six `pure` externs that only LOOK.
 //
 // They exist because a CONSUMER's own host body had no supported door to the
 // confinement guard. All three that might have served it are shut, by design:
@@ -298,6 +302,71 @@ pub extern pure fn read_text(path: Str) -> Result[Str, FsError] = @py {
         return Err(e.as_error())
     return Ok(text)
 } = @ts ref fsReadText from "../backends/typescript/revl_fs_ts.ts"
+
+// What a listed entry is (issue #3979), taken from the entry ITSELF, never from
+// what a link points at: a regular file, a directory, a symlink, or anything
+// else (a fifo, socket or device). The cases carry an `Entry` prefix for the
+// reason `shell.rvl`'s `Sig` cases carry `Sig`: a case name is one symbol per
+// tier, so a bare `File` or `Link` would clash with a consumer's own.
+pub type EntryKind = EntryFile | EntryDir | EntryLink | EntryOther
+
+// One entry of a directory listing. `name` is the entry's own name (no
+// directory part). `inside` answers whether `resolve_within` admits the entry:
+// true for every file and directory (they live in the listed directory, which
+// is inside the jail), and for a link whether its target, resolved, lands
+// inside the jail. A dangling link answers by where its target would be; a link
+// that cannot be resolved (a loop) answers false. In pinned mode
+// (revl.fs_workspace, which refuses symlinks) every link answers false.
+pub type DirEntry = { name: Str, kind: EntryKind, inside: Bool }
+
+// One entry as the host hands it over: `kind` is "file", "dir", "link" or
+// "other", turned into an `EntryKind` here so no host body encodes a case.
+type RawEntry = { name: Str, kind: Str, inside: Bool }
+
+fn entry_kind_of(k: Str) -> EntryKind {
+  if (k == "file") { return EntryFile }
+  if (k == "dir") { return EntryDir }
+  if (k == "link") { return EntryLink }
+  return EntryOther
+}
+
+fn entries_of(raws: List[RawEntry]) -> List[DirEntry] {
+  var out = []
+  for (r of raws) {
+    out = out.push({ name: r.name, kind: entry_kind_of(r.kind), inside: r.inside })
+  }
+  return out
+}
+
+// The entries of the directory `path` names, once confined (issue #3979), one
+// level, sorted by name (code point order, the same on every tier). Hidden
+// (dot) names are listed like any other; `.` and `..` are not. A link is
+// reported as a link and never followed: the listing does not open what it
+// points at, it only says whether that target is inside the jail. Refusals are
+// named: `ENOENT` for a missing path, `ENOTDIR` for a path that is not a
+// directory, `EACCES` when the process cannot read it, `ERACE` when the
+// directory, or one above it, kept changing while it was being read (a raced
+// listing is retried a bounded number of times first), and the codes
+// `resolve_within` gives for a path outside the jail (`EOUTSIDE`,
+// `EWORKSPACE`, `EINVAL`). A `path` that is itself a link inside the jail to a
+// directory inside it lists that directory, as `resolve_within` resolves it.
+pub fn list_dir(path: Str) -> Result[List[DirEntry], FsError] {
+  return match list_dir_raw(path) {
+    Ok(raws) => Ok(entries_of(raws)),
+    Err(e) => Err(e)
+  }
+}
+
+// The host half of `list_dir`: the same listing with `kind` as a plain tag.
+extern pure fn list_dir_raw(path: Str) -> Result[List[RawEntry], FsError] = @py {
+    import revl_fs_workspace as _ws
+    try:
+        target = _ws.resolve_within(path)
+        entries = _ws.list_dir_confined(target)
+    except _ws.FsOpError as e:
+        return Err(e.as_error())
+    return Ok(entries)
+} = @ts ref fsListDir from "../backends/typescript/revl_fs_ts.ts"
 
 // Do `a` and `b` name the same file on disk, whatever the spelling? A pure
 // identity query, NOT confined to the workspace root — the grant check it

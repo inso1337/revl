@@ -193,6 +193,11 @@
 //  27 -> adds the case and split kit on `stdlib/str.rvl`: `lower`, `upper`,
 //        `lines` and `slice_from`. A vendored copy under the old stamp has
 //        none of them.
+//  28 -> `stdlib/fs.rvl` gains `list_dir`, its `DirEntry` record and the
+//        closed `EntryKind` variant (issue #3979): one level of a directory,
+//        sorted by name, links reported and never followed, under the same
+//        jail as `resolve_within`. A vendored copy under the old stamp has no
+//        listing, so its author is still writing a host body for it.
 pub fn stdlib_version() -> Str {
-  return "27"
+  return "28"
 }
