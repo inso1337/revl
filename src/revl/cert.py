@@ -471,11 +471,28 @@ _CENSUS_KEYS = ("files", "components", "statements", "verdicts_compared")
 #: Census runs already made in this process, keyed by `_census_key`.
 _CENSUS_RUNS: dict[tuple[str, str, str], dict] = {}
 
+#: Git-state keys already computed in this process, keyed by harness path.
+#: The git state is treated as process-invariant: two `git` subprocesses per
+#: call was the dominant cost of `oracle_census` on the verify path.
+_CENSUS_KEYS: dict[str, tuple[str, str, str] | None] = {}
+
 
 def _census_key(harness: Path) -> tuple[str, str, str] | None:
     """What a census run is a function of: the harness, the commit of the
     tree it sits in, and that tree's uncommitted state. None outside a git
-    work tree, where every request runs the harness again."""
+    work tree, where every request runs the harness again.
+
+    Memoized per harness path: the git state is a property of the tree, not
+    of the caller, so the two `git` subprocesses run at most once per path."""
+    real = str(harness.resolve())
+    if real in _CENSUS_KEYS:
+        return _CENSUS_KEYS[real]
+    result = _census_key_uncached(harness)
+    _CENSUS_KEYS[real] = result
+    return result
+
+
+def _census_key_uncached(harness: Path) -> tuple[str, str, str] | None:
     real = harness.resolve()
     try:
         head = _childproc.run(["git", "-C", str(real.parent), "rev-parse", "HEAD"],
