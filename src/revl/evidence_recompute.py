@@ -13,9 +13,14 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+#: Sentinel for "the caller did not hoist the round-trip dossier": the
+#: producer then runs it itself, as before issue #4408. None means the caller
+#: hoisted and found the producer unavailable, so the facet stays published.
+_UNSET = object()
+
 
 def recompute_component(ir: dict, name: str, published,
-                         *, gauntlet_dossier) -> tuple:
+                         *, gauntlet_dossier, roundtrip_dossier=_UNSET) -> tuple:
     """Item 290 §4, slice 3 (`--recompute`): run the operator's OWN local
     producers against the component in hand and return
     ``(bundle, recomputed_facets)``.
@@ -29,6 +34,14 @@ def recompute_component(ir: dict, name: str, published,
     is absent is honestly skipped (never faked): that facet is left as the
     PUBLISHED bundle carried it and stays out of `recomputed_facets`, so the
     report keeps marking it `published`.
+
+    `roundtrip_dossier` (issue #4408, PERF-59): the inverse round-trip runs
+    the WHOLE composition, and the CLI maps the same full IR under every
+    component name, so an unhoisted producer re-ran it once per component.
+    The CLI now runs it once per evaluation and passes the dossier in, the
+    same way `gauntlet_dossier` arrives; the default sentinel keeps direct
+    callers on the old per-call behavior, and an explicit None means the
+    caller already found the producer unavailable.
     """
     from . import fault  # noqa: PLC0415 — lazy: the runtime-tested producers
     from . import registry as reg  # noqa: PLC0415
@@ -39,11 +52,18 @@ def recompute_component(ir: dict, name: str, published,
         recomputed.add("fault-sweep")
     except (ModuleNotFoundError, ImportError):
         pass  # cordis-py absent: honestly unavailable, never faked
-    try:
-        fields["inverse_roundtrip"] = fault.roundtrip_dossier(ir)
+    if roundtrip_dossier is _UNSET:
+        # not hoisted by the caller: run it here, as before issue #4408
+        try:
+            fields["inverse_roundtrip"] = fault.roundtrip_dossier(ir)
+            recomputed.add("inverse-roundtrip")
+        except (ModuleNotFoundError, ImportError):
+            pass
+    elif roundtrip_dossier is not None:
+        fields["inverse_roundtrip"] = roundtrip_dossier
         recomputed.add("inverse-roundtrip")
-    except (ModuleNotFoundError, ImportError):
-        pass
+    # an explicit None: the caller already found the producer unavailable, so
+    # the facet stays as the published bundle carried it
     if gauntlet_dossier is not None:
         fields["gauntlet"] = gauntlet_dossier
         recomputed.add("gauntlet")
