@@ -1135,6 +1135,20 @@ rejection.
   misspelled case in that one `match` reaches the tiers. Narrowed: a bare
   nullary constructor now types as its ADT, so `match FirstTime { ... }` is
   checked; only genuinely unknown scrutinees are silent.
+- **The self-host compiler has no taint FLOW analysis** (open, fenced — issue
+  #4488): the reference pass (`src/revl/taint.py`, ~4,890 lines) propagates
+  origins through expressions, call sites and boundaries and refuses on them
+  (the origin lattice, the `confidential` / `secret` origins, the G9 refusals,
+  `endorse`, the declassifiers). The self-host ports only the declaration-side
+  marking — `taint_strip` in `selfhost/lower.rvl`, the `Secret[...]` qualifier
+  surgery plus the IR stamps a backend redacts from — which that file's own
+  comment states is "NOT ported here". Trigger: any program whose refusal
+  depends on flow rather than on a declared type, a secret reaching a sink
+  through locals, calls or returns. Blast radius: the self-host `compile_to`
+  path accepts what `revl compile` refuses; the declaration marking still
+  lands, so emitted bytes carry the stamps with no flow verdict behind them.
+  Porting the analysis or declaring it out of scope stays with the parity
+  umbrella (#106); recorded here so the gap is loud, per this section's rule.
 
 ## G8 audit-surface gaps
 
