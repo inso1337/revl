@@ -150,6 +150,12 @@
 //        and `post_json_streamed`. A vendored copy under the old stamp cannot
 //        read a server-sent-events reply as it arrives, so its author is still
 //        writing the request as a host `@py` body.
+//  19 -> adds `stdlib/regex.rvl`: regular expressions over a documented
+//        portable subset in pure revl -- `RegexMatch`, `regex_match`,
+//        `regex_find`, `regex_find_all` and `regex_check`. A vendored copy
+//        under the old stamp has no pattern matcher, so its author is still
+//        hand-writing a scanner per pattern, each one new code that can be
+//        wrong in its own way.
 pub fn stdlib_version() -> Str {
-  return "18"
+  return "19"
 }
