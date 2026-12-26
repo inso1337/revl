@@ -399,6 +399,11 @@ def _render_report(results: list, report: str, function_specs: list | None = Non
     if report == "tap":
         lines = ["TAP version 13", f"1..{len(results)}"]
         for index, result in enumerate(results, 1):
+            if result["status"] == "skip":
+                # issue #3449: TAP's own directive for a skipped test
+                lines.append(f"ok {index} - {result['name']} "
+                             f"# SKIP {result.get('reason', '')}")
+                continue
             mark = "ok" if result["status"] == "pass" else "not ok"
             lines.append(f"{mark} {index} - {result['name']} "
                          f"# time={result['duration_ms']:.2f}ms")
@@ -409,6 +414,11 @@ def _render_report(results: list, report: str, function_specs: list | None = Non
         "failed": sum(1 for r in results if r["status"] == "fail"),
         "total": len(results),
     }
+    skipped = sum(1 for r in results if r["status"] == "skip")
+    if skipped:
+        # issue #3449: present only when a test was skipped, so a skip-free
+        # payload stays byte-identical
+        payload["skipped"] = skipped
     if collected is not None:
         payload["collected"] = collected
     if ran is not None:
@@ -486,6 +496,12 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
     backend_dir = str(BACKENDS / "python")
     if backend_dir not in sys.path:
         sys.path.insert(0, backend_dir)
+    # issue #3449: the skip sentinel is the shared runtime's `_RevlSkip` class
+    # (backends/python/runtime.py, stdlib-only), caught by isinstance below:
+    # the same module object the emitted module imports it from, so one class
+    # identity per process. Imported here, after the path insert, lazily like
+    # the fault helpers.
+    from runtime import _RevlSkip as _SkipSentinel  # noqa: PLC0415
     from .fault import prop_units, roundtrip_units  # noqa: PLC0415 — no cordis to find them
 
     prop_entries = prop_units(ir)
@@ -542,6 +558,7 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
                 f"; {len(collected_tests(ir))} collected")
 
     failures = 0
+    skipped = 0  # issue #3449: tests a `skip` modifier skipped, never passes
     results = []  # per-test {"name", "status", "duration_ms"} for --report
     function_specs = []  # issue #2705: per-fn `ensures` outcomes for --report
     for name, test_fn in entries:
@@ -552,6 +569,15 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
             failures += 1
             detail = str(error).strip() or "assertion failed"
             status = "fail"
+        except _SkipSentinel as error:
+            # issue #3449: a `skip` modifier fired before the body ran. Caught
+            # by isinstance against the shared runtime's sentinel class, not by
+            # a marker attribute: only the genuine sentinel skips, so a real
+            # failure can never be masked as a skip (the review concern on
+            # PR #4241: an arbitrary exception carrying a `_revl_skip`
+            # attribute used to read as a skip here).
+            detail = str(error)
+            status = "skip"
         except Exception as error:  # noqa: BLE001 — the runner reports every failure
             failures += 1
             detail = f"{type(error).__name__}: {error}"
@@ -560,12 +586,18 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
             detail = None
             status = "pass"
         duration_ms = round((time.perf_counter() - started) * 1000, 3)
-        results.append({"name": name, "status": status, "duration_ms": duration_ms})
+        row = {"name": name, "status": status, "duration_ms": duration_ms}
+        if status == "skip":
+            row["reason"] = detail
+            skipped += 1
+        results.append(row)
         finished.append(name)
         if report is None:
             suffix = f" ({duration_ms:.2f}ms)" if verbose else ""
             if status == "pass":
                 print(f"PASS {name}{suffix}")
+            elif status == "skip":
+                print(f"SKIP {name}: {detail}{suffix}")
             else:
                 print(f"FAIL {name}: {detail}{suffix}")
 
@@ -647,11 +679,29 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
                              ran=ran_total))
     # issue #3508: the summary states how many tests were collected beside how
     # many ran, so a runner without `--report json` has the same liveness check
+    # issue #3449: a skipped test ran no body, so it is counted apart from
+    # the passes and never inside the "of N" total
+    ran_total -= skipped
     summary[0] = (f"{ran_total - failures} of {ran_total} test(s) passed"
                   if failures else _passed(ran_total))
+    if skipped:
+        summary[0] += f", {skipped} skipped"
     summary.append(f"{len(collected_tests(ir))} collected")
     if failures:
         return ("fail", "; ".join(summary))
+    if skipped and ran_total == 0:
+        # issue #3449 skip-masking guard (PR #4241 review concern 1): every
+        # test was skipped, so NO test body ran anywhere in this run, and a
+        # green verdict would then prove nothing while hiding whatever the
+        # skipped bodies would have shown. `skip` must not become a way to
+        # make a red suite green, so the degenerate all-skipped run fails
+        # loudly instead of passing. A mixed run (at least one body ran)
+        # keeps the design doc's exit 0; the skipped count stays surfaced in
+        # the summary and in --report json/tap either way.
+        return ("fail", "; ".join(summary)
+                + f"; all {skipped} test(s) were skipped and no test body ran: "
+                  "a suite that executes nothing cannot pass (skip-masking "
+                  "guard, issue #3449); unskip at least one test or remove it")
     return ("pass", "; ".join(summary))
 
 

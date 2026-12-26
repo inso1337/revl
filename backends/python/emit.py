@@ -100,6 +100,12 @@ _IMPORT_ALIAS = {
     "redact_text": "_revl_redact_text",
     "decode_value": "_revl_decode_value",
     "encode_value": "_revl_encode_value",
+    # issue #3449: the skip sentinel is imported from the shared runtime under
+    # an alias in the reserved `_revl_*` namespace: a revl identifier may
+    # start with `_`, so the bare `_RevlSkip` spelling is one a user `fn`
+    # could take and shadow at module scope (the same collision class this
+    # map exists for, see the header comment above).
+    "_RevlSkip": "_revl_skip_sentinel",
 }
 _RESERVED = _HOST_ROOTS | {"self"}
 
@@ -6537,16 +6543,35 @@ def _emit_tests(tests: list, uses_tasks: bool = False) -> "_Lines":
     out.add(0)
     if any(test.get("lifecycle") for test in tests):
         out.extend(_emit_lifecycle_harness(uses_tasks))
+    # issue #3449: the skip sentinel is NOT emitted per module. It is defined
+    # once in backends/python/runtime.py and imported through
+    # `_skip_sentinel_imports` (like the `Ok`/`Err` cases), so the runner
+    # catches it by isinstance: one class object per process, and no marker
+    # attribute any exception could carry to mask a real failure as a skip.
     for index, test in enumerate(tests):
         fn_name = f"test_{index}"
+        skip = test.get("skip")
+        body_name = f"{fn_name}_body" if skip else fn_name
         if test.get("lifecycle"):
-            out.extend(_emit_lifecycle_test(test, fn_name))
-            out.add(0, f"REVL_TESTS.append(({test['name']!r}, {fn_name}))")
+            out.extend(_emit_lifecycle_test(test, body_name))
+        else:
+            out.add(0, f"def {body_name}():")
+            _fn_block(test.get("body"), out, 1)
             out.add(0)
-            continue
-        out.add(0, f"def {fn_name}():")
-        _fn_block(test.get("body"), out, 1)
-        out.add(0)
+        if skip:
+            # the skip is decided before the body (and before a lifecycle
+            # test creates its context), so a skipped body never runs. The
+            # sentinel is the shared runtime's `_RevlSkip`, referenced through
+            # its `_revl_*` import alias.
+            sentinel = _runtime_ref("_RevlSkip")
+            out.add(0, f"def {fn_name}():")
+            if "when" in skip:
+                out.add(1, f"if {_expr(skip['when'])}:")
+                out.add(2, f"raise {sentinel}({skip['reason']!r})")
+            else:
+                out.add(1, f"raise {sentinel}({skip['reason']!r})")
+            out.add(1, f"{body_name}()")
+            out.add(0)
         out.add(0, f"REVL_TESTS.append(({test['name']!r}, {fn_name}))")
         out.add(0)
     return out
@@ -7065,6 +7090,24 @@ def _builtin_result_imports(ir: dict) -> "set[str]":
         for case in spec.get("cases") or []
     }
     return {name for name in ("Ok", "Err") if name not in user_cases}
+
+
+def _skip_sentinel_imports(ir: dict) -> "set[str]":
+    """The skip sentinel this module must IMPORT from the shared runtime:
+    `{"_RevlSkip"}` when a test unit carries a `skip` modifier, else the empty
+    set (issue #3449, aligned with docs/design/dx/1-test-and-assert.md: the
+    sentinel is defined ONCE in `backends/python/runtime.py` and imported like
+    the `Ok`/`Err` cases in `_builtin_result_imports`, so the runner catches
+    it by isinstance and no per-module class can split its identity across
+    module boundaries: a per-module class would force marker-attribute
+    recognition, which any exception carrying the attribute would satisfy,
+    masking a real failure as a skip).
+
+    Gated on the same condition the skip wrapper emission uses, so a
+    skip-free document's import line is unchanged (byte-identical)."""
+    if any(test.get("skip") for test in ir.get("tests") or []):
+        return {"_RevlSkip"}
+    return set()
 
 
 # ------------------------------------------------------------ typed holes
@@ -7977,6 +8020,10 @@ def emit(ir: dict) -> str:
         # same `_uses_builtin_result` the per-module class emission used, so a
         # `Result`-free document's import line is unchanged.
         | _builtin_result_imports(ir)
+        # issue #3449: the skip sentinel likewise comes from the shared runtime
+        # (defined once, caught by the runner via isinstance), imported only
+        # when a test carries a `skip` modifier.
+        | _skip_sentinel_imports(ir)
     )
 
     # Delivery semantics (item 44): the reference runtime driver may auto-retry
