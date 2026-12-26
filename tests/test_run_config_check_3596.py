@@ -8,40 +8,18 @@ undeclared one was ignored. A required field (no default) of a component no
 composition row places was refused by `revl run`'s preflight but loaded in a
 session, and then failed at activation with a bare `AttributeError`.
 
-The module path (no composition row) is tests/rvl/host_config_check.rvl. Here
-are a row's table, the config-less load that still loads, and the gauntlet.
+Here is a row's table; the rest is tests/rvl/host_config_check.rvl.
 """
 from __future__ import annotations
 
-import importlib.util
 import sys
 import types
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from revl import compile_source, run as run_mod  # noqa: E402
-
-needs_cordis = pytest.mark.skipif(
-    importlib.util.find_spec("cordis") is None,
-    reason="the component runs in a live cordis-py session; install it with "
-           "`sh backends/python/setup.sh` and run under its venv",
-)
-
-MODULE = """
-service Database { fn url() -> Str  fn pool() -> Int }
-
-component SqliteDatabase provides db: Database {
-  config { url: Str, pool: Int = 4 }
-  provide db {
-    fn url() = config.url
-    fn pool() = config.pool
-  }
-}
-"""
+from revl import run as run_mod  # noqa: E402
 
 
 # (c): a row-placed component's host table is folded into the row ------------
@@ -125,41 +103,3 @@ def test_run_refuses_a_wrongly_typed_field_for_a_row(tmp_path, capsys,
     assert code != 0
     assert "config field `pool` of row `@db`" in out.err
     assert "declared `Int`" in out.err
-
-
-@needs_cordis
-def test_a_config_less_session_load_with_a_required_field_still_loads():
-    """A host config that does not name the component keeps today's behaviour:
-    config-less callers (erase_report, change, interop) load such a module."""
-    from revl.mcp.session import Session
-    source = (ROOT / "examples" / "user_cache.rvl").read_text(encoding="utf-8")
-    ir = compile_source(source, filename=str(ROOT / "examples" / "user_cache.rvl"))
-    assert any(f.get("default") is None
-               for c in ir.get("components") or []
-               for f in c.get("config") or [])
-    session = Session()
-    session.load(ir, None)
-    try:
-        assert session._driver is not None
-    finally:
-        session.unload()
-
-
-@needs_cordis
-@pytest.mark.parametrize("config, expected", [
-    ({"SqliteDatabase": {"pool": 5}},
-     "component `SqliteDatabase` is missing required config `url` (`Str`)"),
-    ({"SqliteDatabase": {"url": "u", "pool": "big"}},
-     "config field `pool` of component `SqliteDatabase` is declared `Int`"),
-])
-def test_the_gauntlet_grades_a_refused_host_config_instead_of_raising(
-        config, expected):
-    """`gauntlet.run` promises a graded dossier, never a raised error: a host
-    config the scratch load refuses is reported as an unavailable lifecycle."""
-    from revl.mcp import gauntlet
-    from revl.mcp.session import Session
-    dossier = gauntlet.run(Session(), {"source": MODULE, "config": config})
-    lifecycle = dossier["tested"]["lifecycle"]
-    assert lifecycle["status"] == "unavailable"
-    assert lifecycle["ran"] is False
-    assert expected in lifecycle["reason"]
