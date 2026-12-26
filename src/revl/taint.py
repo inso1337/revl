@@ -1202,6 +1202,7 @@ def extract_and_normalize(program, taint_strict: bool = False) -> TaintModel:
             secret_indices: set = set()
             trusted_indices: set = set()
             untrusted_indices: set = set()
+            retained_origins: dict = {}
             for i, (pname, ptype) in enumerate(method.params):
                 qual = top_qualifier(ptype)
                 clean = strip_qualifiers(ptype)
@@ -1229,8 +1230,10 @@ def extract_and_normalize(program, taint_strict: bool = False) -> TaintModel:
                     # the body is refused exactly as a call-site flow is.
                     _pol = _retention_policy_for(
                         ptype, method.name, getattr(method, "line", svc.line))
+                    _origin = _retention.origin_for(_pol.name)
                     model.retained_params.setdefault(
-                        method.name, {})[i] = _retention.origin_for(_pol.name)
+                        method.name, {})[i] = _origin
+                    retained_origins[i] = _origin
                 if mentions_secret(ptype):
                     # item 256 Slice 3: a `Secret[T]` service-operation parameter
                     # is a declared disclosure receiver — the ONE crossing that
@@ -1266,6 +1269,10 @@ def extract_and_normalize(program, taint_strict: bool = False) -> TaintModel:
             # composition`), and without them it read the operation as clean.
             method.trusted_params = frozenset(trusted_indices)
             method.untrusted_params = frozenset(untrusted_indices)
+            # Issue #4494: the same IR stamp for `Retained[T, P]` parameters,
+            # carrying each position's retention origin (a dict index->origin,
+            # since the policy matters, unlike the boolean trusted/untrusted).
+            method.retained_params = dict(retained_origins)
             # Read with `source_qualifier` (issue #3192), so a manifest consumer
             # mints from `Result[Untrusted[T], E]` / `Opt[Secret[T]]` exactly
             # as a unit holding the declaration does.
@@ -1488,6 +1495,11 @@ def _fold_declared_qualifiers(model: TaintModel, ambient_services) -> None:
                 model.sink_kind.setdefault(name, _sink_kind_for(name, ()))
             for i in sorted(getattr(method, "untrusted_params", ()) or ()):
                 model.untrusted_params.setdefault(name, {}).setdefault(i, "input")
+            # Issue #4494: fold a declared `Retained[T, P]` parameter's origin
+            # back from the ambient IR stamp, so a cross-unit consumer sees the
+            # retention qualifier the declaring unit stamped.
+            for i, origin in sorted((getattr(method, "retained_params", None) or {}).items()):
+                model.retained_params.setdefault(name, {})[i] = origin
 
 
 def _warn_on_literal_secret_default(comp, cfield) -> None:
