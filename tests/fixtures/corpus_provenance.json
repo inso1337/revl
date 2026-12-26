@@ -1551,6 +1551,7 @@
    "tests/fixtures/emit_rust_refusals/untyped_empty_list.rvl",
    "tests/fixtures/emit_rust_refusals/utf8_text_builtin.rvl",
    "tests/fixtures/emit_ts_corpus/block_arm_records.rvl",
+   "tests/fixtures/emit_ts_corpus/bytes_concat.rvl",
    "tests/fixtures/emit_ts_corpus/case_global_names.rvl",
    "tests/fixtures/emit_ts_corpus/host_map_journal.rvl",
    "tests/fixtures/emit_ts_corpus/int_inline_2904.rvl",

@@ -790,7 +790,11 @@ fn render_builtin(method: Str, target: Str, args: List[Str], arg_nodes: List[Any
     return { text: `BigInt(${target})`, counter: counter }
   }
   if (method == "to_int32") { return { text: `revlI32(Number(${target}))`, counter: counter } }
-  if (method == "concat") { return { text: `${target}.concat(${args[0]})`, counter: counter } }
+  // Shared with List/Bytes like `slice`: the node carries no receiver type,
+  // so the helper dispatches on the receiver at run time — a Bytes receiver
+  // is a Uint8Array, which has no `.concat` (issue #4043). Mirrors the
+  // reference lowering.
+  if (method == "concat") { return { text: `revlConcat(${target}, ${args[0]})`, counter: counter } }
   // `indexOf(v, from)` (issue #3512): `from` clamps inside the helper.
   if (method == "indexOf" && args.length() == 2) {
     return { text: `revlIndexFrom(${target}, ${args[0]}, ${args[1]})`, counter: counter }
@@ -2813,6 +2817,31 @@ fn revl_split_helper() -> Str {
   return o.join(newline())
 }
 
+// `concat` is shared by Str, List and Bytes like `slice` (issue #4043): the
+// builtin node carries no receiver type, so the helper dispatches on the
+// receiver at run time. A Bytes receiver is a Uint8Array, which has no
+// `.concat` — the bare lowering threw. Str and List keep their exact previous
+// behaviour; only Bytes gains a working path. Mirrors `_REVL_CONCAT_HELPER`.
+fn revl_concat_helper() -> Str {
+  var o = []
+  o = o.push("function revlConcat(a: string, b: string): string")
+  o = o.push("function revlConcat(a: Uint8Array, b: Uint8Array): Uint8Array")
+  o = o.push("function revlConcat<T>(a: T[], b: T[]): T[]")
+  o = o.push("function revlConcat(a: unknown, b: unknown): string | Uint8Array | unknown[]")
+  o = o.push("function revlConcat(a: unknown, b: unknown): string | Uint8Array | unknown[] {")
+  o = o.push(`  if (typeof a === "string") return a + (b as string)`)
+  o = o.push("  if (a instanceof Uint8Array) {")
+  o = o.push("    const bs = b as Uint8Array")
+  o = o.push("    const out = new Uint8Array(a.length + bs.length)")
+  o = o.push("    out.set(a)")
+  o = o.push("    out.set(bs, a.length)")
+  o = o.push("    return out")
+  o = o.push("  }")
+  o = o.push("  return (a as unknown[]).concat(b as unknown[])")
+  o = o.push("}")
+  return o.join(newline())
+}
+
 // `Str` ordering, in the one unit revl counts strings in: CODE POINTS
 // (docs/strings.md). Every `<`/`<=`/`>`/`>=` on a `Str` goes through here, and
 // so does the `Map.keys()` sort — the two places this tier used to fall back on
@@ -3007,6 +3036,14 @@ fn uses_split(n: Any) -> Bool {
   return false
 }
 
+fn uses_concat(n: Any) -> Bool {
+  if ((node_kind(n) == "builtin" || node_kind(n) == "optcall") && node_method(n) == "concat") { return true }
+  for (c of value_children(n)) {
+    if (uses_concat(c)) { return true }
+  }
+  return false
+}
+
 // `_uses_index`: does this IR read a List subscript `xs[i]` (routed through
 // `revlIndex`)? A string-LITERAL key is a host/`Any` property read, not a List
 // subscript, so it does not pull the helper in (#549).
@@ -3071,6 +3108,7 @@ pub fn revl_helpers(ir: Any) -> List[Str] {
   if (uses_str_methods(ir)) { out = out.push(revl_str_helper()); out = out.push("") }
   if (uses_index_from(ir)) { out = out.push(revl_index_from_helper()); out = out.push("") }
   if (uses_split(ir)) { out = out.push(revl_split_helper()); out = out.push("") }
+  if (uses_concat(ir)) { out = out.push(revl_concat_helper()); out = out.push("") }
   if (uses_str_cmp(ir)) { out = out.push(revl_str_cmp_helper()); out = out.push("") }
   if (uses_parse_int(ir)) { out = out.push(revl_parse_int_helper()); out = out.push("") }
   if (uses_opt_to_int(ir)) { out = out.push(revl_opt_to_int_helper()); out = out.push("") }
