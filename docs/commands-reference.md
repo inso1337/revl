@@ -2360,8 +2360,8 @@ trace streaming, and the pending-decisions queue with evidence attached
   is given.
 - `--mcp-scope COMPONENT` - treat `COMPONENT` as MCP/agent-admitted for the
   policy's `mcp` sandbox; repeatable, `*` = every component.
-- `--watch` - periodic-refresh loop: re-read the sources and reprint on an
-  interval (read-only; Ctrl-C to stop).
+- `--watch` - periodic-refresh loop: re-read changed sources and reprint
+  changed frames on an interval (read-only; Ctrl-C to stop).
 - `--interval SECONDS` - refresh interval for `--watch` (default: 2.0).
 - `--no-color` - plain output with no ANSI color.
 - `--json` - print the structured model instead of the text view.
