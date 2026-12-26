@@ -4,7 +4,7 @@
   "src/revl/lower.py": {
    "_lower_provide": {
     "recorded": 1019,
-    "ceiling": 1075,
+    "ceiling": 1081,
     "raised": [
      {
       "to": 1053,
@@ -25,6 +25,11 @@
       "to": 1075,
       "why": "grew in #4011 (Check a type written on an effect binding (EFFECT_ANNOTATION)); recorded at the measured size",
       "pr": 4011
+     },
+     {
+      "to": 1081,
+      "why": "grew in #3970 (start an async call without awaiting it, #3968): a `Task[T]` may not cross the service signature, and the body is marked as a provide method",
+      "pr": 3970
      }
     ]
    },
@@ -52,18 +57,23 @@
    },
    "_lower_component": {
     "recorded": 745,
-    "ceiling": 753,
+    "ceiling": 755,
     "raised": [
      {
       "to": 753,
       "why": "grew in #4011 (Check a type written on an effect binding (EFFECT_ANNOTATION)); recorded at the measured size",
       "pr": 4011
+     },
+     {
+      "to": 755,
+      "why": "grew in #3970 (start an async call without awaiting it, #3968): a `Task[T]` may not be a hand-off state",
+      "pr": 3970
      }
     ]
    },
    "_lower_component_pure_expr_node": {
     "recorded": 737,
-    "ceiling": 759,
+    "ceiling": 769,
     "raised": [
      {
       "to": 746,
@@ -74,6 +84,11 @@
       "to": 759,
       "why": "grew in #4015 (decode T from v and encode v: a typed JSON codec on py and ts); recorded at the measured size",
       "pr": 4015
+     },
+     {
+      "to": 769,
+      "why": "grew in #3970 (start an async call without awaiting it, #3968): Task verbs take the builtin row only on a `Task[T]` receiver",
+      "pr": 3970
      }
     ]
    },
@@ -229,8 +244,14 @@
    },
    "_ComponentEmitter._expr": {
     "recorded": 462,
-    "ceiling": 462,
-    "raised": []
+    "ceiling": 479,
+    "raised": [
+     {
+      "to": 479,
+      "why": "grew in #3970 (start an async call without awaiting it, #3968): the `start` node arm",
+      "pr": 3970
+     }
+    ]
    },
    "_expr": {
     "recorded": 236,
@@ -244,7 +265,7 @@
    },
    "_render_builtin": {
     "recorded": 173,
-    "ceiling": 195,
+    "ceiling": 198,
     "raised": [
      {
       "to": 181,
@@ -260,6 +281,11 @@
       "to": 195,
       "why": "grew in #4004 (indexOf takes an optional start index on Str and List, on every tier); recorded at the measured size",
       "pr": 4004
+     },
+     {
+      "to": 198,
+      "why": "grew in #3970 (start an async call without awaiting it, #3968): rows for the Task verbs",
+      "pr": 3970
      }
     ]
    },
@@ -275,8 +301,14 @@
    },
    "_ComponentEmitter.__init__": {
     "recorded": 158,
-    "ceiling": 158,
-    "raised": []
+    "ceiling": 161,
+    "raised": [
+     {
+      "to": 161,
+      "why": "grew in #3970 (start an async call without awaiting it, #3968): state for emitting a started call",
+      "pr": 3970
+     }
+    ]
    }
   },
   "backends/rust/emit.py": {
@@ -367,8 +399,14 @@
   "src/revl/parser.py": {
    "Parser.stmt": {
     "recorded": 371,
-    "ceiling": 371,
-    "raised": []
+    "ceiling": 376,
+    "raised": [
+     {
+      "to": 376,
+      "why": "grew in #3970 (start an async call without awaiting it, #3968): `let t = start <call>` and its refusal in an activation body",
+      "pr": 3970
+     }
+    ]
    },
    "Parser.extern_decl": {
     "recorded": 315,
@@ -392,7 +430,7 @@
    },
    "Parser._primary": {
     "recorded": 189,
-    "ceiling": 209,
+    "ceiling": 219,
     "raised": [
      {
       "to": 190,
@@ -403,6 +441,11 @@
       "to": 209,
       "why": "grew in #4015 (decode T from v and encode v: a typed JSON codec on py and ts); recorded at the measured size",
       "pr": 4015
+     },
+     {
+      "to": 219,
+      "why": "grew in #3970 (start an async call without awaiting it, #3968): the refusal of `start` outside a `let` initializer",
+      "pr": 3970
      }
     ]
    },
@@ -466,7 +509,7 @@
    },
    "_ts_builtin": {
     "recorded": 174,
-    "ceiling": 187,
+    "ceiling": 190,
     "raised": [
      {
       "to": 183,
@@ -477,6 +520,11 @@
       "to": 187,
       "why": "grew in #4004 (indexOf takes an optional start index on Str and List, on every tier); recorded at the measured size",
       "pr": 4004
+     },
+     {
+      "to": 190,
+      "why": "grew in #3970 (start an async call without awaiting it, #3968): rows for the Task verbs",
+      "pr": 3970
      }
     ]
    },
