@@ -16,7 +16,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { Context } from 'cordis'
 
-import { decodeAs, encodeValue, makeProxy, serve, signatureOf } from './bridge.ts'
+import { argumentName, decodeAs, encodeAs, makeProxy, serve, signatureOf } from './bridge.ts'
 import { assertNoResidue, fiberStateName, plug, realmLabel, redactText, snapshotRuntime } from './runtime.ts'
 
 // The uncaught-failure funnel (issue #814, the ts half of the same rule the py
@@ -197,7 +197,8 @@ function parseProbeArgs(src: string): unknown[] {
   return args
 }
 
-function evalProbe(expr: string, scope: Record<string, unknown>): unknown {
+/** Run one probe; the text of its answer, coded as a seam reply is. */
+async function evalProbe(expr: string, scope: Record<string, unknown>): Promise<string> {
   const match = PROBE_RE.exec(expr)
   if (!match) throw new Error('probe must be of the form key.method(arg, ...)')
   const [, key, method, argSrc] = match
@@ -211,8 +212,12 @@ function evalProbe(expr: string, scope: Record<string, unknown>): unknown {
   // issue #1566: a probe's literals are decoded by the method's declared
   // types, as a seam argument is, so `s.bump(41)` hands the method `41n`.
   const sig = signatureOf(typing, key, method)
-  const args = parseProbeArgs(argSrc).map((a, i) => (sig ? decodeAs(a, sig.params[i], typing?.types) : a))
-  return (target as (...a: unknown[]) => unknown).apply(service, args)
+  const call = `${key}.${method}`
+  const args = parseProbeArgs(argSrc).map((a, i) =>
+    (sig ? decodeAs(a, sig.params[i], typing?.types, argumentName(sig, i, call)) : a))
+  const value = await target.apply(service, args)
+  if (value === undefined) return 'undefined'
+  return encodeAs(value, sig?.returns, typing?.types, `the reply of ${call}`, 'print')
 }
 
 // issue #1566: the declared seam types (`placement.py` `seam_typing`); absent
@@ -241,9 +246,14 @@ for (const name of (mod._REVL_SECRET_NAMES ?? []) as string[]) {
   mod._REVL_SECRETS[name] = value
 }
 const ctx = new Context()
-ctx.on('internal/status', (fiber: any, oldState: number) =>
-  log('fiber', fiber.name, `${fiberStateName(oldState)} -> ${fiberStateName(fiber.state)}`),
-)
+// issue #4128: every fiber that settled FAILED, a spawned one included (cordis
+// keeps its spawner ACTIVE), in transition order.
+const failedFibers: string[] = []
+ctx.on('internal/status', (fiber: any, oldState: number) => {
+  const state = fiberStateName(fiber.state)
+  log('fiber', fiber.name, `${fiberStateName(oldState)} -> ${state}`)
+  if (state === 'FAILED' && !failedFibers.includes(fiber.name)) failedFibers.push(fiber.name)
+})
 
 // once mode: `revl run --backend ts --once` drives the boot -> LIFO teardown
 // -> no-residue proof round-trip and exits; a placement spec never sets this,
@@ -398,9 +408,7 @@ for (const key of (spec.provides || []) as string[]) {
 for (const key of Object.keys(spec.proxies || {})) scope[key] = (ctx as any)[key]
 for (const expr of (spec.probe || []) as string[]) {
   try {
-    let value = evalProbe(expr, scope)
-    if (value && typeof (value as any).then === 'function') value = await value
-    log('probe', expr, `=> ${value === undefined ? 'undefined' : JSON.stringify(encodeValue(value))}`)
+    log('probe', expr, `=> ${await evalProbe(expr, scope)}`)
   } catch (error) {
     log('probe', expr, `ERROR ${error}`)
   }
@@ -537,6 +545,13 @@ async function teardown(): Promise<void> {
 process.on('SIGTERM', teardown)
 process.on('SIGINT', teardown)
 
+// issue #4128: the `--once` driver fails the run on a FAILED component and names
+// the ones left PENDING behind it, so it is told the states before teardown.
+if (once && spec.proofOnStdin === true) {
+  const pending = fibers
+    .filter(([, fiber]) => fiberStateName(fiber.state) === 'PENDING').map(([label]) => label)
+  console.log(`[${proofName}] COMPONENTS ${JSON.stringify({ failed: failedFibers, pending })}`)
+}
 console.log(`[${proofName}] UP`)
 
 if (once) {

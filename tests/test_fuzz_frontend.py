@@ -434,27 +434,19 @@ def test_unterminated_string_inside_an_interpolation(selfhost_lex):
 
 
 def test_host_body_tracks_the_double_quote(selfhost_lex):
-    """The half of the host-body scan that already agrees, so the xfail below
-    is read as an INCOMPLETE tracker rather than a missing one."""
     with pytest.raises(RevlError):
         reference_lex('@py{"}', "fuzz.rvl")
     assert any(t["kind"] == "error" for t in selfhost_lex('@py{"}'))
 
 
-@pytest.mark.xfail(reason="selfhost host-body scan tracks only the double quote",
-                   strict=True)
 @pytest.mark.parametrize("src", ["@t{`}", "@py{'}"])
 def test_unterminated_string_inside_a_host_body(selfhost_lex, src):
     """The reference matches a `@backend { ... }` brace with `_match_brace`,
     which walks EVERY string form through `_Trivia` and so knows a `}` inside
-    any of them is not the closing brace. The self-hosted host-body scan
-    tracks the double quote alone, so a backtick template or a single-quoted
-    string (item 382's spelling) left open inside the body closes it early: a
-    `hostbody` token comes back where the reference refuses.
-
-    Closing this means porting trivia-aware brace matching into
-    selfhost/lexer.rvl — its own change with its own oracle run, not a rider
-    on a fuzzing pass."""
+    any of them is not the closing brace. The self-hosted host-body scan used
+    to track the double quote alone, so a backtick template or a single-quoted
+    string left open inside the body closed it early; it now skips each
+    backend's trivia (selfhost/lexer.rvl `skip_host_trivia`), so both refuse."""
     with pytest.raises(RevlError):
         reference_lex(src, "fuzz.rvl")
     assert any(t["kind"] == "error" for t in selfhost_lex(src))

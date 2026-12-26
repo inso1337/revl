@@ -83,6 +83,7 @@ _IMPORT_ALIAS = {
     "register_grammars": "_revl_register_grammars",
     "validate_retry": "_revl_validate_retry",
     "validate_retry_async": "_revl_validate_retry_async",
+    "validate_started": "_revl_validate_started",
     "produced_emit": "_revl_produced_emit",
     "extern_emit": "_revl_extern_emit",
     "Clock": "_revl_Clock",
@@ -306,6 +307,9 @@ def _py_reaches_coroutine(node: Any, requires: Any = None,
     is a value, pruned."""
     if isinstance(node, dict):
         if node.get("kind") == "arrow" and node.get("async"):
+            return False
+        if node.get("kind") == "start":
+            # issue #3968: the task owns the coroutine; the handle is a value
             return False
         if _py_yields_coroutine(node, requires, async_locals):
             return True
@@ -1460,6 +1464,9 @@ _CHAIN_FLAT_MIN = 16
 _CHAIN_KIND = "chain"
 # A comparison is never the last step of a chain: see `_flatten_chains`.
 _CHAIN_COMPARISONS = frozenset({"==", "===", "!=", "!==", "<", ">", "<=", ">="})
+# The keys a step keeps. Any other key on a `bin` node says something about the
+# whole value (`widen`, `interp_type`), so it moves to the `chain` node.
+_CHAIN_STEP_KEYS = frozenset({"kind", "op", "operands"})
 # The running value of a chain being rendered, in the `_revl*` namespace the
 # emitter reserves (`_EMITTER_TEMP_RE`).
 _CHAIN_TMP = "_revl_cv"
@@ -1497,8 +1504,8 @@ def _flatten_chains(node):
         return tuple(out) if isinstance(node, tuple) else out
     if not isinstance(node, dict):
         return node
-    # The head may carry the `widen` marker (the whole chain is converted to
-    # Float); it moves to the `chain` node, which `_expr` converts the same way.
+    # What the head says of its whole value (`widen`, the template operand's
+    # `interp_type`) moves to the `chain` node, which stands where it stood.
     if _chainable(node, head=True):
         steps = [node]
         left = node.get("left")
@@ -1513,17 +1520,16 @@ def _flatten_chains(node):
                 # left: `assert <long sum> == n` reads its two operands off that
                 # node (`_emit_assert`) to say what each side was.
                 head = steps.pop()
-            widen = steps[-1].get("widen")
             chain = {
+                **{k: v for k, v in steps[-1].items()
+                   if k not in _CHAIN_STEP_KEYS and k not in ("left", "right")},
                 "kind": _CHAIN_KIND,
                 "leaf": _flatten_chains(left),
                 "steps": [
-                    {**{k: v for k, v in step.items() if k not in ("left", "widen")},
+                    {**{k: v for k, v in step.items() if k in _CHAIN_STEP_KEYS},
                      "right": _flatten_chains(step.get("right"))}
                     for step in steps],
             }
-            if widen:
-                chain["widen"] = widen
             if head is None:
                 return chain
             return {**head, "left": chain, "right": _flatten_chains(head.get("right"))}
@@ -1919,6 +1925,9 @@ def _render_builtin(method, target: str, args: list, recv: str | None = None) ->
     the identity on python, the Str parse is not)."""
     if method == "length":
         return f"len({target})"
+    if method in ("done", "result", "cancel"):
+        # `Task[T]` (issue #3968): the runtime handle carries the three verbs
+        return f"{target}.{method}()"
     # issue #3426: `push` builds a longer list, so it goes through the
     # bound-checked `_revl_push` (a call past the session's `max_list` faults
     # there instead of allocating).
@@ -2655,6 +2664,9 @@ class _ComponentEmitter:
         # awaiting call site settles — so the await-seed must NOT fire inside an
         # arrow, only in the method body's own statement/return/expression spots.
         self._in_arrow = False
+        # issue #3968: the call node a `start` hands to the frame; its own
+        # await seed stays out, its arguments' seeds do not
+        self._start_head = None
         # issue #1603: are we rendering a provide-method body's VALUE positions
         # (a `return`, a `let`, a condition)? A call of an `emission` extern
         # there is a `return emit f(x)` / `let r = emit f(x)`: the `emit`
@@ -2865,6 +2877,24 @@ class _ComponentEmitter:
             return f"Stream.merge({args})"
         return self._expr(node, where)
 
+    def _started_call(self, call: dict, where: str) -> str:
+        """The call a `start` hands to the frame (issue #3968). A `validated`
+        completion with `retry` re-fires its call from a lambda that first runs
+        on the task's own tick, after the body has moved on; so its arguments
+        are evaluated here, in the body, and the lambda reads them bound."""
+        args = call.get("args") or []
+        validated = self._validated_call(call)
+        if validated is None or not validated[2] or not args:
+            return self._expr(call, where)
+        values = [self._expr(arg, where) for arg in args]
+        names = [f"_revl_a{index}" for index in range(len(args))]
+        call["args"] = [{"kind": "__rendered__", "text": name} for name in names]
+        try:
+            text = self._expr(call, where)
+        finally:
+            call["args"] = args
+        return f"(lambda {', '.join(names)}: {text})({', '.join(values)})"
+
     def _expr(self, expr: Any, where: str) -> str:
         if not isinstance(expr, dict) or "kind" not in expr:
             raise EmitError(f"{where}: malformed expression {expr!r}")
@@ -2882,6 +2912,22 @@ class _ComponentEmitter:
             inner = {k: v for k, v in expr.items() if k != "widen"}
             return f"float({self._expr(inner, where)})"
         kind = expr["kind"]
+        if kind == "start":
+            # issue #3968: `let t = start <call>`. The call renders exactly as
+            # it would when awaited, minus the await seed: under `_in_arrow`
+            # the seed stays out (item 141's rule), so the coroutine (or
+            # `Job.run` handle) reaches `Frame.start` unsettled and runs as a
+            # task the frame owns. Only the started call's OWN seed stays
+            # out (`_start_head` is that node): its arguments are the body's
+            # and keep theirs, so an async call among them is awaited before
+            # the task starts.
+            prev_head = self._start_head
+            self._start_head = expr.get("inner")
+            try:
+                inner = self._started_call(expr.get("inner"), where)
+            finally:
+                self._start_head = prev_head
+            return f"_revl_frame.start({inner}, {expr.get('label')!r})"
         if kind in ("decode", "encode"):
             return _codec_call(expr, self._expr(expr.get("value"), where))
         if kind == "builtin":
@@ -2968,6 +3014,7 @@ class _ComponentEmitter:
             # coroutine leaks unawaited. `_py_yields_coroutine` is the same
             # predicate the arrow renderer uses, so the two stay in lockstep.
             awaited = (self._in_async and not self._in_arrow
+                       and expr is not self._start_head
                        and _py_yields_coroutine(expr, self.requires))
             settled = f"(await {rendered})" if awaited else rendered
             # item 257: the validate-on-response seam. A `validated` emission's
@@ -3001,6 +3048,13 @@ class _ComponentEmitter:
                     # the text is already in the module's one registry, and
                     # inlining it at every call site would put a multi-kilobyte
                     # literal in the middle of an expression for no gain.
+                    if expr is self._start_head:
+                        # issue #3968: the task awaits and validates; the
+                        # body only hands the coroutine to the frame
+                        self.uses.add("validate_retry_async")
+                        return (f"_revl_validate_retry_async("
+                                f"lambda: {rendered}, {retry}, {schema!r}, "
+                                f"{where!r}, {ctors}{tail}, grammar={gkey!r})")
                     if awaited:
                         self.uses.add("validate_retry_async")
                         return (f"(await _revl_validate_retry_async("
@@ -3010,6 +3064,10 @@ class _ComponentEmitter:
                     return (f"_revl_validate_retry(lambda: {rendered}, {retry}, "
                             f"{schema!r}, {where!r}, {ctors}{tail}, "
                             f"grammar={gkey!r})")
+                if expr is self._start_head:
+                    self.uses.add("validate_started")
+                    return (f"_revl_validate_started({rendered}, {schema!r}, "
+                            f"{where!r}, {ctors}, {gkey!r})")
                 self.uses.add("validate_response")
                 return (f"_revl_validate({settled}, {schema!r}, {where!r}, "
                         f"{ctors}, {gkey!r})")
@@ -3091,6 +3149,7 @@ class _ComponentEmitter:
             # there stays a plain coroutine-returning lambda its awaiting call
             # site settles, never an `await` inside a lambda.
             if self._in_async and not self._in_arrow \
+                    and expr is not self._start_head \
                     and name in (_PY_COLORED_FNS | _PY_ASYNC_EXTERNS):
                 return f"(await {name}({args}))"
             return f"{name}({args})"
@@ -3843,6 +3902,7 @@ class _ComponentEmitter:
         call = (f"{_runtime_ref('extern_emit')}(_revl_ctx, {name!r}, {name}, "
                 f"({args}{',' if args else ''}){budget}{register})")
         if self._in_async and not self._in_arrow \
+                and expr is not self._start_head \
                 and name in (_PY_COLORED_FNS | _PY_ASYNC_EXTERNS):
             return f"(await {call})"
         return call
@@ -6429,12 +6489,12 @@ def _emit_externs(externs: list, crossings: dict | None = None,
     return out
 
 
-def _emit_tests(tests: list) -> "_Lines":
+def _emit_tests(tests: list, uses_tasks: bool = False) -> "_Lines":
     out = _Lines()
     out.add(0, "REVL_TESTS = []")
     out.add(0)
     if any(test.get("lifecycle") for test in tests):
-        out.extend(_emit_lifecycle_harness())
+        out.extend(_emit_lifecycle_harness(uses_tasks))
     for index, test in enumerate(tests):
         fn_name = f"test_{index}"
         if test.get("lifecycle"):
@@ -6623,6 +6683,59 @@ def _revl_collect_inverse_residue(fiber):
     return list(getattr(frame, "compensation_residue", ())) if frame is not None else []
 '''
 
+# issue #3968: a document that starts a task (`let t = start <call>`) gets a
+# harness that also collects the frame's task residue (a failure nobody read,
+# recorded at disposal) and reports it under `assert no_residue`. The base
+# harness text above is left byte-identical for every other document: the
+# self-host emitter (selfhost/emit_py.rvl) refuses `start` and keeps emitting
+# the base harness, and the parity suite holds both emitters to the same
+# bytes. Each `old` below must occur in `_LIFECYCLE_HARNESS` exactly once, so
+# a drift of the base text is caught at emit time rather than hidden.
+_TASK_RESIDUE_PATCH = (
+    (
+        '    inverse_residue = globals().get("_REVL_INVERSE_RESIDUE", [])\n'
+        '    if not changed and not unreleased and not inverse_residue:\n'
+        '        return\n',
+        '    collected = globals().get("_REVL_INVERSE_RESIDUE", [])\n'
+        '    task_residue = [r for r in collected if r.get("kind") == "task-residue"]\n'
+        '    inverse_residue = [r for r in collected if r.get("kind") != "task-residue"]\n'
+        '    if not changed and not unreleased and not inverse_residue and not task_residue:\n'
+        '        return\n',
+    ),
+    (
+        '        ) + " (R4)")\n'
+        '    raise AssertionError(where + ": residue \u2014 " + " | ".join(detail))\n',
+        '        ) + " (R4)")\n'
+        '    if task_residue:\n'
+        '        detail.append("started tasks failed unread: " + "; ".join(\n'
+        '            f"{r.get(\'component\', \'<unknown>\')}.{r.get(\'method\', \'<unknown>\')}: "\n'
+        '            f"{r.get(\'error\', {}).get(\'message\', \'\')}"\n'
+        '            for r in task_residue\n'
+        '        ))\n'
+        '    raise AssertionError(where + ": residue \u2014 " + " | ".join(detail))\n',
+    ),
+    (
+        '    return list(getattr(frame, "compensation_residue", ())) if frame is not None else []\n',
+        '    if frame is None:\n'
+        '        return []\n'
+        '    return (list(getattr(frame, "compensation_residue", ()))\n'
+        '            + list(getattr(frame, "task_residue", ())))\n',
+    ),
+)
+
+
+def _ir_starts_tasks(ir: dict) -> bool:
+    """Whether any component body carries a `start` node (issue #3968)."""
+    def walk(node) -> bool:
+        if isinstance(node, dict):
+            if node.get("kind") == "start":
+                return True
+            return any(walk(v) for v in node.values())
+        if isinstance(node, list):
+            return any(walk(v) for v in node)
+        return False
+    return walk(ir.get("components") or [])
+
 
 def _render_providers(ir: dict) -> str:
     """`_REVL_PROVIDERS`: each provision key, sorted, to the components that
@@ -6637,13 +6750,21 @@ def _render_providers(ir: dict) -> str:
         for key, names in sorted(providers.items())) + "}"
 
 
-def _emit_lifecycle_harness() -> "_Lines":
+def _emit_lifecycle_harness(uses_tasks: bool = False) -> "_Lines":
     out = _Lines()
     out.add(0, f"_REVL_ACQUIRE = {_LIFECYCLE_ACQUIRE!r}")
     out.add(0, "_REVL_INVERSE_RESIDUE = []")
     out.add(0, "_REVL_LIVE = {}")
     out.add(0)
-    for line in _LIFECYCLE_HARNESS.strip("\n").split("\n"):
+    harness = _LIFECYCLE_HARNESS
+    if uses_tasks:
+        for old, new in _TASK_RESIDUE_PATCH:
+            if harness.count(old) != 1:
+                raise EmitError("the lifecycle harness text no longer carries the "
+                                "lines the task-residue report is spliced into "
+                                "(issue #3968); update _TASK_RESIDUE_PATCH")
+            harness = harness.replace(old, new)
+    for line in harness.strip("\n").split("\n"):
         out.add(0, line)
     out.add(0)
     out.add(0)
@@ -8273,7 +8394,7 @@ def emit(ir: dict) -> str:
     if externs:
         out.extend(_emit_externs(externs, crossings, gated=bool(components)))
     if tests:
-        out.extend(_emit_tests(tests))
+        out.extend(_emit_tests(tests, uses_tasks=_ir_starts_tasks(ir)))
     if fault_tests:
         out.extend(_emit_fault_tests(fault_tests, names))
     out.add(0, "SERVICES = {")
