@@ -135,9 +135,75 @@ an owner's decision before it is started.
 
 ## 6. Figures
 
-The three timings the issue asks for (nothing changed, one leaf changed,
-one widely imported file changed) are not recorded here: they need the
-revl-harness composition, which is not in this repository. From the
-measured shares, with slice 1 the bound is the same for all three cases:
-at most the parse share (about 18 %) of today's compile is saved, less
-the parse of the edited file.
+Measured 2026-12-26 on this repository's own composition
+`selfhost/checker.rvl` plus its import closure (6 units), CPython 3.14.7,
+`time.process_time` CPU seconds, single runs on a shared machine (wall
+times inflated; CPU is the metric, as in audit #4357). The revl-harness
+composition the issue names is not in this repository, so these are a
+labeled proxy, not the issue's own figures. Today's baseline is one cold
+no-cache compile (1.393 s): a no-cache compile does the same work whatever
+changed, so that number is today's cost for every case. Single-run noise
+is about 0.1 s. "Leaf" and "most-named" are counted as name mentions
+within this closure's texts.
+
+| case | today (no cache) | with `cache_dir` | units rebuilt |
+|---|---|---|---|
+| nothing changed (warm) | 1.393 s | 1.289 s | 0 of 6, all reused |
+| one leaf file edited (`parser.rvl`) | 1.393 s | 1.459 s | 1 of 6 |
+| most-named file edited (`checker.rvl`) | 1.393 s | 1.388 s | 1 of 6 |
+
+The compiled document is byte-identical cold, building and warm
+(`json.dumps` equality checked on all three). The warm compile saves only
+the parse share of this small closure (about 7 %); both edited cases save
+nothing, because everything after the parse re-runs over the whole merged
+program. At the parse layer an edit invalidates only the edited file's
+unit - there are no interface readers to invalidate yet, which is exactly
+the gap PERF-26 names. From the measured shares the bound for slice 1 is
+the same in all three cases: at most the parse share (about 18 % on the
+harness composition) of today's compile is saved, less the parse of the
+edited file.
+
+Separately verified here: `parse_text` of `selfhost/lower.rvl` (42,469
+lines) alone costs 1.545 s CPU; audit #4357 measured 1.782 s for the same
+parse. That parse is the only artifact the opt-in cache stores.
+
+## 7. Audit addendum (2026-12-26) and the decision it needs
+
+Audit finding PERF-26 (high) in #4356, dynamically confirmed in #4357,
+is tracked on this issue: the disk unit cache stores only the parse, so a
+one-component change re-runs every whole-program analysis over the whole
+composition. #4357's profile of one `compile_files` of
+`selfhost/lower.rvl`: `check_and_lower` 73 % of the compile, `_calls_in`
+3.3 M calls / 12.8 s cumulative and `_emitting_capabilities` 4 calls /
+7.6 s (PERF-24, tracked in #4276), `parse_text` 18 % including roots
+parsed 6x in one compile (PERF-08).
+
+The audit's proposed remedy - per-module check/lower results keyed by
+content + dependency hashes - holds only if each module's kept result is
+a function of its own content plus the interfaces it reads. Sections 2
+and 5 show it is not today, so the remedy requires the restructure named
+there: per-module units exporting interface summaries (signatures,
+emitting capabilities, async colour) that `check_and_lower` composes,
+mirrored in the self-host ports. Two keyings were weighed:
+
+- Conservative key (whole-program table digests inside every unit's
+  key): keeps today's architecture and byte-identical output, but any
+  interface edit anywhere invalidates every module, failing this issue's
+  acceptance criterion that an edit invalidates only the file and its
+  interface readers.
+- Precise key (own content + the exported summaries of the import
+  closure + the privacy-rename facts, namely the module's index in the
+  included set and the clashing-name sets): meets the acceptance
+  criterion and can keep output byte-identical - the position-based
+  `__m<idx>` suffix stays and the key carries what determines it - but
+  needs the restructure.
+
+Related open work deliberately not taken on here: #4209 (deeply nested
+units are never reused on Python 3.11, the entry being encoded and
+decoded outside `recursion_headroom`) and #4276 (the call graph is
+re-extracted and re-solved 6-9x per compile). Both are separate issues
+with their own scope.
+
+Decision needed from the owner before the restructure starts: approve the
+precise-key restructure of `check_and_lower` into per-module units as the
+next slice of #3429, or keep the cache at the parse layer.
