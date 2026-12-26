@@ -2330,6 +2330,17 @@ class AssertStmt:
 
 
 @dataclass
+class AssertFailsStmt:
+    """`assert_fails <call> [with <Str>]` — a plain `test` body only: passes
+    when evaluating the call raises, and (with `with`) when the raised error's
+    text contains the given message. There is no general catch: the form is a
+    test statement, never an expression."""
+    expr: object
+    message: object
+    line: int
+    source: str = ""
+
+@dataclass
 class BreakStmt:
     """`break` — leave the innermost enclosing `while`/`for` (item 379,
     docs/design/379-break-continue.md). Bare, no label, no value; valid only
@@ -9131,6 +9142,9 @@ class Parser:
             return self.while_stmt()
         if tok.kind == "kw" and tok.value == "for":
             return self.for_stmt()
+        if (tok.kind == "ident" and tok.value == "assert_fails"
+                and self.peek_ahead(1).kind in ("ident", "int", "float", "string")):
+            return self._assert_fails_stmt(tok)
         if tok.kind == "kw" and tok.value == "assert":
             self.next()
             start = self.pos
@@ -9151,6 +9165,37 @@ class Parser:
                 self.next()
             return AssignStmt(tok.value, self.pure_expr(), tok.line, op)
         return ExprStmt(self.pure_expr(), tok.line)
+
+    def _assert_fails_stmt(self, tok):
+        """`assert_fails <call> [with <Str expr>]` (a plain `test` body only).
+
+        Contextual like the lifecycle words: `assert_fails` stays an ordinary
+        identifier everywhere else. The operand must be a call, since only a
+        call can raise; the optional `with` operand is the text the raised
+        error's message must contain."""
+        if self._plain_test_depth == 0:
+            raise self.err(
+                tok.line,
+                "`assert_fails` is only allowed in a plain `test` body",
+                hint="a refusal a fn can recover from is a `Result`; `assert_fails` "
+                     "is a test-only check, never a general catch",
+            )
+        self.next()
+        start = self.pos
+        expr = self.pure_expr()
+        source = _span_text(self._source, self.toks, start, self.pos)
+        if not isinstance(expr, ExprCall):
+            raise self.err(
+                tok.line,
+                "`assert_fails` takes a call, such as `assert_fails boom(1)`",
+                hint="only evaluating a call can raise; write the call that "
+                     "should fail after `assert_fails`",
+            )
+        message = None
+        if self.at("kw", "with"):
+            self.next()
+            message = self.pure_expr()
+        return AssertFailsStmt(expr, message, tok.line, source)
 
     def _loop_control_stmt(self, tok):
         """`break` / `continue` — bare loop control (item 379). Valid only

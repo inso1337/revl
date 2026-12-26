@@ -6097,9 +6097,44 @@ def _fn_stmt(node: dict, out: "_Lines", indent: int) -> None:
         out.add(indent, _expr(node["expr"]))
     elif step == "assert":
         _emit_assert(node, out, indent)
+    elif step == "assert_fails":
+        _emit_assert_fails(node, out, indent)
     else:
         raise EmitError(f"unsupported fn statement step {step!r}")
 
+
+def _emit_assert_fails(node: dict, out: "_Lines", indent: int) -> None:
+    """`assert_fails <call> [with <msg>]`: the call must raise, and the raised
+    error's text must contain `msg` when one is given. A normal return and a
+    message that does not match each fail with the source position, the
+    returned value or both messages."""
+    file = node.get("file") or ""
+    line = node.get("line") or 0
+    where = f"{file}:{line}" if file and line else (file or (f"line {line}" if line else ""))
+    source = node.get("source") or _expr(node["expr"])
+    head = f"assert_fails {source}"
+    head = f"{where}: {head}" if where else head
+    shown = repr(head)
+    nl = chr(10)
+    mismatch = repr(nl + "  the call raised, but its message does not match"
+                    + nl + "  expected = ")
+    raised = repr(nl + "  raised   = ")
+    returned = repr(nl + "  the call returned normally instead of raising"
+                    + nl + "  returned = ")
+    out.add(indent, "try:")
+    out.add(indent + 1, f"_revl_returned = {_expr(node['expr'])}")
+    out.add(indent, "except Exception as _revl_raised:")
+    if node.get("message") is not None:
+        out.add(indent + 1, f"_revl_want = {_expr(node['message'])}")
+        out.add(indent + 1, "_revl_got = str(_revl_raised)")
+        out.add(indent + 1, f"assert _revl_want in _revl_got, {shown} + {mismatch}"
+                            f" + repr(_revl_want) + {raised} + type(_revl_raised).__name__"
+                            " + ': ' + repr(_revl_got)")
+    else:
+        out.add(indent + 1, "pass")
+    out.add(indent, "else:")
+    out.add(indent + 1, f"raise AssertionError({shown} + {returned}"
+                        " + repr(_revl_returned))")
 
 _ASSERT_COMPARISONS = ("==", "===", "!=", "!==", "<", ">", "<=", ">=")
 

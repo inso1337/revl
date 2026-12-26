@@ -2425,6 +2425,14 @@ a declaration in another file of the merged program.
 Compile and run in-file `test` blocks (and `prop test` / `fault test` /
 `lifecycle test`).
 
+A plain `test` body can assert that a call raises with
+`assert_fails <call>`, and that the raised error's message contains a text with
+`assert_fails <call> with "text"`. The check fails when the call returns
+normally (it prints the returned value) or when the message does not contain
+the text (it prints both). The form is refused outside a plain `test` body: a
+refusal a `fn` can recover from is a `Result`, and there is no general catch.
+It runs on the py tier.
+
 - `FILES` - sources, or a single composition document (required; see [A COMPOSITION document argument](#a-composition-document-argument)). A composition compiled as a module collected nothing and printed
   "no tests to run".
 - `--root DIR` - with a COMPOSITION document argument, the project root row

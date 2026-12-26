@@ -174,3 +174,56 @@ def test_typescript_equality_asserts_through_revl_equality():
     # a non-equality comparison keeps the truthy form rather than guessing a
     # matcher for every operator
     assert "toBeTruthy()" in emitted
+
+RAISES_SOURCE = """
+extern pure fn boom(x: Int) -> Int = @py { raise ValueError("refused") }
+extern pure fn fine(x: Int) -> Int = @py { return x + 1 }
+
+test "raises" { assert_fails boom(1) }
+test "raises with message" { assert_fails boom(1) with "refused" }
+test "returns normally" { assert_fails fine(1) with "refused" }
+test "wrong message" { assert_fails boom(1) with "accepted" }
+"""
+
+def test_python_assert_fails_passes_when_the_extern_raises():
+    tests = _run_python_tests(RAISES_SOURCE)
+    tests["raises"]()
+    tests["raises with message"]()
+
+def test_python_assert_fails_reports_a_normal_return():
+    tests = _run_python_tests(RAISES_SOURCE)
+    with pytest.raises(AssertionError) as failure:
+        tests["returns normally"]()
+    message = str(failure.value)
+    assert message.startswith("assertdiag.rvl:7: assert_fails fine(1)"), message
+    assert "returned normally" in message, message
+    assert "returned = 2" in message, message
+
+def test_python_assert_fails_reports_a_message_mismatch():
+    tests = _run_python_tests(RAISES_SOURCE)
+    with pytest.raises(AssertionError) as failure:
+        tests["wrong message"]()
+    message = str(failure.value)
+    assert message.startswith("assertdiag.rvl:8: assert_fails boom(1)"), message
+    assert "expected = 'accepted'" in message, message
+    assert "raised   = ValueError: 'refused'" in message, message
+
+def test_assert_fails_is_refused_outside_a_test_body():
+    from revl.errors import RevlError  # noqa: PLC0415
+    with pytest.raises(RevlError, match="only allowed in a plain `test` body"):
+        compile_source(
+            'extern pure fn boom(x: Int) -> Int = @py { raise ValueError("no") }\n'
+            "fn f() -> Int {\n  assert_fails boom(1)\n  return 0\n}\n",
+            "assertdiag.rvl")
+
+def test_assert_fails_needs_a_call():
+    from revl.errors import RevlError  # noqa: PLC0415
+    with pytest.raises(RevlError, match="takes a call"):
+        compile_source('test "t" { assert_fails 1 + 2 }\n', "assertdiag.rvl")
+
+def test_assert_fails_message_must_be_a_str():
+    from revl.errors import RevlError  # noqa: PLC0415
+    with pytest.raises(RevlError):
+        compile_source(
+            'extern pure fn boom(x: Int) -> Int = @py { raise ValueError("no") }\n'
+            'test "t" { assert_fails boom(1) with 3 }\n', "assertdiag.rvl")
