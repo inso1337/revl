@@ -471,6 +471,7 @@
       ],
       "tokens": [
         "bytes",
+        "cancel",
         "charAt",
         "charCodeAt",
         "checked_add",
@@ -485,6 +486,7 @@
         "div_euclid",
         "div_floor",
         "div_trunc",
+        "done",
         "endsWith",
         "field",
         "has",
@@ -502,6 +504,7 @@
         "push",
         "remove",
         "repeat",
+        "result",
         "set",
         "size",
         "slice",
