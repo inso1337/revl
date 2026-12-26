@@ -1025,14 +1025,29 @@ def _agg(rs, key):
 
 def load_arm_prompt(path, var):
     """Read a module-level string assignment from a driver file WITHOUT importing
-    it (those files run asyncio.run(main()) at import). The prompt is evaluated
-    from the original source, so it stays byte-identical to the original."""
+    it (those files run asyncio.run(main()) at import). The prompt is read from
+    the original source, so it stays byte-identical to the original.
+
+    LOW-1 (#4479): the value is read with ast.literal_eval, not eval — the old
+    `eval(compile(ast.Expression(node.value), path, "eval"), {})` executed
+    arbitrary code from the driver file (CPython injects `__builtins__` into
+    the globals, so `__import__` was reachable; reproduced: a driver assigning
+    `__import__("pathlib").Path(...).write_text("PWNED") or "prompt"` wrote the
+    file). Only literal prompts are accepted now; an expression prompt
+    (f-string, concatenation, call) refuses with a clear error instead of
+    executing. eval-with-emptied-builtins is not a substitute — object-graph
+    traversal escapes it (issue #4459)."""
     import ast
     src = Path(path).read_text(encoding="utf-8")
     for node in ast.parse(src).body:
         if isinstance(node, ast.Assign) and any(
                 isinstance(t, ast.Name) and t.id == var for t in node.targets):
-            return eval(compile(ast.Expression(node.value), path, "eval"), {})
+            try:
+                return ast.literal_eval(node.value)
+            except (ValueError, TypeError, SyntaxError) as error:
+                raise KeyError(
+                    f"{var} in {path} must be a literal prompt (a plain string "
+                    f"assignment); expressions are not evaluated: {error}") from None
     raise KeyError(f"{var} not found in {path}")
 
 
