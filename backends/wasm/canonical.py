@@ -1511,11 +1511,11 @@ def run_component_str(component_path: pathlib.Path, func: str, arg: str, *,
     ``declared_targets``) are forwarded to :func:`run_component`; a generated
     component is confined by default, so no caller has to remember to pass a
     budget."""
+    arg = arg.replace("\\", "\\\\").replace('"', '\\"')  # issue #4460: WAVE-literal escaping
     if len(arg) > ARGV_STR_LIMIT:
         raise EmitError(
-            f"argument of {len(arg)} bytes exceeds what one argv entry can "
-            f"carry ({ARGV_STR_LIMIT}); drive it through "
-            f"call_str_export_in_memory() instead of the wasmtime CLI")
+            f"argument of {len(arg)} bytes exceeds what one argv entry can carry "
+            f"({ARGV_STR_LIMIT}); drive it through call_str_export_in_memory() instead of the wasmtime CLI")
     out = run_component(component_path, f'{func}("{arg}")', limits=limits,
                         fuel=fuel, memory_bytes=memory_bytes,
                         wall_seconds=wall_seconds, declared=declared,
