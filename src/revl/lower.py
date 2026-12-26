@@ -8164,7 +8164,7 @@ def _lower_let_pattern_stmt(stmt: LetPatternStmt, scope: dict, callables: set, a
         body.append({
             "step": "let_pattern",
             "pattern": "record",
-            "names": names,
+            "names": [_predeclared_mangle(n) for n in names],
             "value": value_ir,
             "mutable": stmt.mutable,
         })
@@ -8209,8 +8209,9 @@ def _lower_let_pattern_stmt(stmt: LetPatternStmt, scope: dict, callables: set, a
         body.append({
             "step": "let_pattern",
             "pattern": "list",
-            "names": pattern.binds,
-            "rest": pattern.rest,
+            "names": [_predeclared_mangle(n) for n in pattern.binds],
+            "rest": (_predeclared_mangle(pattern.rest)
+                     if pattern.rest is not None else None),
             "value": value_ir,
             "mutable": stmt.mutable,
         })
