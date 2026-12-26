@@ -89,16 +89,14 @@ def test_a_body_rewrite_that_keeps_the_em_dash_count_does_not_move_the_block(doc
     before = render()
 
     # Same two docs, same em-dash counts, wholly different bytes: 400 lines
-    # where there was one, different words, different length, different
-    # everything a line/byte/word count or a checksum would see.
+    # where there was one, and different words, length, everything a count sees.
     docs("alpha.md", "".join(f"rewritten line {i}\n" for i in range(400)) + ONE_EM_DASH)
     docs("beta.md", "beta, rewritten at a different length entirely.\n" * 37)
 
     assert render() == before, (
         "the doc-status block moved on an edit that changed no doc's em-dash "
-        "count and no doc's existence. Some column now tracks a doc's bytes; "
-        "that column reds every open PR on every doc edit and detects nothing "
-        "a diff does not already show (issue #296)."
+        "count or existence: some column now tracks bytes, reds every open PR "
+        "on every doc edit and detects nothing a diff shows (issue #296)."
     )
 
 
@@ -117,8 +115,7 @@ def test_the_row_carries_membership_em_dashes_and_judgement_and_nothing_else(doc
     for line in body:
         cells = [c.strip() for c in line.strip("|").split("|")]
         assert len(cells) == 4, (
-            f"the inventory grew a column: {line!r}. Every per-doc number here "
-            "is paid for by every open PR (issue #296)."
+            f"the inventory grew a column: {line!r}; per-doc numbers are paid for by every open PR (#296)."
         )
     assert rows(block)["alpha.md"][2] == "1"
     assert rows(block)["beta.md"][2] == "0"
@@ -127,6 +124,11 @@ def test_the_row_carries_membership_em_dashes_and_judgement_and_nothing_else(doc
 def test_generation_is_idempotent(docs):
     once = render()
     assert docgen.block_doc_status(once) == once
+
+
+def test_int32_proposal_carries_no_em_dash():
+    """#2418 slice: docs/int32-proposal.md has no U+2014 left."""
+    assert "\u2014" not in (REPO / "docs" / "int32-proposal.md").read_text(encoding="utf-8")
 
 
 # --------------------------------------------------------------------------- #
@@ -177,10 +179,8 @@ def test_doc_files_honours_the_exclusion_list(docs):
 
 
 def test_the_roadmap_stays_excluded():
-    """The roadmap is appended to by nearly every PR. Over the 40 most recent
-    first-parent landings on main its own em-dash count changed on 13 of them
-    (it carries ~1330), so re-joining the inventory would add roughly a third
-    again as much churn as the whole rest of docs/ produces. Issue #296 asked
-    whether it could rejoin once the churn source was gone. It is not: the
-    roadmap IS a churn source in its own right."""
+    """The roadmap is appended to by nearly every PR; over the 40 most recent
+    first-parent landings its em-dash count changed on 13 (it carries ~1330),
+    so re-joining would add a third again as much churn as all of docs/. #296
+    asked if it could rejoin; it is not: the roadmap IS a churn source itself."""
     assert "v2.0-roadmap.md" in docgen.DOC_STATUS_EXCLUDED
