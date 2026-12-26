@@ -47,14 +47,30 @@ THE FIVE RULES THIS FILE ENFORCES
    connect, the TLS handshake) is also limited to `timeout` on its own, so a
    stall there is cut off at `timeout` per step, and a connection made after
    the deadline is shut at once.
+
+CONNECTIONS AND DEADLINES ARE SHARED (issue #4395, PERF-46)
+-----------------------------------------------------------
+A call no longer builds its own opener, its own connection and its own timer
+thread. One opener serves every call, and connections are pooled per origin
+and reused while the server keeps them open (HTTP/1.1 keep-alive), so a role
+that makes many calls pays the TCP and TLS handshake once instead of on every
+call. A connection goes back to the pool only when its reply was read whole
+and the server did not say it was closing; a connection whose deadline fired,
+whose reply was refused or cut short, or that the peer has closed is closed
+instead. One scheduler thread fires every call's deadline, and a call cancels
+its deadline under the deadline's own lock before its connection can be
+pooled, so a late fire can never shut a socket a later call has borrowed.
 """
 
 from __future__ import annotations
 
+import heapq
 import http.client
 import json
+import select
 import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -72,6 +88,11 @@ ERROR_BODY_LIMIT = 400
 DEFAULT_MAX_REPLY_BYTES = 8 * 1024 * 1024
 
 _READ_CHUNK = 64 * 1024
+
+#: The most idle keep-alive connections one origin keeps pooled. A returned
+#: connection beyond this is closed instead of pooled, so a burst of
+#: concurrent calls cannot pin an unbounded number of sockets (issue #4395).
+_MAX_IDLE_PER_ORIGIN = 4
 
 
 class ProviderError(RuntimeError):
@@ -91,11 +112,16 @@ class _RedirectRefused(Exception):
     def __init__(self, code: int) -> None:
         super().__init__(code)
         self.code = code
+        self.response = None
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise _RedirectRefused(code)
+        exc = _RedirectRefused(code)
+        # the response carries the call's pooled connection; the caller
+        # closes it, because a refused redirect is never retried here
+        exc.response = fp
+        raise exc
 
 
 class _TooLarge(Exception):
@@ -113,23 +139,31 @@ class _Deadline:
     """An overall time limit on one request.
 
     urllib's `timeout` bounds each socket operation, so a server that answers
-    a byte at a time never trips it. This arms a timer for the whole call;
+    a byte at a time never trips it. This arms a deadline for the whole call;
     when it fires it shuts down the request's sockets, which wakes any blocked
-    read, and `expired` tells the caller why the read failed.
+    read, and `expired` tells the caller why the read failed. The firing is
+    done by the process-wide `_SCHEDULER`, not by a per-call thread (issue
+    #4395).
     """
 
     def __init__(self, seconds: float) -> None:
         self.expired = False
         self._lock = threading.Lock()
         self._socks: list = []
-        self._timer = threading.Timer(seconds, self._fire)
-        self._timer.daemon = True
+        self._seconds = seconds
+        self._done = False
 
     def start(self) -> None:
-        self._timer.start()
+        _SCHEDULER.arm(self, self._seconds)
 
     def cancel(self) -> None:
-        self._timer.cancel()
+        # Taken under the lock so that a `_fire` already in progress finishes
+        # before this returns: once `cancel` has returned the deadline never
+        # touches a socket again, which is what lets the call hand its
+        # connection to the pool without a late fire cutting the next
+        # borrower off.
+        with self._lock:
+            self._done = True
 
     def watch(self, sock) -> None:
         with self._lock:
@@ -140,44 +174,236 @@ class _Deadline:
 
     def _fire(self) -> None:
         with self._lock:
+            if self._done:
+                return
             self.expired = True
-            socks = list(self._socks)
-        for sock in socks:
-            _shutdown(sock)
+            for sock in self._socks:
+                _shutdown(sock)
 
 
-def _watched(base, deadline: _Deadline):
-    class Watched(base):
-        def connect(self):
-            super().connect()
-            deadline.watch(self.sock)
-    return Watched
+class _DeadlineScheduler:
+    """The one thread that fires every request deadline in the process.
+
+    A `threading.Timer` per call spawns a thread per request; arming every
+    deadline on one shared scheduler keeps the thread count flat no matter
+    how many calls are in flight (issue #4395). A cancelled deadline stays in
+    the heap until its due time and is skipped then, so cancelling never
+    costs a heap search.
+    """
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._heap: list = []
+        self._seq = 0
+        self._thread: threading.Thread | None = None
+
+    def arm(self, deadline: _Deadline, seconds: float) -> None:
+        with self._cond:
+            self._seq += 1
+            heapq.heappush(self._heap,
+                           (time.monotonic() + seconds, self._seq, deadline))
+            if self._thread is None:
+                self._thread = threading.Thread(
+                    target=self._run, name="revl-deadlines", daemon=True)
+                self._thread.start()
+            self._cond.notify()
+
+    def _run(self) -> None:
+        while True:
+            with self._cond:
+                while not self._heap:
+                    self._cond.wait()
+                when, _, deadline = self._heap[0]
+                delay = when - time.monotonic()
+                if delay > 0:
+                    self._cond.wait(delay)
+                    continue
+                heapq.heappop(self._heap)
+            deadline._fire()
+
+
+_SCHEDULER = _DeadlineScheduler()
+
+
+class _PooledHTTPConnection(http.client.HTTPConnection):
+    """An HTTP connection whose socket the borrowing call's deadline watches."""
+
+    _revl_deadline: _Deadline | None = None
+
+    def connect(self):
+        super().connect()
+        if self._revl_deadline is not None:
+            self._revl_deadline.watch(self.sock)
+
+
+class _PooledHTTPSConnection(http.client.HTTPSConnection):
+    """An HTTPS connection whose socket the borrowing call's deadline watches."""
+
+    _revl_deadline: _Deadline | None = None
+
+    def connect(self):
+        super().connect()
+        if self._revl_deadline is not None:
+            self._revl_deadline.watch(self.sock)
+
+
+def _reusable(conn) -> bool:
+    """Whether an idle pooled connection still looks alive at the peer.
+
+    A socket the peer has closed, or sent anything on, reads as readable, so
+    only a silent socket is handed out again; anything else is closed and
+    replaced. This is a heuristic, not a guarantee: the peer can close
+    between the check and the next request, and that request then fails like
+    any other network failure rather than being retried, because a POST must
+    not be replayed blindly.
+    """
+    sock = conn.sock
+    if sock is None:
+        return False
+    try:
+        readable, _, _ = select.select([sock], [], [], 0)
+    except (OSError, ValueError):
+        return False
+    return not readable
+
+
+class _OriginPool:
+    """The idle keep-alive connections to one origin (issue #4395)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._idle: list = []
+
+    def checkout(self):
+        with self._lock:
+            while self._idle:
+                conn = self._idle.pop()
+                if _reusable(conn):
+                    return conn
+                conn.close()
+        return None
+
+    def checkin(self, conn) -> None:
+        with self._lock:
+            if len(self._idle) < _MAX_IDLE_PER_ORIGIN:
+                self._idle.append(conn)
+                return
+        conn.close()
+
+
+_POOLS: dict = {}
+_POOLS_LOCK = threading.Lock()
+
+
+def _pool_for(key) -> _OriginPool:
+    with _POOLS_LOCK:
+        pool = _POOLS.get(key)
+        if pool is None:
+            pool = _POOLS[key] = _OriginPool()
+        return pool
+
+
+def _drain_pools() -> None:
+    """Close every idle pooled connection and empty the pools.
+
+    The pool keeps connections open on purpose between calls; a test (or a
+    shutdown path) that wants the descriptors back calls this. Connections in
+    flight are not touched: they belong to their borrowing call.
+    """
+    with _POOLS_LOCK:
+        pools = list(_POOLS.values())
+        _POOLS.clear()
+    for pool in pools:
+        with pool._lock:
+            idle = list(pool._idle)
+            pool._idle.clear()
+        for conn in idle:
+            conn.close()
 
 
 class _HTTPHandler(urllib.request.HTTPHandler):
-    def __init__(self, deadline: _Deadline) -> None:
-        super().__init__()
-        self._connection = _watched(http.client.HTTPConnection, deadline)
-
     def http_open(self, req):
-        return self.do_open(self._connection, req)
+        return _open_on_pool(req, https=False)
 
 
 class _HTTPSHandler(urllib.request.HTTPSHandler):
-    def __init__(self, deadline: _Deadline) -> None:
-        super().__init__()
-        self._connection = _watched(http.client.HTTPSConnection, deadline)
-
     def https_open(self, req):
-        return self.do_open(self._connection, req,
-                            context=getattr(self, "_context", None))
+        return _open_on_pool(req, https=True)
+
+
+def _open_on_pool(req, *, https: bool):
+    """The pooled counterpart of urllib's `do_open` (issue #4395).
+
+    The request bytes, the header shaping and the `OSError` to `URLError`
+    wrapping are `do_open`'s own, except that no `Connection: close` header
+    is sent: the connection is checked out of the origin's pool and stays
+    open for the next call instead of being closed after one request. The
+    per-call deadline travels on the request object, so one opener serves
+    every call; `request_json` returns the connection to the pool when the
+    reply was read whole.
+    """
+    host = req.host
+    if not host:
+        raise urllib.error.URLError("no host given")
+    deadline = req._revl_deadline
+    pool = _pool_for((req.type, host))
+    conn = pool.checkout()
+    if conn is None:
+        cls = _PooledHTTPSConnection if https else _PooledHTTPConnection
+        conn = cls(host, timeout=req.timeout)
+    conn._revl_deadline = deadline
+    conn._revl_pool = pool
+    if conn.sock is not None:
+        # a reused connection connected long ago: the borrowing call's
+        # deadline takes over the watch
+        deadline.watch(conn.sock)
+    headers = dict(req.unredirected_hdrs)
+    headers.update({k: v for k, v in req.headers.items() if k not in headers})
+    headers = {name.title(): val for name, val in headers.items()}
+    try:
+        try:
+            conn.request(req.get_method(), req.selector, req.data, headers,
+                         encode_chunked=req.has_header("Transfer-encoding"))
+        except OSError as err:
+            raise urllib.error.URLError(err)
+        response = conn.getresponse()
+    except BaseException:
+        conn.close()
+        raise
+    response.url = req.get_full_url()
+    response.msg = response.reason
+    response._revl_conn = conn
+    return response
+
+
+_OPENER: urllib.request.OpenerDirector | None = None
+_OPENER_LOCK = threading.Lock()
+
+
+def _opener() -> urllib.request.OpenerDirector:
+    """The one opener every call shares (issue #4395).
+
+    An empty proxy map replaces urllib's default `ProxyHandler`, so the
+    environment's http_proxy/https_proxy/all_proxy cannot route a request
+    through a proxy (issue #3109): the endpoint the placement check judged is
+    the only host contacted. The handlers carry no per-call state (the
+    deadline travels on the request), so the opener is built once instead of
+    on every call.
+    """
+    global _OPENER
+    with _OPENER_LOCK:
+        if _OPENER is None:
+            _OPENER = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}), _NoRedirect,
+                _HTTPHandler(), _HTTPSHandler())
+        return _OPENER
 
 
 def _read_capped(response, limit: int) -> bytes:
     """The body of `response`, or `_TooLarge` as soon as it exceeds `limit`
     bytes. A declared `Content-Length` over the limit is refused unread."""
     declared = response.headers.get("Content-Length")
-    # ASCII only: `str.isdigit` is also true of "\u00b2", which `int` refuses,
+    # ASCII only: `str.isdigit` is also true of "\\u00b2", which `int` refuses,
     # and http.client decodes header bytes as latin-1
     length = (int(declared) if declared is not None and declared.isascii()
               and declared.strip().isdigit() else None)
@@ -197,6 +423,19 @@ def _read_capped(response, limit: int) -> bytes:
         # `read(amt)` ends quietly at EOF; a whole-body read would have raised
         raise http.client.IncompleteRead(b"".join(chunks), length - total)
     return b"".join(chunks)
+
+
+def _close_carried(carrier) -> None:
+    """Close the pooled connection a refused response arrived on.
+
+    A redirect refusal or an HTTP error is raised after the response headers
+    were read, so the connection is no longer the call's local variable: it
+    rides on the exception. It is closed here rather than pooled, because the
+    body was not read whole.
+    """
+    conn = getattr(carrier, "_revl_conn", None)
+    if conn is not None:
+        conn.close()
 
 
 def redact(text: str, secrets=()) -> str:
@@ -237,15 +476,10 @@ def request_json(url: str, *, body: dict | None = None,
     request = urllib.request.Request(
         url, data=data, method="GET" if data is None else "POST",
         headers=send)
-    # An empty proxy map replaces urllib's default ProxyHandler, so the
-    # environment's http_proxy/https_proxy/all_proxy cannot route this request
-    # through a proxy (issue #3109). The endpoint the placement check judged is
-    # the only host contacted.
-    # The two handlers carry the request's deadline (rule 5) into the sockets.
+    # the per-call deadline rides on the request, so the opener itself can be
+    # shared by every call (issue #4395)
     deadline = _Deadline(timeout)
-    opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), _NoRedirect,
-        _HTTPHandler(deadline), _HTTPSHandler(deadline))
+    request._revl_deadline = deadline
 
     def fail(message: str, status: int | None = None) -> ProviderError:
         return ProviderError(redact(f"{label}: {message}", secrets),
@@ -254,12 +488,19 @@ def request_json(url: str, *, body: dict | None = None,
     def timed_out() -> ProviderError:
         return fail(f"timed out after {timeout}s waiting for {url}")
 
+    conn = None
+    reusable = False
     deadline.start()
     try:
-        with opener.open(request, timeout=timeout) as response:
+        with _opener().open(request, timeout=timeout) as response:
+            conn = getattr(response, "_revl_conn", None)
             status = response.status
             raw = _read_capped(response, max_bytes)
+            # only a reply read whole, on a connection the server is keeping
+            # open, goes back to the pool; anything else is closed
+            reusable = conn is not None and not response.will_close
     except _RedirectRefused as exc:
+        _close_carried(exc.response)
         raise fail(f"HTTP {exc.code} redirect refused: {url} is the endpoint "
                    f"this role is bound to, and a redirect would send the "
                    f"prompt to a host the placement check never judged",
@@ -273,6 +514,7 @@ def request_json(url: str, *, body: dict | None = None,
             detail = exc.read(ERROR_BODY_LIMIT).decode("utf-8", "replace")
         except Exception:  # noqa: BLE001 - the body is best-effort context
             detail = ""
+        _close_carried(exc.fp)
         raise fail(f"HTTP {exc.code} from {url}: {detail}", exc.code) from None
     except urllib.error.URLError as exc:
         raise (timed_out() if deadline.expired else
@@ -290,6 +532,11 @@ def request_json(url: str, *, body: dict | None = None,
                     f"{type(exc).__name__}")) from None
     finally:
         deadline.cancel()
+        if conn is not None:
+            if reusable and not deadline.expired:
+                conn._revl_pool.checkin(conn)
+            else:
+                conn.close()
     if deadline.expired:
         # the connection was shut mid-body and the read ended early, quietly
         raise timed_out()
