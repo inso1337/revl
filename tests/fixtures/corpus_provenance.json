@@ -1543,6 +1543,7 @@
    "tests/fixtures/emit_rust_refusals/codec_decode_encode.rvl",
    "tests/fixtures/emit_rust_refusals/host_identifier_collision.rvl",
    "tests/fixtures/emit_rust_refusals/nested_empty_list.rvl",
+   "tests/fixtures/emit_rust_refusals/record_update_unresolved_base.rvl",
    "tests/fixtures/emit_rust_refusals/unpinned_generic_variant.rvl",
    "tests/fixtures/emit_rust_refusals/untyped_empty_list.rvl",
    "tests/fixtures/emit_rust_refusals/utf8_text_builtin.rvl",
