@@ -72,7 +72,21 @@ def _pyproject_version(path: Path | None) -> str | None:
     return found if isinstance(found, str) and found else None
 
 
+_cache: dict[str, str] = {}
+
+
 def version() -> str:
     """The revl version: the source tree's `pyproject.toml`, else installed
-    metadata, else ``"unknown"``. Never a hard-coded release."""
-    return _pyproject_version(_PYPROJECT) or _metadata_version() or UNKNOWN
+    metadata, else ``"unknown"``. Never a hard-coded release.
+
+    Memoized per `_PYPROJECT` path: the version is process-invariant, so the
+    blocking file read and TOML parse happen at most once per path. The cache
+    key is the path itself so that tests which repoint `_PYPROJECT` at a
+    different file still see that file's version."""
+    key = str(_PYPROJECT) if _PYPROJECT is not None else ""
+    cached = _cache.get(key)
+    if cached is not None:
+        return cached
+    result = _pyproject_version(_PYPROJECT) or _metadata_version() or UNKNOWN
+    _cache[key] = result
+    return result
