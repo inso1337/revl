@@ -174,9 +174,12 @@ def _isolated_realms(entry: dict) -> set[str]:
     return realms
 
 
-def realms_of(ir: dict) -> list[str]:
-    """Every named realm the composition declares, sorted."""
-    index = Composition(ir)
+def realms_of(ir: dict, index: Composition | None = None) -> list[str]:
+    """Every named realm the composition declares, sorted. `index` is the
+    Composition the caller already built (issue #4411); when it is None one
+    is built here."""
+    if index is None:
+        index = Composition(ir)
     found: set[str] = set()
     for entry in index.entries.values():
         found |= _isolated_realms(entry)
@@ -612,7 +615,7 @@ def _others_untouched(ir: dict, index: Composition, members: list[str],
     gone: set = set(members)
     per_member = []
     for name in members:
-        w = withdrawal(ir, name)
+        w = withdrawal(ir, name, index)
         cascade = [c["component"] for c in w["cascade"]]
         gone.update(cascade)
         per_member.append({
@@ -695,7 +698,7 @@ def build_report(ir: dict, realm: str, *, prove_residue: bool = True,
     crossing whose best-effort offset did not land; when omitted the crossings
     section is the static two-state (bare/compensated) surface, unchanged."""
     index = Composition(ir)
-    known = realms_of(ir)
+    known = realms_of(ir, index)
     if realm not in known:
         return {
             "ok": False, "kind": ERASE_REPORT_KIND,

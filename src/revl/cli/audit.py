@@ -607,8 +607,10 @@ def _participant_surface(path: str, ir: dict) -> tuple[dict, list]:
     from ..deploy import _load_deploy_map  # noqa: PLC0415 — same reader as deploy
 
     placement = _load_deploy_map(path)
-    return (participant_classes.participant_classes(ir, placement),
-            participant_classes.plan_refusals(ir, placement))
+    # issue #4411: derive the classes once and hand them to plan_refusals, so
+    # the view builds the Composition index once instead of twice
+    classes = participant_classes.participant_classes(ir, placement)
+    return (classes, participant_classes.plan_refusals(ir, placement, classes))
 
 
 def _retention_surface_rows(ir: dict) -> list:
