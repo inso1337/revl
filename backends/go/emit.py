@@ -416,15 +416,15 @@ def _go_zero(surface) -> str:
 # expression rendering
 # --------------------------------------------------------------------------
 
-# The struct receiver of a provide-impl method. `revl`-prefixed so a
-# provide-method parameter can never collide with it — the same reserved-
-# namespace convention the lifecycle-test receiver (`revlT`) uses so a user
-# binding named `t` cannot shadow *testing.T. Before this the receiver was the
-# bare `s`, so a provide method with a param named `s` (e.g. `fn area(s: Shape)
-# -> Int`) emitted `func (s *C_k) Area(s Shape)` — Go rejects "s redeclared in
-# this block" (roadmap item 147). Held as one constant so both `_Env` (which
-# renders `<recv>.field` / `<recv>.cfg` / `<recv>.ctx`) and the method-signature
-# emitter agree.
+# The struct receiver of an emitted method — provide-impl and bridge proxy
+# alike. `revl`-prefixed so a method parameter can never collide with it — the
+# same reserved-namespace convention the lifecycle-test receiver (`revlT`) uses
+# so a user binding named `t` cannot shadow *testing.T. Before this the
+# provide-impl receiver was the bare `s` and the proxy receiver the bare `p`,
+# so a param so named emitted `func (s *C_k) Area(s Shape)` / `func (p *SProxy)
+# F(p Acc)` — Go rejects "p redeclared in this block" (roadmap item 147, issue
+# #4229). Held as one constant so `_Env`, the method-signature emitter and the
+# proxy emitter agree.
 _METHOD_RECEIVER = "revlSelf"
 
 
@@ -13681,13 +13681,13 @@ def _emit_go_proxy_method(struct, mname, params, ret_revl, out):
     go_params = ", ".join(
         "%s %s" % (_safe_local(p["name"]), _go_type(p["type"])) for p in params)
     ret_sig = _go_return(ret_revl)
-    sig = "func (p *%s) %s(%s)" % (struct, _camel(mname), go_params)
+    sig = "func (%s *%s) %s(%s)" % (_METHOD_RECEIVER, struct, _camel(mname), go_params)
     if ret_sig:
         sig += " " + ret_sig
     out.append(sig + " {")
     argvec = ", ".join(_go_bridge_arg_expr(p) for p in params)
-    out.append('\t_v, _err := p.client.Call(p.key, %s, []any{%s})'
-               % (_go_string(mname), argvec))
+    out.append('\t_v, _err := %s.client.Call(%s.key, %s, []any{%s})'
+               % (_METHOD_RECEIVER, _METHOD_RECEIVER, _go_string(mname), argvec))
     out.append("\tif _err != nil {")
     out.append("\t\tpanic(_err)")
     out.append("\t}")
