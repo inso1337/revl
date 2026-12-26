@@ -26,7 +26,6 @@ This module is everything an emitted component imports.  It has two halves:
 
 from __future__ import annotations
 
-import asyncio
 import contextvars
 import dataclasses
 import hashlib
@@ -41,7 +40,13 @@ import time
 import types
 import weakref
 from collections import OrderedDict, deque
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
+
+# `asyncio` is imported by the functions that use it, not here (issue #4064): it
+# is a third of this module's import time, and an emitted module that needs only
+# `Ok`/`Err` never runs a coroutine. A program that does has it loaded already.
+if TYPE_CHECKING:
+    import asyncio
 
 # The confidentiality choke point (item 256 Slice 3): `confidential.py`, the
 # sibling module this runtime and the recorder both read, so a `Secret[T]` value
@@ -340,6 +345,19 @@ def _json_schema_error(value, schema, path: str = "$"):
                     f"{confidential.redact_value(value)!r}")
         return None
 
+    # The `nullable` early return comes BEFORE `enum` and `oneOf`: `Opt[V]`
+    # renders as `{**inner, "nullable": true}`, so for a named variant `V` the
+    # flag rides on the union schema itself (`{"oneOf": [...], "nullable":
+    # true}`). Checked after the arms, a null value matches no arm and is
+    # refused before the flag is ever reached, so a `validated` emission whose
+    # response has an `Opt[V]` member could never answer None for it — while
+    # `decode R from v` (#3611) accepts the same document. `None` is a value
+    # of `Opt[T]` whatever `T` renders as, so the flag decides first. (The
+    # null-ambiguous `Opt`s — `Opt[Unit]`, `Opt[Opt[T]]` — never reach here,
+    # refused by `fully_expressible` at the gate.)
+    if schema.get("nullable") and value is None:
+        return None
+
     if "enum" in schema:
         if value not in schema["enum"]:
             return (f"{path}: {confidential.redact_value(value)!r} is not one "
@@ -355,9 +373,6 @@ def _json_schema_error(value, schema, path: str = "$"):
             return (f"{path}: value matches no arm of the union "
                     f"(a well-formed value names exactly one constructor)")
         return f"{path}: value is ambiguous, matching {len(matches)} union arms"
-
-    if schema.get("nullable") and value is None:
-        return None
 
     json_type = schema.get("type")
     if json_type is not None and not _json_type_ok(value, json_type):
@@ -2790,6 +2805,8 @@ async def _revl_branch(thunk: Callable[[], Any]) -> _RevlBranchResult:
     The sink is pushed inside this coroutine, which `gather` runs as its own Task
     with a copied context, so the push is task-local and sibling branches never
     see each other's buffer."""
+    import asyncio  # noqa: PLC0415 - only a parallel group needs it
+
     buffer: list = []
     token = _revl_record_sinks.set(_revl_record_sinks.get() + (buffer,))
     try:
@@ -2817,6 +2834,8 @@ async def _revl_parallel(thunks) -> list:
     thunks = list(thunks)
     if not thunks:
         return []
+    import asyncio  # noqa: PLC0415 - only a parallel group needs it
+
     return list(await asyncio.gather(*(_revl_branch(t) for t in thunks)))
 
 
@@ -8190,6 +8209,8 @@ class Subscription:
     async def _park(self) -> None:
         """Suspend until something the ladder reads may have changed."""
         if self._wake is None:
+            import asyncio  # noqa: PLC0415 - only a parked consumer needs it
+
             self._wake = asyncio.Event()
         if self._ctx is None:
             # no owner means withdrawal cannot happen, so nothing needs polling:
@@ -8763,6 +8784,8 @@ async def pump_clock_from_wall(stop: "asyncio.Event", poll_s: float = 0.02) -> N
     the wall-ms elapsed since the anchor minus what the clock already holds,
     so a timer fires on its tick (`next_due`), not on a fixed slice.
     """
+    import asyncio  # noqa: PLC0415 - only the pump needs it
+
     anchor = time.monotonic()
     while not stop.is_set():
         elapsed_ms = _wall_elapsed_ms(anchor)

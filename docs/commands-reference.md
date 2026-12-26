@@ -3281,6 +3281,12 @@ The ts,
 rust, go, java and wasm tiers have no validator body, so emitting a composition
 that composes `stdlib/auth.rvl` for them is refused at compile time.
 
+An address the face or the operator listener cannot bind (the port is in use or
+needs privileges, the host is not this machine's or does not resolve), and TLS
+files that cannot be loaded, are one `error:` line naming the address and port or
+the files, and exit 1. Nothing was served by then, so the composition is rolled
+back as after a failed activation: its undos and compensations run (issue #4184).
+
 - `FILES` (required).
 - One transport (mutually exclusive; required):
   - `--mcp` - serve over the MCP stdio protocol. Every provided operation that

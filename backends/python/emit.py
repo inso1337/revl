@@ -1464,6 +1464,9 @@ _CHAIN_FLAT_MIN = 16
 _CHAIN_KIND = "chain"
 # A comparison is never the last step of a chain: see `_flatten_chains`.
 _CHAIN_COMPARISONS = frozenset({"==", "===", "!=", "!==", "<", ">", "<=", ">="})
+# The keys a step keeps. Any other key on a `bin` node says something about the
+# whole value (`widen`, `interp_type`), so it moves to the `chain` node.
+_CHAIN_STEP_KEYS = frozenset({"kind", "op", "operands"})
 # The running value of a chain being rendered, in the `_revl*` namespace the
 # emitter reserves (`_EMITTER_TEMP_RE`).
 _CHAIN_TMP = "_revl_cv"
@@ -1501,8 +1504,8 @@ def _flatten_chains(node):
         return tuple(out) if isinstance(node, tuple) else out
     if not isinstance(node, dict):
         return node
-    # The head may carry the `widen` marker (the whole chain is converted to
-    # Float); it moves to the `chain` node, which `_expr` converts the same way.
+    # What the head says of its whole value (`widen`, the template operand's
+    # `interp_type`) moves to the `chain` node, which stands where it stood.
     if _chainable(node, head=True):
         steps = [node]
         left = node.get("left")
@@ -1517,17 +1520,16 @@ def _flatten_chains(node):
                 # left: `assert <long sum> == n` reads its two operands off that
                 # node (`_emit_assert`) to say what each side was.
                 head = steps.pop()
-            widen = steps[-1].get("widen")
             chain = {
+                **{k: v for k, v in steps[-1].items()
+                   if k not in _CHAIN_STEP_KEYS and k not in ("left", "right")},
                 "kind": _CHAIN_KIND,
                 "leaf": _flatten_chains(left),
                 "steps": [
-                    {**{k: v for k, v in step.items() if k not in ("left", "widen")},
+                    {**{k: v for k, v in step.items() if k in _CHAIN_STEP_KEYS},
                      "right": _flatten_chains(step.get("right"))}
                     for step in steps],
             }
-            if widen:
-                chain["widen"] = widen
             if head is None:
                 return chain
             return {**head, "left": chain, "right": _flatten_chains(head.get("right"))}

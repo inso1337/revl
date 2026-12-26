@@ -154,7 +154,7 @@ private static final java.util.List<String> revlSecretValues = new java.util.Arr
 //
 // The match in revlRedactText is EXACT, and the text it runs over has already
 // been RENDERED. A value that holds a quote, a backslash or a newline comes
-// back ESCAPED from every encoder this tier has: `PlacementRunner.render`
+// back ESCAPED from every encoder this tier has: `SeamCodec.render`
 // routes a container through `Json.write`, whose `esc` rewrites exactly those
 // characters before any `revlRedactText` sees the line, and the seam wire
 // escapes the same way. The raw bytes then match nothing, so a `Secret[Str]`
@@ -163,7 +163,7 @@ private static final java.util.List<String> revlSecretValues = new java.util.Arr
 // quote was scrubbed everywhere. Registering the encoder's body closes that:
 // two faces of one value, longest first like every other needle.
 //
-// The escape set is kept in step with `PlacementRunner.Json.esc` BY HAND,
+// The escape set is kept in step with `Estop.Json.esc` BY HAND,
 // because that encoder lives in the runner and this block is emitted into the
 // program, which cannot reach it. Same two faces the py tier's
 // `confidential._renderings` registers (raw + json body); the py tier's third
