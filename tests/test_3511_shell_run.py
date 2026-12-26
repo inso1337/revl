@@ -178,7 +178,7 @@ def test_run_all_keeps_the_order_asked_and_the_width(host_factory, tmp_path):
             _cmd(["sh", "-c", probe.format(0.1, "d")])]
     got = host.call("run_all", cmds, 2)
     assert [r.value["out"] for r in got] == ["a\n", "b\n", "c\n", "d\n"]
-    counts = [int(n) for n in (tmp_path / "counts").read_text().split()]
+    counts = [int(n) for n in (tmp_path / "counts").read_text(encoding="utf-8").split()]
     assert max(counts) == 2, counts
 
 
@@ -306,7 +306,7 @@ def test_revl_run_reports_a_child_left_at_teardown_then_reaps_it(tmp_path):
          str(SHELL)],
         input="leave.go()\n", capture_output=True, text=True, cwd=tmp_path, timeout=120,
         env={**os.environ, "PYTHONPATH": str(ROOT / "src")})
-    pgid = int((tmp_path / "pgid").read_text().split()[0])
+    pgid = int((tmp_path / "pgid").read_text(encoding="utf-8").split()[0])
     lines = [line for line in done.stdout.splitlines() if "children" in line]
     assert len(lines) == 1, done.stdout[-2000:]
     assert "FAIL" in lines[0] and f"process group {pgid}" in lines[0]

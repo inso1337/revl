@@ -54,15 +54,19 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fnmatch
 import hashlib
 import importlib.util
-import io
+import json
 import os
 import re
 import subprocess
 import sys
-import tokenize
+from collections import Counter
 from pathlib import Path
+
+# Committed data, kept out of this file so a new row is not a new host line.
+_REGISTRY = json.loads((Path(__file__).resolve().parent / "selfhost_oracle_tests.json").read_text(encoding="utf-8"))
 
 # Every backend tier that has a checked-in emitter / golden tree.
 BACKEND_TIERS = ("python", "go", "rust", "wasm", "java", "typescript")
@@ -96,156 +100,7 @@ DOCUMENTED_CORE = (
 # constant. A change under `bench/` selects exactly these instead of the FULL
 # gate. Kept honest by tests/test_affected_tests.py, which recomputes the set
 # from the tree and fails if this tuple has drifted.
-BENCH_DEPENDENT_TESTS = (
-    # Censuses the whole tree's `.rvl` files to cost issue #1265's
-    # refuse-bare-`emission` arm, and most of that census is recorded model
-    # output under `bench/results/`, so a bench change must re-run it.
-    "tests/test_1265_undeclared_emission_boundary.py",
-    # The guard below is itself bench-dependent: it validates this very
-    # mapping, so a bench change must re-run it.
-    "tests/test_affected_tests.py",
-    "tests/test_admission_latency.py",
-    # Issue #2859: the answer ledger's committed table is
-    # `bench/results/answer-ledger.md`, and the module checks that the
-    # committed table reproduces, so a bench change must re-run it.
-    "tests/test_answer_ledger_2859.py",
-    # Issue #2847: the shape A/B's committed table is
-    # `bench/results/shape-ab.md`, replayed over the corpus under
-    # `bench/results/`, so a bench change must re-run it.
-    "tests/test_shape_ab_2847.py",
-    # Issue #2621: reads the tracked drivers and their manifest under
-    # bench/agentic/, and pins their hashes and docstring identity, so a bench
-    # change must re-run it.
-    "tests/test_bench_agentic_drivers.py",
-    # The run comparison protocol: imports `bench/compare_runs.py` and
-    # `bench/compare_sweep.py` by path and checks their exit codes and report
-    # lines on synthetic fixture records (it does not re-derive the committed
-    # receipt's figures), so a bench change can change its verdict.
-    "tests/test_bench_compare_runs.py",
-    # Drives bench/run.py's attempt loop with the mock runner and checks that
-    # the compiler's verified edits are applied before the model is re-asked.
-    "tests/test_bench_autofix.py",
-    # Issue #1800: drives bench/rescore.py's and bench/run.py's compiler
-    # loaders and checks they leave one `revl` in the process.
-    "tests/test_bench_compiler_reload_keeps_one_revl.py",
-    # Issue #1702: checks the blast-radius task set, its expected states, its
-    # TypeScript renderings and its scorer, all under bench/blast_radius/.
-    "tests/test_blast_radius_bench.py",
-    # Issue #2755: reads the program family specs in bench/specs.json and
-    # checks bench/run.py runs them unchanged.
-    "tests/test_bench_declarations_2755.py",
-    # Issue #2755: checks bench/rescore.py's declaration column against the
-    # committed bench/results/mock-declarations corpus.
-    "tests/test_bench_rescore_declarations_2755.py",
-    # Issue #2736: loads `bench/saga_defects/run.py` by path, checks the
-    # corpus data and the refusal codes, and (in the slow lane) re-measures
-    # every row against the committed table.
-    "tests/test_saga_defect_corpus_2736.py",
-    # Issue #2736, second slice: loads `bench/saga_defects/run_temporal.py`,
-    # derives every Temporal port, and checks the committed Temporal results
-    # against the corpus data and the revl results.
-    "tests/test_saga_defect_temporal_2736.py",
-    # Issues #2195 / #2197: loads `bench/admission_latency.py` by path and runs
-    # its scenario against the compile hot path.
-    "tests/test_compile_hot_path_2195_2197.py",
-    # Issue #1462: runs `bench/structured_output_bench.py` against a fake
-    # server.
-    "tests/test_constrained_decoding_1462.py",
-    # Issue #2709, second slice: loads `bench/cross_tier_kernels/harness.py`,
-    # emits its kernels and pins the checksums the cross-tier table gates on.
-    "tests/test_cross_tier_kernels_2709.py",
-    "tests/test_demand_ranking.py",
-    # Issue #2709: measures a host extern call on the Python tier by running
-    # `bench/extern_call_cost.py`'s arms, so a bench change must re-run it.
-    "tests/test_extern_call_cost_2709.py",
-    # FRAMEWORK-BENCH-1. It reads `bench/hosts.json` and the committed report,
-    # survey and injection artifacts, and it is the gate that catches a
-    # committed artifact drifting from the ledgers it was recomputed from, so a
-    # bench change has to re-run it.
-    "tests/test_framework_bench.py",
-    # Issue #2124 / CodeQL alert 87: drives `bench/framework_unload_survey.py`'s
-    # tar and zip extraction guards with crafted members, so a bench change to
-    # that module can change its verdict.
-    "tests/test_framework_unload_survey_tarslip.py",
-    "tests/test_inprocess_gate.py",
-    "tests/test_inprocess_gate_rust.py",
-    # Indexes every tracked `.rvl` outside `bench/results/` for its
-    # `// expected error:` blocks (issue #1745), bench's own sources included,
-    # so a bench change can change its verdict.
-    "tests/test_knowledge_index_1745.py",
-    # Issue #1829: the bare-name guard walks every importable `.py` in the
-    # repository, `bench/` included (five `bench/**/run.py` files are why it
-    # exists), so a new or renamed bench module can change its verdict.
-    "tests/test_load_by_path_is_the_only_by_path_loader.py",
-    # Issue #2748, whose module #2764 landed: its README test reads
-    # `bench/results/admission-latency.md` and checks README.md quotes the
-    # committed median, so a bench change to that artifact can change its verdict.
-    "tests/test_mcp_admission_walkthrough_2748.py",
-    "tests/test_mcp_edit.py",
-    # Issue #2939: imports `bench/mcp_response_size.py` by path and pins the
-    # per-verb response-size ceilings recorded from it, so a bench change must
-    # re-run it.
-    "tests/test_mcp_response_size.py",
-    "tests/test_mcp_ship.py",
-    # Issue #1461: loads `bench/run.py` by path and checks that the bench
-    # endpoint clients send through the runtime adapters.
-    "tests/test_model_providers_1461.py",
-    "tests/test_rescore_no_self_score.py",
-    # Does not READ bench. Its synthetic tree mirrors the real suffix
-    # collision between `backends/typescript/runtime.ts` and
-    # `bench/codegen/typescript/runtime.ts`, which is the ambiguity the
-    # roadmap's abbreviated `typescript/runtime.ts` citations depend on
-    # resolving. Declared because the guard below is mention-based, and
-    # over-selecting is the safe direction for this gate.
-    "tests/test_roadmap_claims_gate.py",
-    # Does not READ bench. Its diff-filter test (issue #1572) names a
-    # `bench/results/...` path as one the census does NOT read, since `bench`
-    # is outside the census's corpus directories. Declared for the same reason
-    # as the entry above: the guard below is mention-based, and over-selecting
-    # is the safe direction.
-    "tests/test_census_artifact.py",
-    # Does not READ bench. Issue #1784's regenerator leaves `bench/results/`
-    # conflicts alone unless asked, and its tests build a synthetic
-    # `bench/results/` inside a throwaway repository to prove it. Declared
-    # because the guard below is mention-based.
-    "tests/test_regen_generated.py",
-    # Issue #1817: pins that a bench/ change runs the six backend jobs, because
-    # backends/typescript runs a bench script. A bench change re-runs it.
-    "tests/test_ci_backend_gate.py",
-    # The self-host capstone oracle pins four `bench/results/…` candidate
-    # documents as members of the emit_java corpus (roadmap item 146 gap 2's
-    # located-gap ratchet), so a bench change must re-run it.
-    "tests/test_selfhost_compile.py",
-    # Issue #106: the go oracle's combined-path CORPUS names
-    # `bench/codegen/java/cases/interp_format/case.rvl` and three
-    # `bench/results/...` attempts (the audit-logger, replicator and
-    # billing-ledger tasks) as byte-agreement documents, and builds each one
-    # against stc-go, so a bench change must re-run it.
-    "tests/test_selfhost_emit_go.py",
-    # Drives the codegen-perf harness (bench/codegen/python/run.py) to gate the
-    # roadmap-436 / issue-71 python-emitter findings, so a bench change re-runs it.
-    "tests/test_71_codegen_perf_findings.py",
-    # Reads the rust codegen-perf audit (bench/codegen/rust/) that gates the
-    # roadmap-116 rust-emitter findings, so a bench change must re-run it.
-    "tests/test_116_rust_perf_accepted.py",
-    # These self-host emit oracles read real bench corpus programs
-    # (bench/results/... and bench/codegen/...) as additional emit witnesses,
-    # so a bench change must re-run them.
-    "tests/test_selfhost_emit_java.py",
-    "tests/test_selfhost_emit_py.py",
-    "tests/test_selfhost_emit_ts.py",
-    "tests/test_tokens_to_green.py",
-    # Scans EVERY `.rvl` in the repository, `bench/` included — 485 of the 1,035
-    # files it reads live there — so a bench change must re-run it. It also
-    # names `bench/results/...` explicitly: three model outputs under it do not
-    # lex, and they are the only exercise the gate's unlexable-file fallback
-    # gets.
-    "tests/test_no_embedded_frontend_document_1120.py",
-    # Issue #2872: pins the smoke lane's push `paths:` filter, which names
-    # three `bench/` documents the smoke corpora read, and derives that set
-    # from the tree, so a bench change must re-run it.
-    "tests/test_workflow_path_filters_2872.py",
-)
+BENCH_DEPENDENT_TESTS = tuple(_REGISTRY["bench_dependent_tests"])
 
 # Self-host oracle tests, keyed by the selfhost/<stem>.rvl file they check.
 # selfhost/*.rvl is revl SOURCE compiled by the reference compiler INSIDE these
@@ -265,50 +120,7 @@ BENCH_DEPENDENT_TESTS = (
 # tests/test_affected_tests.py recomputes the key set from selfhost/*.rvl on disk
 # and checks every mapped test exists, so a new self-host file (or a renamed
 # oracle) cannot silently fall back to the unmapped FULL gate this rule replaced.
-SELFHOST_ORACLE_TESTS = {
-    "audit_bounds": ("tests/test_selfhost_audit_bounds.py",),
-    "checker": ("tests/test_selfhost_checker.py",),
-    "compile": ("tests/test_selfhost_compile.py",),
-    # The codec half of `decode`/`encode` emission (issue #3611), `use`d by
-    # emit_py.rvl and emit_ts.rvl; both oracles cover it.
-    "emit_codec": ("tests/test_selfhost_emit_py.py", "tests/test_selfhost_emit_ts.py"),
-    "emit_go": ("tests/test_selfhost_emit_go.py",),
-    # The Go emitter is split across files (issue #3098); one oracle covers all.
-    "emit_go_comp": ("tests/test_selfhost_emit_go.py",),
-    "emit_go_core": ("tests/test_selfhost_emit_go.py",),
-    "emit_go_module": ("tests/test_selfhost_emit_go.py",),
-    "emit_java": ("tests/test_selfhost_emit_java.py",),
-    "emit_py": ("tests/test_selfhost_emit_py.py",),
-    # The Python emitter is split across files (issue #3622); one oracle covers all.
-    "emit_py_core": ("tests/test_selfhost_emit_py.py",),
-    "emit_rust": ("tests/test_selfhost_emit_rust.py",),
-    # The Rust emitter is split across files (issue #3621); one oracle covers all.
-    "emit_rust_core": ("tests/test_selfhost_emit_rust.py",),
-    # The helpers the go, py, rust and ts siblings share; every one of their oracles.
-    "emit_shared": ("tests/test_selfhost_emit_go.py", "tests/test_selfhost_emit_py.py",
-                    "tests/test_selfhost_emit_rust.py", "tests/test_selfhost_emit_ts.py"),
-    "emit_ts": ("tests/test_selfhost_emit_ts.py",),
-    # The TypeScript emitter is split across files (issue #3777); one oracle covers all.
-    "emit_ts_core": ("tests/test_selfhost_emit_ts.py",),
-    "emit_ts_temporal": ("tests/test_selfhost_emit_ts_temporal.py",),
-    "emit_wasm": ("tests/test_selfhost_emit_wasm.py",),
-    # The canonical-ABI component target (backends/wasm/canonical.py's twin).
-    "emit_wasm_canonical": ("tests/test_selfhost_emit_wasm_canonical.py",),
-    "lexer": ("tests/test_selfhost_lexer.py",),
-    # tests/test_oracle_construct_reach.py rides with lower.rvl because the
-    # `gate_census` row of tools/oracle_construct_reach.py RUNS `admit_src`
-    # over the census corpus and reports the guarantee families no document
-    # draws (issue #1215). A refusal this file stops issuing is a construct
-    # that becomes unreached, which is the ratchet's RED — and the dependents
-    # walk below carries the same selection to lexer/parser/types.rvl, the
-    # rest of `admit_src`'s `use` closure.
-    "lower": ("tests/test_selfhost_lower_ir.py",
-              "tests/test_oracle_construct_reach.py"),
-    "parser": ("tests/test_selfhost_parser.py",),
-    "schema": ("tests/test_selfhost_schema.py",),
-    "types": ("tests/test_selfhost_types.py",),
-    "unit_cache": ("tests/test_selfhost_unit_cache.py",),
-}
+SELFHOST_ORACLE_TESTS = {k: tuple(v) for k, v in _REGISTRY["selfhost_oracle_tests"].items()}
 
 # The item-429 line-coverage gate re-runs on ANY self-host source change (it
 # asserts every self-host line stays exercised), so it is added on top of the
@@ -340,6 +152,28 @@ SELFHOST_ALWAYS = (
 # cannot touch Python cannot add the call. A documentation-only diff keeps its
 # exact cost bound and does not pay for the walk.
 OPEN_ENCODING_GUARD = "tests/test_open_encoding_guard.py"
+
+# One file whose covering tests no naming rule finds: a rule that names them, and
+# says why, in the registry.
+_FILE_RULE_KEYS = {"files", "tests", "test_prefixes", "gates", "reason", "why"}
+
+
+def _file_rules(rows: list[dict]) -> dict[str, dict]:
+    """`{file: its rule}`. A rule with a key this tool does not read, or without
+    files or tests, is refused: it would select nothing and say nothing."""
+    for number, row in enumerate(rows, 1):
+        wrong = [f"unknown key `{key}`" for key in sorted(row.keys() - _FILE_RULE_KEYS)]
+        if not row.get("files"):
+            wrong.append("missing key `files`")
+        if not (row.get("tests") or row.get("test_prefixes")):
+            wrong.append("missing key `tests` (or `test_prefixes`)")
+        if wrong:
+            raise ValueError(f"tools/selfhost_oracle_tests.json: file_rules row {number} "
+                             f"({', '.join(row.get('files', ())) or 'no files'}): {', '.join(wrong)}")
+    return {f: row for row in rows for f in row["files"]}
+
+
+FILE_RULES = _file_rules(_REGISTRY["file_rules"])
 
 # Which self-host emitter port mirrors a backend tier's REFERENCE emitter:
 # `backends/<package>/emit.py` is what `selfhost/emit_<stem>.rvl` is held
@@ -594,12 +428,10 @@ def census_module():
     its `ROOT` from where it lives, so it can answer for the tree it is in and
     no other."""
     if "module" not in _CENSUS_MODULE:
-        path = (Path(__file__).resolve().parents[1]
-                / "tools" / "census_artifact.py")
         module = None
         try:
             spec = importlib.util.spec_from_file_location(
-                "revl_census_selector", path)
+                "revl_census_selector", Path(__file__).with_name("census_artifact.py"))
             module = importlib.util.module_from_spec(spec)
             sys.modules[spec.name] = module
             spec.loader.exec_module(module)
@@ -1264,9 +1096,9 @@ def compile_reachable(root: Path):
       walk of `src/revl`. So such a module gets an edge to every `revl.*`
       module that ANY `backends/**/*.py` file imports. These are edges, not
       roots: a backend file runs only when something on the graph loads it.
-      No `src/revl` module is itself loaded that way (checked: every
-      `spec_from_file_location` / `import_module` under src/revl targets a
-      `backends/` file or a backend runtime module).
+      A call that names modules of the package gets those instead, under any
+      name the loader is given, and one whose name cannot be read gets every
+      module the file spells, or all of them (`_loaded_by_source`, #4255).
 
     What it gives up compared with a module-granular graph is nothing: a
     module that no chain of imports names cannot execute during compilation.
@@ -1389,30 +1221,217 @@ def _module_edges(mods: dict[str, Path], module: str, tree: ast.AST) -> set[str]
     return out
 
 
-#: A module that loads code by path or by name, or executes source it was
-#: handed (see `compile_reachable`). The regex is a prefilter; `_loads_code`
-#: confirms a hit on the token stream, so a mention in a comment or a string
-#: (`emit sh.exec(...)` in lower.py's prose) is not a call.
-_LOADS_CODE = re.compile(
-    r"spec_from_file_location\(|import_module\(|__import__\(|\bexec\(")
-_LOADER_CALLS = frozenset({"spec_from_file_location", "import_module",
-                           "__import__", "exec"})
+#: The calls that run code no import statement names (issue #4255), and what
+#: their target argument is: a dotted module "name", or a "path" (or source).
+_LOADER_CALLS = {"import_module": "name", "__import__": "name", "run_module": "name",
+                 "importorskip": "name", "spec_from_file_location": "path",
+                 "SourceFileLoader": "path", "run_path": "path", "exec": "path"}
+_LOADS_CODE = re.compile(r"\b(?:" + "|".join(_LOADER_CALLS).replace("|exec", r")\b|\bexec\("))
 
 
-def _loads_code(text: str) -> bool:
-    """Whether `text` calls one of `_LOADER_CALLS`: a NAME token for it
-    directly followed by `(`. Undecidable text counts as a call."""
-    if not _LOADS_CODE.search(text):
-        return False
-    try:
-        tokens = [t for t in tokenize.generate_tokens(io.StringIO(text).readline)
-                  if t.type not in (tokenize.NL, tokenize.NEWLINE, tokenize.INDENT,
-                                    tokenize.DEDENT, tokenize.COMMENT)]
-    except (tokenize.TokenError, IndentationError, SyntaxError):
-        return True
-    return any(t.type == tokenize.NAME and t.string in _LOADER_CALLS
-               and nxt.type == tokenize.OP and nxt.string == "("
-               for t, nxt in zip(tokens, tokens[1:]))
+def _pattern(node: ast.AST | None, env: dict[str, str]) -> str:
+    """The string or path `node` spells, with `*` for each part it computes.
+    `env` holds what the names of the file stand for, `__name__` included."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name):
+        return env.get(node.id, "*")
+    if isinstance(node, ast.JoinedStr):
+        return "".join(_pattern(v, env) for v in node.values)
+    if isinstance(node, ast.FormattedValue):
+        return _pattern(node.value, env)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Div)):
+        slash = "/" if isinstance(node.op, ast.Div) else ""
+        return _pattern(node.left, env) + slash + _pattern(node.right, env)
+    if isinstance(node, ast.Call):  # `str(p)`, `p.with_name("x.py")`, `p.resolve()`
+        inner = node.args[-1] if node.args else getattr(node.func, "value", None)
+        return "*/" + _pattern(inner, env)
+    return "*"
+
+
+class _Loads:
+    """What the loader calls of one file can run, read from its syntax tree.
+
+    `spelled`: every string and path the file builds.
+    `names`: the modules its by-name calls spell. `*` alone is an unknown one,
+    and `*argument` one that the enclosing function is given.
+    `paths`: the files its by-path calls spell, or all of `spelled` when one of
+    them computes the file name. Empty when no call loads a path.
+    `wrappers`: its functions that call a loader, and its aliases of one. A file
+    that imports one calls the loader through it, so `extra` adds them there.
+    An alias (`import ... as`, `x = import_module`) is the loader itself, and a
+    loader passed as a value is a call with an unknown target."""
+
+    def __init__(self, text: str, me: str = "*", extra: dict[str, str] | None = None):
+        loaders = {**_LOADER_CALLS, **(extra or {})}
+        found: dict[type, list] = {}
+        for node in ast.walk(ast.parse(text)):
+            found.setdefault(type(node), []).append(node)
+
+        def every(*types):
+            return [n for t in types for n in found.get(t, ())]
+
+        # A name bound once, by an assignment, stands for what it was given.
+        names, assigns = every(ast.Name), every(ast.Assign, ast.AnnAssign)
+        binds = Counter([a.arg for a in every(ast.arg)]
+                        + [n.id for n in names if isinstance(n.ctx, ast.Store)])
+        assigned = {t.id: n.value for n in assigns
+                    for t in getattr(n, "targets", None) or [n.target]
+                    if isinstance(t, ast.Name) and binds[t.id] == 1}
+        env = {"__name__": me}
+        for name, value in sorted(assigned.items(), key=lambda i: getattr(i[1], "lineno", 0)):
+            env[name] = _pattern(value, env)
+        self.spelled = {"*"} | {_pattern(n, env)
+                                for n in every(ast.Constant, ast.JoinedStr, ast.BinOp)}
+        self.names: set[str] = set()
+        self.paths: set[str] = set()
+
+        def kind(node: ast.AST) -> str | None:
+            if isinstance(node, ast.Attribute):
+                return loaders.get(node.attr) if node.attr != "exec" else None
+            if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "getattr":
+                return loaders.get(_pattern(node.args[1], env)) if node.args[1:] else None
+            return loaders.get(node.id) if isinstance(node, ast.Name) else None
+
+        hits: dict[int, str | None] = {}
+        for _ in range(3):  # an alias of an alias
+            for n in every(ast.ImportFrom):
+                loaders.update({a.asname: loaders[a.name] for a in n.names
+                                if a.asname and a.name in loaders})
+            for n in assigns:
+                if kind(n.value):
+                    hits[id(n.value)] = None
+                    loaders.update({getattr(t, "id", getattr(t, "attr", "")): kind(n.value)
+                                    for t in getattr(n, "targets", None) or [n.target]})
+        bound = self._bounds(every(ast.For, ast.If), assigned)
+        params = {a.arg for a in every(ast.arg)}
+        for n in every(ast.Call):
+            if kind(n.func):
+                hits[id(n.func)], hits[id(n)] = None, kind(n.func)
+                if kind(n.func) == "name":
+                    self._add_name(n, env, bound.get(id(n), {}), params,
+                                   getattr(n.func, "id", "") in (extra or {}))
+                else:
+                    given = [_pattern(a, env) for a in n.args + [k.value for k in n.keywords]]
+                    self.paths |= {p for p in given if re.search(r"(^|/)\w+\.py$", p)
+                                   } or self.spelled
+        for n in names + every(ast.Attribute):
+            if isinstance(n.ctx, ast.Load) and hits.setdefault(id(n), kind(n)):
+                self.names |= {"*"} if hits[id(n)] == "name" else set()
+                self.paths |= self.spelled if hits[id(n)] == "path" else set()
+        hits = {i: k for i, k in hits.items() if k}
+        self.wrappers = {n: k for n, k in loaders.items() if n and n not in _LOADER_CALLS}
+        self.wrappers |= {n.name: min(inner) for n in every(ast.FunctionDef, ast.AsyncFunctionDef)
+                          if (inner := {hits[id(m)] for m in ast.walk(n) if id(m) in hits})}
+
+    @staticmethod
+    def _bounds(blocks: list, assigned: dict[str, ast.AST]) -> dict[int, dict[str, set[str]]]:
+        """`{node: {name: strings}}` inside `if name in CLOSED:` and
+        `for name in CLOSED:`, CLOSED being a literal collection of this file."""
+        bound: dict[int, dict[str, set[str]]] = {}
+        for n in blocks:
+            name, closed = getattr(n, "target", None), getattr(n, "iter", None)
+            if isinstance(getattr(n, "test", None), ast.Compare) and isinstance(n.test.ops[0], ast.In):
+                name, closed = n.test.left, n.test.comparators[0]
+            closed = assigned.get(getattr(closed, "id", ""), closed)
+            closed = closed.args[0] if isinstance(closed, ast.Call) and closed.args else closed
+            values = {getattr(e, "value", None) for e in getattr(closed, "elts", [])}
+            if isinstance(name, ast.Name) and values and all(isinstance(v, str) for v in values):
+                for inner in (c for stmt in n.body for c in ast.walk(stmt)):
+                    bound.setdefault(id(inner), {})[name.id] = values
+        return bound
+
+    def _add_name(self, call: ast.Call, env: dict[str, str], bound: dict[str, set[str]],
+                  params: set[str], wrapper: bool) -> None:
+        """Record the target of a by-name call: its first argument, or every
+        argument of a wrapper, whose parameter order is not known here."""
+        keywords = {k.arg: k.value for k in call.keywords}
+        given = call.args + list(keywords.values()) if wrapper else (
+            call.args[:1] or [v for k, v in keywords.items() if k in ("name", "modname", "mod_name")])
+        fromlist = keywords.get("fromlist") or (call.args[3:4] or [None])[0]
+        for node in given or [None]:
+            name = _pattern(node, env)
+            computed = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)} if node else set()
+            found = {"*argument" if name == "*" and computed and computed <= params else name}
+            if len(computed - env.keys()) == 1 and computed & bound.keys():
+                found = {name.replace("*", v) for v in bound[min(computed & bound.keys())]}
+            elif fromlist is not None:
+                found |= {f"{name}.{_pattern(e, env)}" for e in getattr(fromlist, "elts", [None])}
+            self.names |= found | {  # `run_module` runs the `__main__` of a package
+                f"{n}.__main__" for n in found if n[0:1] != "*"}
+
+
+def _named_modules(mods: dict[str, Path], name: str) -> set[str] | None:
+    """The `src/revl` modules a loader's `name` can be, or None when nothing in
+    it says which module it is. A relative name matches in every package."""
+    if name.startswith("*"):
+        return None
+    if name.startswith("."):
+        name = "*." + name.lstrip(".")
+    if "*" in name:
+        found = {m for m in mods if fnmatch.fnmatchcase("revl." + m, name)
+                 or fnmatch.fnmatchcase("revl." + m, name + ".__init__")}
+    elif name == "revl" or name.startswith("revl."):
+        dotted = name[len("revl."):] or "__init__"
+        found = {_resolve_module(mods, dotted) or dotted}
+    else:
+        found = set()
+    return set().union(*(_with_parents(mods, m) for m in found)) & mods.keys()
+
+
+def _modules_loaded(mods: dict[str, Path], loads: _Loads) -> set[str]:
+    """The `src/revl` modules the by-name calls of a file can run. A name that a
+    function is given is one the file spells (`_deferred` in `revl.__main__`, a
+    parametrized test); an unknown one, or one it does not spell, is any module."""
+    spelled = set().union(*(_named_modules(mods, s + "*" * s.endswith(".")) for s in loads.spelled
+                            if re.fullmatch(r"revl\.[\w.*]*|(\.\w+)+", s)))
+    out: set[str] = set()
+    for name in loads.names:
+        named = _named_modules(mods, name)
+        out |= (name == "*argument" and spelled or set(mods)) if named is None else named
+    return out
+
+
+_PYTHON_FILES_CACHE: dict[Path, dict[str, list[str]]] = {}
+
+
+def _python_files(root: Path) -> dict[str, list[str]]:
+    """Every python file of the tree, by file name."""
+    if root not in _PYTHON_FILES_CACHE:
+        out: dict[str, list[str]] = {}
+        for top, dirs, names in os.walk(root):
+            dirs[:] = [d for d in dirs if d[0] != "." and d not in ("node_modules", "target")]
+            rel = Path(top).relative_to(root)
+            for name in names:
+                if name.endswith(".py"):
+                    out.setdefault(name, []).append((rel / name).as_posix())
+        _PYTHON_FILES_CACHE[root] = out
+    return _PYTHON_FILES_CACHE[root]
+
+
+def _spelled_files(root: Path, spelled: set[str]) -> set[str]:
+    """The python files of the tree that a path in `spelled` can be. A computed
+    part of a file name is one of the words in `spelled` when one of them fits,
+    and anything otherwise, unless the directory is computed too."""
+    files = _python_files(root)
+    words = {w for s in spelled for w in [s.removesuffix(".py")] if w.isidentifier()}
+    out: set[str] = set()
+    for path in spelled:
+        path = re.sub(r"%\w|\{.*?\}", "*", path.rsplit("../", 1)[-1]).lstrip("*./")
+        name = path.rsplit("/", 1)[-1]
+        if path == "py":
+            names = {w + ".py" for w in words} & files.keys()
+        elif not name.endswith(".py") or "\n" in path:
+            continue
+        elif "*" in name:
+            parts = re.compile(r"(\w*)".join(map(re.escape, re.split(r"\*+", name))))
+            every = {n: set(m.groups()) for n in files if (m := parts.fullmatch(n))}
+            names = {n for n, holes in every.items() if holes <= words} or set(every)
+        else:
+            names = {name} & files.keys()
+        out |= {f for n in names for f in files[n]
+                if path == "py" or fnmatch.fnmatchcase("/" + f, "*/" + path)}
+    return out
 
 
 def _backend_imports(root: Path, mods: dict[str, Path]) -> set[str]:
@@ -1424,6 +1443,16 @@ def _backend_imports(root: Path, mods: dict[str, Path]) -> set[str]:
         out |= _module_edges(mods, "__backend__",
                              _import_nodes(path.read_text(encoding="utf-8")))
     return out
+
+
+def _loaded_by_source(mods: dict[str, Path], module: str, text: str,
+                      backend: set[str]) -> set[str]:
+    """The modules the loader calls of one `src/revl` module can run: the ones
+    they name, and what `backends/**` imports unless every call names a module
+    of the package."""
+    loads = _Loads(text, ("revl." + module).removesuffix(".__init__"))
+    named = [_named_modules(mods, n) for n in loads.names if not n.endswith(".__main__")]
+    return _modules_loaded(mods, loads) | (backend if loads.paths or not all(named) else set())
 
 
 _GRAPH_CACHE: dict[Path, object] = {}
@@ -1449,8 +1478,8 @@ def _import_graph_uncached(root: Path) -> dict[str, set[str]] | None:
         for name, path in mods.items():
             text = path.read_text(encoding="utf-8")
             graph[name] = _module_edges(mods, name, _import_nodes(text))
-            if _loads_code(text):
-                graph[name] |= backend - {name}
+            if _LOADS_CODE.search(text):
+                graph[name] |= _loaded_by_source(mods, name, text, backend) - {name}
     except (OSError, SyntaxError, ValueError):
         return None
     return graph
@@ -1516,12 +1545,68 @@ def direct_importers_of(root: Path, module: str) -> set[str]:
     return {src for src, targets in graph.items() if module in targets}
 
 
+_WRAPPERS_CACHE: dict[Path, dict[str, str]] = {}
+_FIXTURES_CACHE: dict[Path, dict[str, str]] = {}
+
+
+def _with_fixtures(root: Path, text: str) -> str:
+    """`text` with the functions of `tests/conftest.py` it names, and what those
+    name in turn: a test that asks for a fixture runs its body."""
+    if root not in _FIXTURES_CACHE:
+        _FIXTURES_CACHE[root] = {
+            name: ast.unparse(n) for n in ast.parse(_read(root / "tests/conftest.py")).body
+            for name in [getattr(n, "name", "")] + [a.asname or a.name for a in getattr(n, "names", [])]
+            + [t.id for t in getattr(n, "targets", []) if isinstance(t, ast.Name)] if name}
+    left, new = _FIXTURES_CACHE[root], text
+    named = {n for n, source in left.items() if re.match(r"@|(async )?def ", source)}
+    while new:
+        named &= set(re.findall(r"\w+", new))
+        new = "\n".join(sorted({left[n] for n in named}))
+        text += "\n" + new
+        left = {n: source for n, source in left.items() if n not in named}
+        named = set(left)
+    return text
+
+
+def _file_edges(root: Path, mods: dict[str, Path], f: str) -> tuple[set[str], set[str]]:
+    """`(src/revl modules, python files)` that running the file `f` outside
+    `src/revl` executes directly, by import statement or by loader call."""
+    text = (root / f).read_text(encoding="utf-8")
+    if f.startswith("tests/") and f != "tests/conftest.py":
+        text = _with_fixtures(root, text)
+    nodes = _import_nodes(text)
+    modules = _module_edges(mods, "", nodes)
+    here = Path(f).parent
+    files = {p.as_posix() for n in nodes
+             for name in ([a.name for a in n.names] if isinstance(n, ast.Import) else [n.module or ""])
+             for p in [here / (name.replace(".", "/") + ".py")] if (root / p).is_file()}
+    helpers = [root / p for p in files if p.startswith("tests/")]
+    extra: dict[str, str] = {}
+    for p in helpers if f.startswith("tests/") else ():
+        if p not in _WRAPPERS_CACHE:
+            own = _read(p)
+            _WRAPPERS_CACHE[p] = _Loads(own).wrappers if _LOADS_CODE.search(own) else {}
+        extra.update({w: k for w, k in _WRAPPERS_CACHE[p].items() if re.search(rf"\b{w}\b", text)})
+    if not extra and not _LOADS_CODE.search(text):
+        return modules, files
+    loads = _Loads(text, extra=extra)
+    modules |= _modules_loaded(mods, loads)
+    for name in loads.names:
+        files |= _spelled_files(root, {"*/" + name.replace(".", "/") + ".py"})
+    if loads.paths:
+        # A path no file of the tree has is a program some backend emitted,
+        # which imports the py tier's modules.
+        files |= _spelled_files(root, loads.paths)
+        files |= {p.relative_to(root).as_posix() for p in (root / "backends/python").glob("*.py")}
+    return modules, files
+
+
 _TEST_IMPORT_CACHE: dict[Path, object] = {}
 
 
 def test_module_imports(root: Path) -> dict[str, set[str]] | None:
-    """`{test file: the src/revl modules its imports execute}`, or None when a
-    test cannot be read or parsed (the caller escalates).
+    """`{test file: the src/revl modules running it executes}`, or None when a
+    file cannot be read or parsed (the caller escalates).
 
     Issue #2962. The leaf arm must select a test that imports the changed
     module or any module whose imports reach it, directly or through a chain.
@@ -1530,7 +1615,8 @@ def test_module_imports(root: Path) -> dict[str, set[str]] | None:
     (`_import_nodes` + `_module_edges`): a lazy import inside a function body
     counts because the test may call it. Every module the import executes is
     recorded, so an import of `revl.mcp.session` also answers yes for `mcp`
-    and `mcp.__init__`.
+    and `mcp.__init__`. Issue #4255: a module or file the test loads by a call
+    counts like one it imports, and the files are followed in turn.
     """
     key = Path(root).resolve()
     if key not in _TEST_IMPORT_CACHE:
@@ -1538,11 +1624,25 @@ def test_module_imports(root: Path) -> dict[str, set[str]] | None:
         graph: dict[str, set[str]] | None = None
         if pkg.is_dir():
             mods = _module_index(pkg)
+            edges: dict[str, tuple[set[str], set[str]]] = {}
             graph = {}
             try:
                 for p in _test_files(root):
-                    graph[_node(p)] = _module_edges(
-                        mods, "", _import_nodes(p.read_text(encoding="utf-8")))
+                    modules: set[str] = set()
+                    seen, stack = set(), [_node(p)]
+                    while stack:
+                        f = stack.pop()
+                        if f in seen:
+                            continue
+                        seen.add(f)
+                        if f.startswith("src/revl/"):
+                            modules.add(module_of(f))
+                            continue
+                        if f not in edges:
+                            edges[f] = _file_edges(root, mods, f)
+                        modules |= edges[f][0]
+                        stack.extend(edges[f][1])
+                    graph[_node(p)] = modules
             except (OSError, SyntaxError, ValueError):
                 graph = None
         _TEST_IMPORT_CACHE[key] = graph
@@ -1836,147 +1936,23 @@ def select(changed, root) -> dict:
             pytest_nodes |= hits
             reasons.append(f"src/revl/{module} (leaf)")
             continue
-        # --- claims (issue #2846) ------------------------------------------- #
-        # The root registry and the repository gate have no `test_<stem>.py`
-        # for the generic tools/ rule to find, so without this arm each falls
-        # to FULL. The compiler-side parser needs no arm: the `src/revl/**`
-        # block above selects the tests that import `revl.claims`.
-        if f in ("claims.toml", "tools/check_claims.py"):
-            pytest_nodes.add("tests/test_claims.py")
-            pytest_nodes.add("tests/test_claims_gate.py")
-            reasons.append(f"{f} (claims registry + repo gate)")
+        # --- one file with a rule of its own (`file_rules`) ----------------- #
+        if f in FILE_RULES:
+            rule = FILE_RULES[f]
+            gates |= set(rule.get("gates", ()))
+            pytest_nodes |= set(rule.get("tests", ()))
+            pytest_nodes |= {_node(p) for p in _test_files(root)
+                             if p.name.startswith(tuple(rule.get("test_prefixes", ())))}
+            reasons.append(f"{f} ({rule['reason']})" if "reason" in rule else f)
             continue
 
         if f.startswith("src/"):
             return _full(f"unmapped source path {f} -> full")
 
         # --- tools/*.py ----------------------------------------------------- #
-        if f == "tools/affected_tests.py":
-            pytest_nodes.add("tests/test_affected_tests.py")
-            reasons.append("tools/affected_tests.py (selector self-test)")
-            continue
-        if f in ("tools/pre_pr.sh", "tools/pre_pr_merge_ref.py"):
-            pytest_nodes.add("tests/test_pre_pr_merge_ref_2848.py")
-            reasons.append(f"{f} (pre-PR merge-ref check)")
-            continue
-        if f in ("tools/conformance.py", "tools/conformance_cert.py"):
-            gates.add("conformance")
-            pytest_nodes |= {
-                _node(p) for p in _test_files(root) if p.name.startswith("test_conformance")
-            }
-            reasons.append(f"{f}")
-            continue
-        if f in ("tools/tier_guarantees.py", "tools/check_roadmap_markers.py"):
-            # Both feed the GUARANTEE-TIER-MATRIX block in docs/conformance.md:
-            # `tier_guarantees.py` generates it, and `check_roadmap_markers.py`
-            # supplies the parity records that decide its divergence cells. The
-            # generic tools/ rule below matches `test_<stem>.py`, which neither
-            # of these has, so without this rule the selector fell all the way
-            # through to a FULL run for a file whose covering tests are three
-            # named modules. Naming them keeps the gate that checks the block
-            # (`conformance --check-readme`) in the selection too.
-            gates.add("conformance")
-            pytest_nodes.add("tests/test_tier_guarantee_matrix.py")
-            pytest_nodes.add("tests/test_roadmap_gate_bites.py")
-            pytest_nodes |= {
-                _node(p) for p in _test_files(root)
-                if p.name.startswith("test_conformance")
-            }
-            reasons.append(f"{f} (guarantee x tier matrix + roadmap gate)")
-            continue
-        if f in ("tools/gate_reference_census.py", "tools/corpus_provenance.py"):
-            # The two are coupled in both directions (roadmap item 542): the
-            # census prints the provenance table, and `corpus_provenance.py`
-            # enumerates its scoring corpus with the census's own
-            # `load_corpus`, so its case ids are the census's. The generic
-            # tools/ rule below matches only `test_<stem>.py`, which would run
-            # one side of that coupling and not the other -- and the coupling
-            # is where a drift would land, not in either file alone.
-            pytest_nodes.add("tests/test_gate_reference_census.py")
-            pytest_nodes.add("tests/test_corpus_provenance.py")
-            # item 560: the published artifact reads BOTH of these, and its
-            # tests hold the committed report against what they now say. A
-            # change here that moves the allowance or the NEVER_BASELINED
-            # mechanism has to red the artifact's suite, or the published
-            # table goes stale silently, which is the whole defect it exists
-            # to prevent.
-            pytest_nodes.add("tests/test_census_artifact.py")
-            detail = "census/provenance coupling"
-            # issue #1215: the `gate_census` row of
-            # `tools/oracle_construct_reach.py` imports the census for its
-            # corpus walk and its fast engine, so a change to the census moves
-            # what that row measures and what its ledger records.
-            # This selection used to live in a SECOND arm matching the same file
-            # further down, which the `continue` above it made unreachable, so it
-            # had never once run (issue #1315). It is folded in here rather than
-            # ordered ahead of this arm on purpose: a separate earlier arm would
-            # take the census file out of this one, and every node added to the
-            # coupling from then on -- this arm is edited often -- would silently
-            # apply to `corpus_provenance.py` alone. That is the same defect with
-            # a smaller blast radius, not a fix. Provenance is deliberately not
-            # in here: the oracle reads the census, not the provenance table.
-            if f == "tools/gate_reference_census.py":
-                pytest_nodes.add("tests/test_oracle_construct_reach.py")
-                detail += " + construct-reach oracle"
-                # issue #1328: the self-evolution reward loads this module and
-                # redirects its `ROOT`, and `tools/evolution_reward.py` carries
-                # a copy of the census's `NEVER_BASELINED` and its baseline
-                # path that `test_the_scorer_mirrors_the_census_never_baselined
-                # _set` holds to equality. A census change that moved either ran
-                # neither, so `--record` against a prepared tree started raising
-                # on a sibling tool and main went red on a file no gate had
-                # selected. Third coupling on the same file; the two above are
-                # not the whole of what reads it.
-                pytest_nodes.add("tests/test_evolution_reward.py")
-                detail += " + self-evolution reward"
-            reasons.append(f"{f} ({detail})")
-            continue
         if f == "tools/check_site_wheel.py":
             gates.add("site-wheel")
             reasons.append("tools/check_site_wheel.py")
-            continue
-        if f == "tools/docgen.py":
-            gates.add("docs")
-            pytest_nodes.add("tests/test_check_vision_claims.py")
-            reasons.append("tools/docgen.py")
-            continue
-        # issue #1204: the vision gate rides in the `docs` gate step, and its
-        # `vision-tiers` block lives in docgen, so each file re-runs the other's
-        # covering test. Without the gate here the generic tools/*.py rule below
-        # would select the pytest module and skip the gate that actually runs
-        # against the committed document.
-        # `tools/formal_wording.py` is the do-not-say table that gate and the
-        # `formal-wording` docgen block both read.
-        if f in ("tools/check_vision_claims.py", "tools/formal_wording.py"):
-            gates.add("docs")
-            pytest_nodes.add("tests/test_check_vision_claims.py")
-            pytest_nodes.add("tests/test_docgen_doc_status_shape.py")
-            reasons.append(f)
-            continue
-        # issue #1774: the shard weights only balance root-suite-affected's
-        # shards; they never decide which tests run (the shards partition the
-        # collection whatever the weights say, which
-        # tests/test_root_suite_shards_1774.py pins). A weights JSON refresh
-        # selects that test instead of a FULL run across four shards; the .py
-        # writer also carries both whole-tree encoding guards (issues #2639
-        # and #2648). tests/_shard.py itself stays FULL.
-        if f in ("tests/shard_weights.json", "tools/refresh_shard_weights.py"):
-            pytest_nodes.add("tests/test_root_suite_shards_1774.py")
-            reasons.append(f"{f} (shard balance only)")
-            continue
-        # issue #1233: the roadmap claim gate's covering test is named for the
-        # DOCUMENT it reads, so the generic tools/*.py rule below looks for a
-        # `test_check_roadmap_claims.py` that does not exist and falls back to
-        # FULL; its two JSON side files are non-python under tools/ and fall
-        # back the same way. All three are cheap to select exactly.
-        # `check_vision_claims.py` imports this module for its Tree, its Claim,
-        # its SOURCE_EXT and its retrospective window, so its test comes along.
-        if f in ("tools/check_roadmap_claims.py",
-                 "tools/roadmap_claim_allowlist.json",
-                 "tools/roadmap_claim_ratchet.json"):
-            pytest_nodes.add("tests/test_roadmap_claims_gate.py")
-            pytest_nodes.add("tests/test_check_vision_claims.py")
-            reasons.append(f)
             continue
         if f.startswith("tools/") and f.endswith(".py"):
             stem = Path(f).stem
@@ -2221,40 +2197,6 @@ def _is_frontend_test(f: str) -> bool:
             and f.endswith(".py"))
 
 
-def _added_test_imports(root: Path, f: str) -> set[str] | None:
-    """Top-level `revl.<mod>` modules an added test file imports.
-
-    Returns None when the file cannot be read or parsed — the caller escalates,
-    because "I could not read the new test" is exactly the ambiguity FULL is for.
-    Covers `import revl.x`, `from revl.x import ...` and `from revl import x`.
-    """
-    p = root / f
-    try:
-        tree = ast.parse(p.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError, ValueError):
-        return None
-    out: set[str] = set()
-    for n in ast.walk(tree):
-        if isinstance(n, ast.Import):
-            for a in n.names:
-                parts = a.name.split(".")
-                if parts[0] == "revl" and len(parts) > 1:
-                    out.add(parts[1])
-        elif isinstance(n, ast.ImportFrom) and n.level == 0 and n.module:
-            parts = n.module.split(".")
-            if parts[0] != "revl":
-                continue
-            if len(parts) > 1:
-                out.add(parts[1])
-            else:
-                # `from revl import x` — x is a module only if src/revl has it
-                for a in n.names:
-                    if (root / "src" / "revl" / f"{a.name}.py").is_file() \
-                            or (root / "src" / "revl" / a.name).is_dir():
-                        out.add(a.name)
-    return out
-
-
 def _touched_targets(changed) -> tuple[set[str], set[str], set[str]]:
     """(src/revl top-level modules, backend tiers, stdlib modules) the diff touches."""
     mods: set[str] = set()
@@ -2353,10 +2295,10 @@ def _test_add_delete_override(changed, added, deleted, root):
         # 3. it IMPORTS a touched `revl.<mod>` without naming it. Reading the
         #    file is the point of issue #162; failing to read it is the
         #    ambiguity FULL exists for.
-        imports = _added_test_imports(root, f)
+        imports = test_module_imports(root)
         if imports is None:
             return _full(f"added test file {f} could not be read -> full")
-        if imports & mods:
+        if {m.split(".")[0] for m in imports.get(f, ())} & mods:
             continue
         return _full(f"added test file {f} maps to no touched module -> full")
 
