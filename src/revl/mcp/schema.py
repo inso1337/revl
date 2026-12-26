@@ -428,7 +428,16 @@ def _method_effects(body: list, component: dict, services: dict,
                 if spec.get("emission"):
                     emissions.add(f"{target['name']}.{node['method']}")
                     capabilities.add(target["name"])
-            if node.get("kind") == "fn":
+            if node.get("kind") in ("fn", "var"):
+                # `fn` is a direct call in a component position; `var` is a
+                # module-level name referenced as a VALUE (`apply(shape, a)`,
+                # `let alias = middle`) — P4-007 (#4469). Local bindings lower
+                # to `kind == "name"` nodes, so a `var` node names a module
+                # callable; the name-keyed lookup against `externs`/`reach` is
+                # the same filter `emission_analysis._emitting_capabilities`
+                # applies to its first-class references (`caps.get(ref)`), which
+                # is also what keeps match-arm binds and lowering tmps from
+                # propagating unless they collide with a real callable name.
                 name = node.get("name")
                 if name in externs:
                     extern_names.add(name)
