@@ -30893,11 +30893,12 @@ fn cir_method_stmts(ts: List[Token], lo: Int, hi: Int, cx: CCtx, sc: List[Bind],
     // teardown accumulator can follow; the reference has no such form.
     if (atw(ts, lo, "var")) { return cir_fail_why(ts, lo, "a `var` binding of an effect bracket") }
     let name = tkc(ts, lo + 1).text
-    // a spawn inside a provide method is a per-INVOCATION child, which is not
-    // the activation-scoped acquisition `cir_spawn` builds; it keeps refusing.
     // a spawn inside a provide method is a per-INVOCATION child: the reference
     // lowers it through the same `spawn` node and `asserted` inverse the
-    // activation body's instance acquisition carries (`_lower_spawn`)
+    // activation body's instance acquisition carries (`_lower_spawn`). Its step
+    // is built as `{"step", "bind", "acquire", "undo"}` — `bind` SECOND
+    // (lower.py's method-spawn arm), unlike the non-spawn method bracket below,
+    // whose `_lower_effect_step` appends `bind` last (issue #2092)
     if (atw(ts, lo + 4, "spawn")) {
       let sp = cir_spawn(ts, lo + 4, sc, hostSc, cx_at(cx, tkc(ts, lo + 4).line))
       if (!sp.ok) { return cir_fail_why(ts, lo, "a per-invocation `spawn` head") }
@@ -30907,8 +30908,9 @@ fn cir_method_stmts(ts: List[Token], lo: Int, hi: Int, cx: CCtx, sc: List[Bind],
       if (is_bad(sund.e)) { return cir_fail_why(ts, lo, "a `spawn` undo expression") }
       let sue = cir_expr(sund.e, ssc, hostSc, cx_at(cx, tkc(ts, sp.i + 1).line))
       if (!sue.ok) { return cir_fail_why(ts, lo, "a `spawn` undo expression outside the producer's expression surface") }
-      let sstep = with_inverse("{\"step\": \"let-effect\", \"acquire\": ".concat(sp.js)
-        .concat(", \"undo\": ").concat(sue.js).concat(", \"bind\": ").concat(jstr(name)).concat("}"),
+      let sstep = with_inverse("{\"step\": \"let-effect\", \"bind\": ".concat(jstr(name))
+        .concat(", \"acquire\": ").concat(sp.js)
+        .concat(", \"undo\": ").concat(sue.js).concat("}"),
         "asserted")
       let snacc = acc == "" ? sstep : acc.concat(", ").concat(sstep)
       return cir_method_stmts(ts, sund.i, hi, cx, ssc, hostSc, snacc, top)

@@ -31547,7 +31547,7 @@ fn cir_method_stmts(ts: Vec<Token>, lo: i64, hi: i64, cx: CCtx, sc: Vec<Bind>, h
             if (!sue.ok) {
                 return cir_fail_why(&ts, lo, String::from("a `spawn` undo expression outside the producer's expression surface"));
             }
-            let sstep = with_inverse((((((String::from("{\"step\": \"let-effect\", \"acquire\": ").revl_concat(&sp.js)).revl_concat(", \"undo\": ")).revl_concat(&sue.js)).revl_concat(", \"bind\": ")).revl_concat(&jstr(&name))).revl_concat("}"), "asserted");
+            let sstep = with_inverse((((((String::from("{\"step\": \"let-effect\", \"bind\": ").revl_concat(&jstr(&name))).revl_concat(", \"acquire\": ")).revl_concat(&sp.js)).revl_concat(", \"undo\": ")).revl_concat(&sue.js)).revl_concat("}"), "asserted");
             let snacc = if (acc == "") { sstep.clone() } else { (acc.revl_concat(", ")).revl_concat(&sstep) };
             return cir_method_stmts(ts, sund.i, hi, cx, ssc, hostSc, snacc, top);
         }

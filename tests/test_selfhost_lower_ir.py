@@ -2338,6 +2338,11 @@ def test_native_ir_lowers_a_spawn_in_a_provide_method(lower_to_ir):
                   if c["name"] == "C")
     assert "body" in native, native.get("unlowered")
     assert native == reference
+    # key order included: the reference's method-spawn arm builds the step as
+    # `{step, bind, acquire, undo}` (bind second, lower.py), and the ownership
+    # walk stamps `inverse` after it — the native writer must match that order,
+    # not merely the same keys
+    assert json.dumps(native) == json.dumps(reference)
 
 
 # `let l = effect lease <cap> ttl <d> uses <n> undo l.revoke()` (item 294):
