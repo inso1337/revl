@@ -1218,16 +1218,29 @@ def _canonicalize_identical_module_copies(
             seen.add(id(module))
 
     root_ids = {id(module) for module in root_modules}
-    candidates: list[_LoadedModule] = []
+    # PERF-30 (issue #4379): key candidates by (basename, source text) so each
+    # module only compares against others that could actually be identical
+    # copies, instead of scanning all candidates pairwise — O(M²) text
+    # comparisons for M imported modules. _same_loaded_module_copy returns
+    # False unless both modules share a basename and have equal non-None
+    # source text, so modules outside the same (basename, text) group can
+    # never match. Modules with no source text can never be duplicates at
+    # all (the None check in _same_loaded_module_copy) and are skipped.
+    candidates_by_key: dict[tuple[str, str], list[_LoadedModule]] = {}
     duplicate_of: dict[int, _LoadedModule] = {}
     for module in modules:
         if id(module) in root_ids:
             continue
-        match = next((candidate for candidate in candidates
+        text = _module_source_text(loader, module)
+        if text is None:
+            continue
+        key = (os.path.basename(os.path.abspath(module.path)), text)
+        group = candidates_by_key.setdefault(key, [])
+        match = next((candidate for candidate in group
                       if _same_loaded_module_copy(loader, module, candidate)),
                      None)
         if match is None:
-            candidates.append(module)
+            group.append(module)
         else:
             duplicate_of[id(module)] = match
 
