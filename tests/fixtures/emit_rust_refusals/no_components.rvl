@@ -1,0 +1,8 @@
+// A document with nothing to lower: one service declaration, no component.
+// The cordis-rs reference REFUSES it by name ("IR document has no components");
+// the port answered with an empty module and now names it (issue #4191), as
+// the wasm port does. It lives here, not in emit_rust_corpus: there are no
+// reference bytes to agree with, and the line-coverage gate drives both halves
+// over it because the refusal is logic both halves carry and the byte corpus
+// structurally cannot reach.
+service Archive { fn keep(row: Str) -> Int }

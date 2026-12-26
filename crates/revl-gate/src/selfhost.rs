@@ -5369,6 +5369,10 @@ pub fn emit_rust_src(ir: Value) -> String {
         }
     }
     let ver = value_int(value_opt(ir.clone(), String::from("ir_version")).unwrap_or_else(|| Value::new(serde_json::Value::from(3i64))));
+    let lowerable = (value_list(value_field(ir.clone(), String::from("components"))).revl_length()).checked_add(if (ver != 3i64) { 0i64 } else { (((functions.revl_length()).checked_add(value_keys(types.clone()).revl_length()).expect("revl: Int overflow")).checked_add(externs.revl_length()).expect("revl: Int overflow")).checked_add(value_list(value_field(ir.clone(), String::from("tests"))).revl_length()).expect("revl: Int overflow") }).expect("revl: Int overflow");
+    if (lowerable == 0i64) {
+        return format!("<<UNSUPPORTED-EMPTY-DOCUMENT>>{}", newline());
+    }
     let mut out = module_header(ver);
     if (value_keys(types.clone()).revl_length() > 0i64) {
         out.extend((emit_v3_types(types.clone(), tables.tn.clone())).iter().cloned());
