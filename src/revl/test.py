@@ -42,6 +42,15 @@ from ._paths import backends_root, stdlib_root
 from .refusal import refusals
 from .runner_signals import RunnerStopped, stop_on_signal
 
+def _scrub_note_text(text: str) -> str:
+    """issue #3504 review backstop: behind the compile-time G-SECRET-FLOW
+    refusal (taint.py's `note` arm), a host body can still hand back a value
+    the compiler never saw tainted, so every rendered note line goes through
+    the same `confidential` funnel the process runner prints through.
+    Exact-valued: identity when no registered secret appears in the text."""
+    from ._process_runner import redact_text  # noqa: PLC0415 — lazy: heavy module
+    return redact_text(text)
+
 BACKENDS = backends_root()
 
 
@@ -549,7 +558,8 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
         notes = list(notes_box) if notes_box is not None else []
         result = {"name": name, "status": status, "duration_ms": duration_ms}
         if notes:
-            result["notes"] = [{"label": str(label), "value": repr(value)}
+            result["notes"] = [{"label": _scrub_note_text(str(label)),
+                                "value": _scrub_note_text(repr(value))}
                                for label, value in notes]
         results.append(result)
         finished.append(name)
@@ -563,7 +573,7 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
             # under a pass only with -v, so a green run stays quiet
             if status != "pass" or verbose:
                 for label, value in notes:
-                    print(f"  note {label} = {value!r}")
+                    print(_scrub_note_text(f"  note {label} = {value!r}"))
 
     # The verdict leads with the TOTAL of every unit that ran (plain, fault,
     # round-trip, prop), the same rule as the wasm fold (issue #2286); the

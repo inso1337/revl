@@ -125,3 +125,35 @@ def test_note_in_a_nested_block_of_a_test_is_recorded(capsys):
     verdict, out = _run(src, capsys)
     assert verdict == "fail"
     assert "  note n = 5" in out, out
+
+SECRET_NOTE = ('extern pure fn mint(u: Str) -> Secret[Str] '
+               '= @py { return "tok-" + u }\n'
+               'test "t" {\n  let t = mint("a")\n  note("token", t)\n'
+               '  assert true\n}\n')
+
+def test_a_secret_value_in_a_note_is_refused_as_a_disclosure_sink():
+    # issue #3504 review, under #3471's rule: a note's value is positioned to
+    # be printed (the FAIL line, -v, --report json), so it is a disclosure
+    # sink exactly like the fail step's error text.
+    with pytest.raises(RevlError) as excinfo:
+        compile_source(SECRET_NOTE, "l.rvl")
+    assert excinfo.value.code == "G-SECRET-FLOW"
+    assert "note" in excinfo.value.message
+
+def test_a_registered_secret_is_scrubbed_out_of_a_note_line(capsys):
+    # the runtime backstop behind the compile-time refusal: a host body can
+    # hand back a value the compiler never saw tainted, so the rendered note
+    # line goes through the same confidential funnel the process runner uses.
+    sys.path.insert(0, str(ROOT / "backends" / "python"))
+    import confidential
+    canary = "tok-canary-9f3a7b"
+    confidential.register_secret_value(canary)
+    try:
+        src = ('test "t" {\n  note("token", "%s")\n  assert 1 == 2\n}\n'
+               % canary)
+        verdict, out = _run(src, capsys)
+    finally:
+        confidential.forget_secret_values()
+    assert verdict == "fail"
+    assert canary not in out, out
+    assert "<redacted:secret>" in out, out

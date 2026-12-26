@@ -3783,6 +3783,29 @@ class _FlowChecker:
                 if compensate is not None:
                     self._compensate_crossings(compensate, stmt, env)
             return
+        if step == "note":
+            # issue #3504 under #3471's rule: a note's label and value are
+            # positioned to be PRINTED - under the test's FAIL line, under
+            # `revl test -v`, and in the `--report json` payload - so the step
+            # is a disclosure sink exactly like the `fail` arm's error text
+            # above. Both slots are still walked, so a nested call keeps its
+            # own sink checks; what is refused is the secret reaching the
+            # printed position itself.
+            for slot in ("label", "value"):
+                result = self.taint_of(stmt.get(slot), env)
+                if not (self.enforce and not self.infer):
+                    continue
+                if _carries_secret(result):
+                    self._refuse_secret(
+                        "note(...)",
+                        "a test's note output (the test log and --report json)",
+                        None, result, stmt)
+                if _carries_confidential(result):
+                    self._refuse_confidential(
+                        "note(...)",
+                        "a test's note output (the test log and --report json)",
+                        None, result, stmt)
+            return
         # any other statement shape: walk every child so nested calls (and their
         # sink checks) are visited, and any nested block threads the same env.
         for key, value in stmt.items():
