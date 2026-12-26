@@ -164,11 +164,23 @@ def _load_config(path: str | None) -> dict:
     source = Path(path)
     text = source.read_text(encoding="utf-8")
     if source.suffix == ".json":
-        data = json.loads(text)
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise RevlError(
+                path, exc.lineno,
+                f"invalid JSON: {exc.msg} (column {exc.colno})",
+            ) from None
     else:
         import tomllib  # stdlib, py3.11+
 
-        data = tomllib.loads(text)
+        try:
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as exc:
+            raise RevlError(
+                path, 0,
+                f"invalid TOML: {exc}",
+            ) from None
     if not isinstance(data, dict) or any(not isinstance(v, dict) for v in data.values()):
         # `RevlError` is a diagnostic, not a bare message: its signature is
         # (filename, line, message) and it renders `<file>:<line>: <message>`.
@@ -3713,6 +3725,22 @@ def run_command(args, hold_once: bool = False) -> int:
         return _fail(str(exc), lifecycle.CONFIG)
     except OSError as exc:
         return _fail(f"cannot read config: {exc}", lifecycle.CONFIG)
+
+    # issue #4267: a config table for a component the program does not have is
+    # otherwise dropped without a word — a misspelled name starts the component
+    # with its defaults and the operator never knows. Name each unused table
+    # and the components the program does have, on stderr, and let the run
+    # start: a config file shared by several programs keeps working.
+    if config:
+        known = {c.get("name") for c in (ir.get("components") or [])}
+        known |= {u.get("name") for u in (ir.get("externs") or [])}
+        unused = sorted(set(config) - known)
+        if unused:
+            print(
+                f"note: config table(s) not used by this program: "
+                f"{', '.join(unused)}; components: "
+                f"{', '.join(sorted(known)) or '(none)'}",
+                file=sys.stderr)
 
     # item 350: the environment contract is checked BEFORE the plan is printed
     # and before a runtime is imported — an undeclared key, a missing required
