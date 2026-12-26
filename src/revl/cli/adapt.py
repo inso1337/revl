@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 from ..adapt import (bridge_plan, chain_depth_for, derivation_hash,
@@ -37,7 +38,9 @@ from ..compiler import compile_source
 
 def _load(path: str) -> dict:
     text = Path(path).read_text(encoding="utf-8")
-    return compile_source(text, path)
+    # the real path this text was read by, made absolute, so the export rule
+    # judges it by the file and not by a relative label
+    return compile_source(text, os.path.abspath(path))
 
 
 def _methods_json(res) -> list:

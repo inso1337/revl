@@ -60,8 +60,12 @@ def compute_diagnostics(text: str, filename: str = "<lsp>.rvl") -> list[dict]:
     alive. The crash is deliberately shown rather than swallowed: a silent
     empty list would read as "your file is clean".
     """
+    from ..export_area import operator_generated  # noqa: PLC0415
     try:
-        compile_source(text, filename)
+        # operator-generated: the editor buffer is the operator's own text
+        # and this compile is diagnostics only, never admitted
+        with operator_generated():
+            compile_source(text, filename)
     except RevlError as error:
         if ("nests deeper than the compiler" in str(error)
                 or "expression nesting is deeper than the parser" in str(error)

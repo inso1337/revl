@@ -783,7 +783,11 @@ def compile_source_holes(source: str, filename: str) -> list[dict]:
     none. The generator only ever emits drafts, so this is the obligation list
     the human output renders."""
     from .compiler import compile_source
-    return compile_source(source, filename).get("holes") or []
+    from .export_area import operator_generated  # noqa: PLC0415
+    # operator-generated: the source is the scaffold generator's skeleton,
+    # built from CLI flags; no author text reaches it
+    with operator_generated():
+        return compile_source(source, filename).get("holes") or []
 
 
 def _parse_overlay(overrides: list[str]) -> dict:

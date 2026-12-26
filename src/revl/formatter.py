@@ -739,13 +739,17 @@ def _compile_ir(source: str, filename: str):
     """
     from .compiler import compile_files, compile_source
 
+    from .export_area import operator_generated  # noqa: PLC0415
     try:
-        if filename and os.path.isfile(filename):
-            overrides = {os.path.abspath(filename): source}
-            overrides.update(_asset_overrides(source, filename))
-            ir = compile_files([filename], sources=overrides)
-        else:
-            ir = compile_source(source, filename)
+        # operator-generated: a diagnostic compile of the operator's own
+        # editor or stdin text, never admitted into a running composition
+        with operator_generated():
+            if filename and os.path.isfile(filename):
+                overrides = {os.path.abspath(filename): source}
+                overrides.update(_asset_overrides(source, filename))
+                ir = compile_files([filename], sources=overrides)
+            else:
+                ir = compile_source(source, filename)
         return ir, None
     except RevlError as error:
         return None, error

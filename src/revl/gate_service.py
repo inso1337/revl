@@ -193,10 +193,14 @@ def admit_case(case_name: str) -> str:
     through the same `admit` gate. `collide` is refused by G2; `clean` admits.
     The verdict JSON is identical in shape to `admit`'s."""
     from revl.compiler import compile_files  # noqa: PLC0415
+    from revl.export_area import operator_generated  # noqa: PLC0415
 
-    running_ir = compile_files(list(_RUNNING_SOURCES),
-                               sources=_RUNNING_SOURCES,
-                               disk_relative_use=False)
+    # operator-generated: the fixture sources are module constants in this
+    # file; no caller text reaches them
+    with operator_generated():
+        running_ir = compile_files(list(_RUNNING_SOURCES),
+                                   sources=_RUNNING_SOURCES,
+                                   disk_relative_use=False)
     running = json.dumps({
         "manifest": running_ir.get("manifest") or {},
         "services": running_ir.get("services") or {},

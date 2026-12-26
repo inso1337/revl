@@ -395,3 +395,58 @@ def test_text_read_through_a_link_into_the_export_directory_is_profiled(
     assert _load(str(operator))["components"]
     ir, error = _compile_ir(HOSTED, str(operator))
     assert error is None and ir["components"], error
+
+
+# ------------------------------------- fail closed for label-only text
+
+
+def test_the_command_rule_refuses_a_label_that_names_no_file(root, capsys):
+    """Fail closed: under the rule `main` installs for a command, text
+    compiled under a label that names no file on disk compiles as
+    author-written, so a host body in it is refused. A site that passes a
+    label instead of a real path fails as a refusal, not as a bypass."""
+    from revl.compiler import compile_source  # noqa: PLC0415
+    from revl.errors import RevlError  # noqa: PLC0415
+    from revl.export_area import cli_rule  # noqa: PLC0415
+
+    with cli_rule():
+        with pytest.raises(RevlError, match=PROFILED):
+            compile_source(HOSTED, "<label>.rvl")
+    assert "is no real operator file (a label)" in capsys.readouterr().err
+
+
+def test_the_operator_generated_marker_lifts_a_label(root):
+    """The one way a site asserts operator trust for label-only text: the
+    operator-generated marker, which only code that builds its source itself
+    and never takes author text may set."""
+    from revl.compiler import compile_source  # noqa: PLC0415
+    from revl.export_area import cli_rule, operator_generated  # noqa: PLC0415
+
+    with cli_rule():
+        with operator_generated():
+            assert compile_source(HOSTED, "<label>.rvl")["components"]
+
+
+def test_a_relative_label_stays_a_label_even_when_a_file_of_that_name_exists(
+        root, monkeypatch):
+    """A relative spelling asserts nothing: the text compiled under it may
+    not be the cwd file's text. Only the real absolute path of an operator
+    file outside the export area compiles as the operator's own."""
+    from revl.compiler import compile_source  # noqa: PLC0415
+    from revl.errors import RevlError  # noqa: PLC0415
+    from revl.export_area import cli_rule  # noqa: PLC0415
+
+    own = _write(root / "component.rvl")
+    monkeypatch.chdir(root)
+    with cli_rule():
+        with pytest.raises(RevlError, match=PROFILED):
+            compile_source(HOSTED, "component.rvl")
+        assert compile_source(HOSTED, str(own))["components"]
+
+
+def test_the_library_default_rule_keeps_label_text_as_before(root):
+    """The inversion belongs to the command rule only: a library caller that
+    installed no rule keeps issue #2563 behaviour for in-memory text."""
+    from revl.compiler import compile_source  # noqa: PLC0415
+
+    assert compile_source(HOSTED, "<label>.rvl")["components"]

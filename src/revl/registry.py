@@ -2386,7 +2386,11 @@ def _needs(need) -> list[_Need]:
     """
     if isinstance(need, str):
         from .compiler import compile_source  # noqa: PLC0415
-        doc = compile_source(need, "<need>.rvl")
+        from .export_area import operator_generated  # noqa: PLC0415
+        # operator-generated: a shape query only — the document is read for
+        # its service shape and never admitted into a composition
+        with operator_generated():
+            doc = compile_source(need, "<need>.rvl")
         services = doc.get("services") or {}
         if len(services) != 1:
             raise RevlError("<need>.rvl", 1,
