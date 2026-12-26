@@ -27691,6 +27691,10 @@ pub fn admit_ambient(src: String, manifest: String) -> String {
         return tagged("HALTED", "admission against a halted composition is refused (item 443)");
     }
     let ts = lex_src(src.clone());
+    let lxd = lex_dollar_scan(&ts);
+    if (lxd.v != "") {
+        return lxd.v;
+    }
     let fgn = foreign_scan_ts(&ts);
     if (fgn != "") {
         return tagged("FOREIGN", &fgn);
