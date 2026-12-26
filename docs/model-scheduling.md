@@ -76,8 +76,8 @@ step, in program order:
 
 - A role arm is satisfied by one of its candidates. They are tried in the
   order written, and within a candidate, devices are tried in the order the
-  host declares them. An arm may opt in to residency instead — see
-  [One arm may opt in to residency](#one-arm-may-opt-in-to-residency) — and an
+  host declares them. An arm may opt in to residency instead (see
+  [One arm may opt in to residency](#one-arm-may-opt-in-to-residency)), and an
   arm that does not is ordered by the written set however the host reports.
 - A council arm is satisfied only when every member role is placed, because a
   council asks every member.
@@ -182,12 +182,12 @@ The self-host gate reads the clause too, and carries it on the arm
 (`apref` in `selfhost/lower.rvl`). Its arm reader (`model_arms_in`) consumes an
 optional trailing `prefer resident` after a candidate set and passes the
 preference to `model_order_roles`, which is `_Search.order` for the residency
-this gate is handed — none, since it is given a program and not a host. An
+this gate is handed: none, since it is given a program and not a host. An
 opted-in arm is therefore decided rather than refused; every other trailing
 shape (a bare `prefer`, a bare `resident`, the clause on a one-candidate arm, on
 a council arm, or followed by anything else) leaves a token the reader cannot
-account for and the whole block is refused **by name** — `` `route model on
-classify` in Classifier is written in a form this gate does not decide`` —
+account for and the whole block is refused **by name** (`` `route model on
+classify` in Classifier is written in a form this gate does not decide``)
 rather than stepped over. Fail-closed in the one direction that matters: the
 gate never admits a clause the reference refuses, and it never steps over a
 token it did not read.
@@ -197,8 +197,8 @@ cannot: the fold it feeds (`model_reach_comp`) refuses when *any* edge offends,
 and a reorder is a permutation of the same edges; and every candidate set the
 gate *decides* is residence-uniform by item 515's own rule, so "could this host
 hold it" answers the same for every candidate of a decidable arm. What the
-clause changes for this gate is the answer it gives — an opted-in arm is read
-and decided instead of refused by name — and `_model_schedules`'s `residency`
+clause changes for this gate is the answer it gives: an opted-in arm is read
+and decided instead of refused by name, and `_model_schedules`'s `residency`
 parameter, which the placement conductor does now fill, stays the seam a
 host-aware fold would plug into.
 
