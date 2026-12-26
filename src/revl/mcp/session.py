@@ -7370,6 +7370,27 @@ class Session:
         if err is not None:
             raise SessionError(err, code="ARGS")
 
+    def _resolve_operation(self, service: object, key: str, method: str):
+        """The callable for `key.method` on the provided `service`, or refuse.
+
+        issue #4523: only a DECLARED operation may be invoked. The provided
+        value is a live host object, so getattr reaches its dunders
+        (__class__, __reduce__, __setattr__, __getattribute__) and any helper
+        it carries, and a caller that names one runs it — in no-policy mode
+        there is no later gate. The declaration is the contract (the same IR
+        `check_args` reads for the arguments), so the operation is checked
+        here, before the attribute is touched, in every mode.
+        """
+        declared = _arg_check.declared_methods(self.ir, key)
+        if declared is not None and method not in declared:
+            raise SessionError(
+                f"`{key}.{method}` is not a declared operation on {key!r} "
+                f"(declared: {', '.join(sorted(declared)) or 'none'})")
+        target = getattr(service, method, None)
+        if target is None or not callable(target):
+            raise SessionError(f"`{key}.{method}` is not callable on the provided value")
+        return target
+
     def call(self, key: str, method: str, args: list | None = None,
              *, raw: bool = False, check: bool = True) -> dict:
         """Invoke a provided service operation on the running composition —
@@ -7396,9 +7417,7 @@ class Session:
         service = namespace[key]
         if service is None:
             raise SessionError(_unserved_key_message(driver, key))
-        target = getattr(service, method, None)
-        if target is None or not callable(target):
-            raise SessionError(f"`{key}.{method}` is not callable on the provided value")
+        target = self._resolve_operation(service, key, method)
         if check:
             self.check_args(key, method, args)
 

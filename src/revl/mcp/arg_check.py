@@ -58,6 +58,23 @@ def declared_params(ir: dict | None, key: str, method: str):
     return None
 
 
+def declared_methods(ir: dict | None, key: str):
+    """The operation names the service provided at `key` declares, as a
+    frozenset, or ``None`` when the IR does not map `key` to a service (nothing
+    is then refused). This is the operation half of the contract
+    `declared_params` reads for the argument half: a call names an operation,
+    so the operation must be one the service declared (issue #4523)."""
+    if not ir:
+        return None
+    services = ir.get("services") or {}
+    for component in ir.get("components") or []:
+        service_name = (component.get("provides") or {}).get(key)
+        if service_name is None:
+            continue
+        return frozenset((services.get(service_name) or {}).get("methods") or {})
+    return None
+
+
 def args_error(ir: dict | None, key: str, method: str, args) -> str | None:
     """The first way `args` fails the declared parameters of `key.method`, as a
     message naming the method, the parameter and the path, or ``None``."""
