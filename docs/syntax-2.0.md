@@ -1082,6 +1082,13 @@ test "put then get roundtrips" {
   (issue #3471): a `Secret[T]` or untrusted value reaching a sink there is
   refused with the same code as in a `fn`; comparing a secret to an expected
   value, or handing it to a declared `Secret[T]` receiver, stays legal;
+- `note("label", value)` (or `note(value)`, labelled with the value's name)
+  records a value inside a `test` body (issue #3504): the py runner shows it
+  as `note <label> = <value>` under the test's FAIL line, and under PASS only
+  with `revl test -v`, so a green run stays quiet; `--report json` carries it
+  as `notes`. It is refused outside a test body, and a user `fn note` in scope
+  wins (an ordinary call, nothing recorded). Inside a test, the refusal of
+  `print` points at it;
 - `verified` is the opt-in strictness tier (from DESIGN §6): totality for
   functions, algebraic-law property tests for effect inverses
   (`verified effect` requires the checker to find or generate the

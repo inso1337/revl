@@ -1130,6 +1130,11 @@ fn fn_stmt(node: Any, indent: Int) -> List[Str] {
   if (step == "assert") {
     return emit_assert(node, indent, "")
   }
+  // issue #3504: a test's `note(...)`; `_revl_note` is defined by `emit_tests`
+  if (step == "note") {
+    out = out.push(line(indent, `_revl_note(${expr(value_field(node, "label"))}, ${expr(value_field(node, "value"))})`))
+    return out
+  }
   // item 379 / 391: bare loop control -> the host keyword (frame-neutral).
   if (step == "break") {
     out = out.push(line(indent, "break"))
@@ -4943,8 +4948,26 @@ fn emit_lifecycle_test(t: Any, fname: Str) -> List[Str] {
 // block's name. A plain block's body goes through the module statement
 // emitter; a lifecycle block becomes its async driver, after the harness.
 // Emitted after the externs and before the SERVICES table.
+// issue #3504: true iff a test body holds a `note` step at any depth
+// (the reference `_steps_note`)
+fn steps_note(steps: List[Any]) -> Bool {
+  for (st of steps) {
+    if (value_str(value_field(st, "step")) == "note" || steps_note(value_list(value_field(st, "then"))) || steps_note(value_list(value_field(st, "else"))) || steps_note(value_list(value_field(st, "body")))) { return true }
+  }
+  return false
+}
+
 fn emit_tests(ir: Any, source_tests: List[Any]) -> List[Str] {
   var out = ["REVL_TESTS = []", ""]
+  var noted = false
+  for (st of source_tests) {
+    if (steps_note(value_list(value_field(st, "body")))) { noted = true }
+  }
+  if (noted) {
+    // issue #3504: the values a test's `note(...)` recorded (the runner
+    // clears it before each test and reads it after)
+    out = out.concat(["REVL_NOTES = []", "", "def _revl_note(label, value):", line(1, "REVL_NOTES.append((label, value))"), ""])
+  }
   // the test section has its own destructure counter
   let tests = value_list(number_patterns(source_tests, 0).node)
   if (has_lifecycle_test(ir)) { out = out.concat(lifecycle_harness()) }

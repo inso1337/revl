@@ -3013,6 +3013,7 @@ jobs:
           tests/test_3499_assert_failure_prints_source.py
           tests/test_3501_base64_std_sha256_b64url.py
           tests/test_3503_template_backslash_escapes.py
+          tests/test_3504_note_in_test.py
           tests/test_3512_index_of_from.py
           tests/test_3513_assert_and_chain_reports_operand.py
           tests/test_3540_route_bytes.py

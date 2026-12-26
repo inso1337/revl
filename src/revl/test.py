@@ -544,8 +544,12 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
     failures = 0
     results = []  # per-test {"name", "status", "duration_ms"} for --report
     function_specs = []  # issue #2705: per-fn `ensures` outcomes for --report
+    notes_box = getattr(module, "REVL_NOTES", None) if module is not None else None
     for name, test_fn in entries:
         started = time.perf_counter()
+        if notes_box is not None:
+            # issue #3504: each test's own `note(...)` values only
+            notes_box.clear()
         try:
             test_fn()
         except AssertionError as error:
@@ -560,7 +564,12 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
             detail = None
             status = "pass"
         duration_ms = round((time.perf_counter() - started) * 1000, 3)
-        results.append({"name": name, "status": status, "duration_ms": duration_ms})
+        notes = list(notes_box) if notes_box is not None else []
+        result = {"name": name, "status": status, "duration_ms": duration_ms}
+        if notes:
+            result["notes"] = [{"label": str(label), "value": repr(value)}
+                               for label, value in notes]
+        results.append(result)
         finished.append(name)
         if report is None:
             suffix = f" ({duration_ms:.2f}ms)" if verbose else ""
@@ -568,6 +577,11 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
                 print(f"PASS {name}{suffix}")
             else:
                 print(f"FAIL {name}: {detail}{suffix}")
+            # issue #3504: a test's notes show under a failure always and
+            # under a pass only with -v, so a green run stays quiet
+            if status != "pass" or verbose:
+                for label, value in notes:
+                    print(f"  note {label} = {value!r}")
 
     # The verdict leads with the TOTAL of every unit that ran (plain, fault,
     # round-trip, prop), the same rule as the wasm fold (issue #2286); the
