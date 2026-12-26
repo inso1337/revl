@@ -2207,12 +2207,17 @@ fn p_extern(ts: List[Token], i: Int, pg: Prog) -> PStep {
   // and running past a `type` dropped that declaration from the type table.
   // Nothing between an extern's return type and the end of its host bodies can
   // spell one of these words, so widening the set only ends the extern where it
-  // already ended (`selfhost/lower.rvl::p_extern` carries the same list).
+  // already ended (`selfhost/lower.rvl::p_extern` carries the same list). The
+  // contextual heads are in the set too (issue #4317): a `test` (plain, or
+  // qualified — stopped at the qualifier ident the forward scan reaches
+  // first), an `event` declaration and a `boot component`; running past them
+  // let `p_top` resume beyond the declaration and false-admit it.
   var k = rt.i
   var appr = false
   while (k < ts.length() && !atw(ts, k, "service") && !atw(ts, k, "component")
          && !atw(ts, k, "extern") && !atw(ts, k, "fn") && !atw(ts, k, "pub")
-         && !atw(ts, k, "type") && !atk(ts, k, "eof")) {
+         && !atw(ts, k, "type") && !at_qual_test(ts, k) && !at_event(ts, k)
+         && !at_boot(ts, k) && !atw(ts, k, "test") && !atk(ts, k, "eof")) {
     // item 246: `requires approval`, read before the `= @host` bodies. The
     // reference parses it in the same post-return slot (`extern_decl`).
     if (!appr && atw(ts, k, "requires") && ati(ts, k + 1, "approval")) {

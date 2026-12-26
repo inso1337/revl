@@ -2970,12 +2970,18 @@ fn p_extern(ts: List[Token], i: Int, pg: Prog) -> PStep {
   // resume: running past a `pub` lowered the `pub fn` that followed as PRIVATE,
   // and running past a `type` dropped that declaration from the `types` section
   // — both silent, both invisible to a corpus whose externs are last in the
-  // file. Nothing between an extern's return type and the end of its host bodies
-  // can spell one of these keywords, so widening the set only ends the extern
-  // where it already ended.
+  // file. The contextual heads belong to the set too (issue #4317): running
+  // past a `test` dropped the test from the IR, and past an `event` or a
+  // `boot component` dropped the declaration and let the checker resume
+  // beyond it. A qualified test is stopped at its qualifier ident, which the
+  // forward scan always reaches before its `test` keyword. Nothing between an
+  // extern's return type and the end of its host bodies can spell one of
+  // these heads — a host body is ONE opaque token, never tokenized as revl —
+  // so widening the set only ends the extern where it already ended.
   while (k < ts.length() && !atw(ts, k, "service") && !atw(ts, k, "component")
          && !atw(ts, k, "extern") && !atw(ts, k, "fn") && !atw(ts, k, "pub")
-         && !atw(ts, k, "type") && !atk(ts, k, "eof")) {
+         && !atw(ts, k, "type") && !at_qual_test(ts, k) && !at_event(ts, k)
+         && !at_boot(ts, k) && !atw(ts, k, "test") && !atk(ts, k, "eof")) {
     if (atk(ts, k, "{")) {
       let e = close_brace(ts, k)
       if (e == 0 - 1) { k = ts.length() } else { k = e }
