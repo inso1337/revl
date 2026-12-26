@@ -101,7 +101,7 @@ def locked(pool_dir) -> Iterator[None]:
         raise PoolStateError(
             f"{path} is already held by this thread; the pool lock is not "
             f"re-entrant, so the caller must not take it twice")
-    fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o644)
+    fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
     try:
         _acquire(fd)
         held.add(key)

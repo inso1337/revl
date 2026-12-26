@@ -362,3 +362,14 @@ def test_the_pin_is_what_refused_not_the_chain(certs, monkeypatch):
         assert peer.httpd.seen
     finally:
         peer.close()
+
+
+def test_the_pin_comparison_is_constant_time():
+    """Issue #4456 (P3-CRYPTO-002): the SPKI pin comparison used `!=`, which
+    short-circuits on the first differing byte. It now uses
+    `hmac.compare_digest`. The check is on the generated handler source, since
+    `py_pin_handler` returns a template spliced into the emitted body."""
+    src = tls_pin.py_pin_handler("a" * 64)
+    assert "_hmac.compare_digest" in src
+    assert "_presented !=" not in src
+    assert "hmac" in tls_pin.PY_PIN_IMPORTS
