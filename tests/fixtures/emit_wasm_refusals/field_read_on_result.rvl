@@ -1,0 +1,3 @@
+// A field read off a Result. The frontend accepts it; the reference refuses it
+// ("field access on non-record type"), and the port names it.
+fn remainder(r: Result[Int, Str]) -> Int { return r.n }
