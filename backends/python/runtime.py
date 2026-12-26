@@ -26,7 +26,6 @@ This module is everything an emitted component imports.  It has two halves:
 
 from __future__ import annotations
 
-import asyncio
 import contextvars
 import dataclasses
 import hashlib
@@ -41,7 +40,13 @@ import time
 import types
 import weakref
 from collections import OrderedDict, deque
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
+
+# `asyncio` is imported by the functions that use it, not here (issue #4064): it
+# is a third of this module's import time, and an emitted module that needs only
+# `Ok`/`Err` never runs a coroutine. A program that does has it loaded already.
+if TYPE_CHECKING:
+    import asyncio
 
 # The confidentiality choke point (item 256 Slice 3): `confidential.py`, the
 # sibling module this runtime and the recorder both read, so a `Secret[T]` value
@@ -340,6 +345,19 @@ def _json_schema_error(value, schema, path: str = "$"):
                     f"{confidential.redact_value(value)!r}")
         return None
 
+    # The `nullable` early return comes BEFORE `enum` and `oneOf`: `Opt[V]`
+    # renders as `{**inner, "nullable": true}`, so for a named variant `V` the
+    # flag rides on the union schema itself (`{"oneOf": [...], "nullable":
+    # true}`). Checked after the arms, a null value matches no arm and is
+    # refused before the flag is ever reached, so a `validated` emission whose
+    # response has an `Opt[V]` member could never answer None for it — while
+    # `decode R from v` (#3611) accepts the same document. `None` is a value
+    # of `Opt[T]` whatever `T` renders as, so the flag decides first. (The
+    # null-ambiguous `Opt`s — `Opt[Unit]`, `Opt[Opt[T]]` — never reach here,
+    # refused by `fully_expressible` at the gate.)
+    if schema.get("nullable") and value is None:
+        return None
+
     if "enum" in schema:
         if value not in schema["enum"]:
             return (f"{path}: {confidential.redact_value(value)!r} is not one "
@@ -355,9 +373,6 @@ def _json_schema_error(value, schema, path: str = "$"):
             return (f"{path}: value matches no arm of the union "
                     f"(a well-formed value names exactly one constructor)")
         return f"{path}: value is ambiguous, matching {len(matches)} union arms"
-
-    if schema.get("nullable") and value is None:
-        return None
 
     json_type = schema.get("type")
     if json_type is not None and not _json_type_ok(value, json_type):
@@ -978,6 +993,29 @@ def validate_retry(make_call, budget: int, schema, where: str = "",
         # on a route the register holds as promoted, which is the cutover.
         served = _revl_serve_shadow(_revl_recorded_crossing.get(), value)
         return validated if served is None else served
+
+
+class validate_started:  # noqa: N801: called like the other validate seams
+    """The validate seam of a started completion (`let t = start …`, issue
+    #3968): the task awaits the response and checks it, as the awaited call
+    does in the body. Cancelling before the first tick closes the call's own
+    coroutine, which nothing else would."""
+
+    def __init__(self, awaitable, schema, where: str = "",
+                 constructors=None, grammar=None) -> None:
+        self._awaitable = awaitable
+        self._check = (schema, where, constructors, grammar)
+
+    async def _run(self):
+        return validate_response(await self._awaitable, *self._check)
+
+    def __await__(self):
+        return self._run().__await__()
+
+    def cancel(self) -> None:
+        if inspect.iscoroutine(self._awaitable) \
+                and inspect.getcoroutinestate(self._awaitable) == inspect.CORO_CREATED:
+            self._awaitable.close()
 
 
 async def validate_retry_async(make_call, budget: int, schema, where: str = "",
@@ -2835,6 +2873,8 @@ async def _revl_branch(thunk: Callable[[], Any]) -> _RevlBranchResult:
     The sink is pushed inside this coroutine, which `gather` runs as its own Task
     with a copied context, so the push is task-local and sibling branches never
     see each other's buffer."""
+    import asyncio  # noqa: PLC0415 - only a parallel group needs it
+
     buffer: list = []
     token = _revl_record_sinks.set(_revl_record_sinks.get() + (buffer,))
     try:
@@ -2862,6 +2902,8 @@ async def _revl_parallel(thunks) -> list:
     thunks = list(thunks)
     if not thunks:
         return []
+    import asyncio  # noqa: PLC0415 - only a parallel group needs it
+
     return list(await asyncio.gather(*(_revl_branch(t) for t in thunks)))
 
 
@@ -4233,6 +4275,17 @@ class Frame:
         self._ceiling_bytes: dict = {}
         self._ceiling_started: dict = {}
         self._adopted: list = []
+        # issue #3968: the tasks this activation's provide methods started
+        # (`let t = start …`), in start order, and the ones that failed with
+        # nobody reading the failure, collected when the frame is disposed.
+        # The cancel-all disposer is adopted lazily, at the first `start`, so
+        # a task-free program adopts nothing new.
+        # A dict as an insertion-ordered set: a settled task removes itself.
+        self._tasks: dict = {}
+        self._tasks_adopted: bool = False
+        # set once this activation is being torn down: nothing starts after
+        self._closed: bool = False
+        self.task_residue: list = []
         # item 243 (docs/design/243-witnessed-externs.md): the transactional
         # entries this activation registered, in registration order. A witnessed
         # effect is NOT a bracket — its inverse replays on ABORT ONLY and is
@@ -4885,6 +4938,65 @@ class Frame:
         self.adopt(self.ctx.effect(_setup, label))
         return holder[0]
 
+    def start(self, awaitable: Any, label: str) -> "Task":
+        """`let t = start <call>` inside a provide-method body (issue #3968):
+        run `awaitable` as a task owned by this activation and return its
+        handle. The first start adopts one effect whose disposer cancels every
+        task still running, so a task cannot outlive its component: on unload,
+        abort or swap the running ones are cancelled and each cancellation is
+        recorded. A task that failed and was never read (`result()`, `await`)
+        is recorded then too and joins `task_residue`, which the lifecycle
+        harness reports under `assert no_residue`.
+
+        A method still running after its activation was torn down gets a handle
+        that is already cancelled: an async body never runs, and a job or a
+        recorded crossing the call expression had opened is cancelled."""
+        _estop_check(f"{self.name}.{label}")   # item 443
+        if not self._tasks_adopted and not self._closed:
+            frame = self
+
+            def _setup():
+                def _inverse():
+                    frame._cancel_tasks()
+                _inverse._revl_method = "tasks"
+                yield frame._guard(_inverse)
+
+            self.adopt(self.ctx.effect(_setup, "tasks"))
+            self._tasks_adopted = True
+        task = Task(awaitable, label, self)
+        if self._closed:
+            task.cancel()
+            _record(f"task {label} cancelled on unload")
+            return task
+        self._tasks[task] = None
+        return task
+
+    def _cancel_tasks(self) -> None:
+        """The tasks disposer: cancel what still runs, report what failed
+        unread. Runs once, on the activation's teardown."""
+        self._closed = True
+        for task in list(self._tasks):
+            if task._state == "running":
+                task.cancel()
+                _record(f"task {task.label} cancelled on unload")
+            elif task._state == "failed" and not task._read:
+                _record(f"task {task.label} failed unread: {task._error}")
+                self.task_residue.append({
+                    "kind": "task-residue", "component": self.name,
+                    "method": task.label,
+                    "error": {"type": "TaskFailed", "message": task._error},
+                })
+        self._tasks = {}
+
+    def tracked_tasks(self) -> list:
+        """The tasks the frame still holds: the running ones and the failures
+        nobody has read (introspection for tests)."""
+        return list(self._tasks)
+
+    def running_tasks(self) -> list:
+        """The started tasks still running: introspection for tests."""
+        return [t for t in self._tasks if t._state == "running"]
+
     def _wal(self) -> Optional[Any]:
         """The active `WriteAheadLog` reachable through this frame's `ctx`, or
         `None` (bridge slice: wires the Slice-2a runtime to the WAL/recover
@@ -5523,6 +5635,7 @@ class Frame:
         same durable discharge record — a compensation is never owed on a
         clean unload (teardown-contract.md's "Commit path"), so its seq joins
         the transactional seqs in the one discharge record written here."""
+        self._closed = True   # issue #3968: no task starts from here on
         _estop_poll()   # issue #1504: an armed latch halts this frame first
         # item 443: under an E-Stop, `drain` does NOTHING. It does not flip
         # `_committed` (the halt is a third verdict, not a commit), it writes no
@@ -7318,6 +7431,122 @@ class JobHandle:
         return f"<job#{self.serial} {self.name} {self._state}>"
 
 
+class TaskFailed(RuntimeError):
+    """Awaiting a `Task[T]` whose call failed or was cancelled (issue #3968)."""
+
+
+class Task:
+    """The handle of a started call (`let t = start …`, issue #3968,
+    docs/stdlib-2.0.md §Task): `done()`, the non-blocking `result()`,
+    `cancel()`, and `await t`. The call runs on the event loop from the
+    moment it is started; the frame that started it cancels it on teardown.
+
+    `result()` is `None` while running (revl's `Opt` is host-None/value), an
+    `Ok(value)` once the call returned, an `Err(cause)` once it failed or was
+    cancelled. Reading the result, or awaiting the handle, marks the failure
+    as read; a failure nobody reads is reported when the frame is disposed."""
+
+    __slots__ = ("label", "_frame", "_state", "_value", "_error", "_read",
+                 "_future", "_settled", "_awaitable")
+
+    def __init__(self, awaitable: Any, label: str, frame: Any) -> None:
+        import asyncio  # noqa: PLC0415
+
+        self.label = label
+        self._frame = frame
+        self._awaitable = awaitable
+        self._state = "running"
+        self._value: Any = None
+        self._error: Optional[str] = None
+        self._read = False
+        self._settled = asyncio.Event()
+        _record(f"task {label} start")
+        self._future = asyncio.ensure_future(self._drive(awaitable))
+        self._future.add_done_callback(lambda _: self._release())
+
+    def _release(self) -> None:
+        """Leave the frame's bookkeeping once nothing is left to cancel or to
+        report: the call is over, and a failure has been read. A long-running
+        component starts tasks for as long as it lives."""
+        if self._future.done() and (self._state != "failed" or self._read):
+            self._frame._tasks.pop(self, None)
+
+    async def _drive(self, awaitable: Any) -> None:
+        import asyncio  # noqa: PLC0415
+
+        try:
+            value = await awaitable
+        except asyncio.CancelledError:
+            self._settle("cancelled", error="cancelled")
+            return
+        except Exception as exc:  # noqa: BLE001: the cause is the report
+            self._settle("failed", error=f"{type(exc).__name__}: {exc}")
+            return
+        self._settle("done", value=value)
+
+    def _settle(self, state: str, value: Any = None,
+                error: Optional[str] = None) -> None:
+        if self._state != "running":
+            return
+        self._state = state
+        self._value = value
+        self._error = error
+        self._settled.set()
+        _record(f"task {self.label} {state}"
+                + (f": {error}" if state == "failed" else ""))
+
+    def state(self) -> str:
+        return self._state
+
+    def done(self) -> bool:
+        return self._state != "running"
+
+    def result(self) -> Any:
+        if self._state == "running":
+            return None
+        self._read = True
+        self._release()
+        if self._state == "done":
+            return Ok(self._value)
+        return Err(self._error)
+
+    def cancel(self) -> bool:
+        """running -> cancelled (True); a no-op returning False otherwise."""
+        if self._state != "running":
+            return False
+        import inspect  # noqa: PLC0415
+
+        self._settle("cancelled", error="cancelled")
+        self._future.cancel()
+        if inspect.iscoroutine(self._awaitable) \
+                and inspect.getcoroutinestate(self._awaitable) == inspect.CORO_CREATED:
+            # cancelled before its first tick: the call never ran, close it
+            # so the host does not warn about a coroutine never awaited
+            self._awaitable.close()
+        else:
+            # a handle with its own `cancel()` (a `Job.run` handle, a Future)
+            # is told directly: cancelled before the first tick, `_drive` has
+            # not awaited it yet, so no CancelledError would ever reach it
+            own_cancel = getattr(self._awaitable, "cancel", None)
+            if callable(own_cancel):
+                own_cancel()
+        return True
+
+    async def _wait(self) -> Any:
+        self._read = True
+        await self._settled.wait()
+        self._release()
+        if self._state == "done":
+            return self._value
+        raise TaskFailed(f"task {self.label} {self._state}: {self._error}")
+
+    def __await__(self):
+        return self._wait().__await__()
+
+    def __repr__(self) -> str:  # pragma: no cover: debugging aid
+        return f"<task {self.label} {self._state}>"
+
+
 class Job:
     """Async host builtin (IR v1): `Job.run(name)` schedules a cancellable
     unit of work and returns an awaitable handle — see
@@ -8048,6 +8277,8 @@ class Subscription:
     async def _park(self) -> None:
         """Suspend until something the ladder reads may have changed."""
         if self._wake is None:
+            import asyncio  # noqa: PLC0415 - only a parked consumer needs it
+
             self._wake = asyncio.Event()
         if self._ctx is None:
             # no owner means withdrawal cannot happen, so nothing needs polling:
@@ -8621,6 +8852,8 @@ async def pump_clock_from_wall(stop: "asyncio.Event", poll_s: float = 0.02) -> N
     the wall-ms elapsed since the anchor minus what the clock already holds,
     so a timer fires on its tick (`next_due`), not on a fixed slice.
     """
+    import asyncio  # noqa: PLC0415 - only the pump needs it
+
     anchor = time.monotonic()
     while not stop.is_set():
         elapsed_ms = _wall_elapsed_ms(anchor)

@@ -12,9 +12,9 @@
 
 ["function", "canonical-type-parser-fallbacks-split-fn-type-rejects", "_split_ts_types", 2, 2]
 
-["function", "canonical-type-parser-fallbacks-split-fn-type-rejects", "_ts_type", 1, 1]
+["function", "canonical-type-parser-fallbacks-split-fn-type-rejects", "_ts_type", 2, 2]
 
-["function", "canonical-type-parser-fallbacks-split-fn-type-rejects", "_ts_v3_type", 2, 2]
+["function", "canonical-type-parser-fallbacks-split-fn-type-rejects", "_ts_v3_type", 3, 3]
 
 ["function", "canonical-type-parser-fallbacks-split-fn-type-rejects", "_v3_surface_type", 7, 7]
 
@@ -46,11 +46,11 @@
 
 ["reason", "expression-residuals-expr-rejects-a-malformed-node-async", "Expression residuals: `_expr` rejects a malformed node, async callable in sync context, component-only node without component scope, unbound component name, undeclared config/requirement, invalid host name, unknown unary/binary/kind, malformed spawn target/instance key, and out-of-range or non-string legacy format. Its positive residuals are a non-atomic legacy component call target, legacy-format `$$`, and the top-level `stream-merge` arm: the frontend produces a `stream-merge` only as a `subscribe`'s stream, which `_stream_head` renders directly. `_fn_call` rejects unknown functions or async calls in sync context; `_ts_builtin` rejects an unknown method. The routed requirement proxy, the `Map` subscript, the `do` block and the `subscribe` lowering are covered (issue #106)"]
 
-["function", "expression-residuals-expr-rejects-a-malformed-node-async", "_expr", 18, 18]
+["function", "expression-residuals-expr-rejects-a-malformed-node-async", "_expr", 36, 36]
 
 ["function", "expression-residuals-expr-rejects-a-malformed-node-async", "_fn_call", 2, 2]
 
-["function", "expression-residuals-expr-rejects-a-malformed-node-async", "_ts_builtin", 1, 1]
+["function", "expression-residuals-expr-rejects-a-malformed-node-async", "_ts_builtin", 2, 2]
 
 ["reason", "extern-declared-compensate-item-254-issue-1592-as", "Extern-declared compensate (item 254, issue #1592): `_as_fn_call` re-spells an extern's declared `compensate` slot, lowered in the pure-expression call dialect, as a component `fn` node. Its fall-through returns any other shape unchanged. The frontend lowers every declared slot to a bare named call, so no corpus document can reach that return. selfhost/emit_ts.rvl mirrors the rest of the path (emit_ts_corpus/extern_compensate.rvl)."]
 
@@ -74,7 +74,7 @@
 
 ["function", "frame-allocation-invariants-and-declared-transaction-paths-b", "_has_bracket.walk", 2, 2]
 
-["function", "frame-allocation-invariants-and-declared-transaction-paths-b", "_method_body_needs_frame", 1, 1]
+["function", "frame-allocation-invariants-and-declared-transaction-paths-b", "_method_body_needs_frame", 2, 2]
 
 ["function", "frame-allocation-invariants-and-declared-transaction-paths-b", "_needs_frame.walk", 3, 3]
 
@@ -138,6 +138,10 @@
 
 ["function", "standalone-transport-only-module-calls-main-main-parses", "_main", 22, 22]
 
+["reason", "started-task-reference-only-arms-issue-3968", "Started-task arms (issue #3968). They run only on a program that uses `start` or a `Task[T]`, which the self-host front end refuses with a stated sentence, so there are no self-host bytes for a corpus document to agree with and the reference does not refuse it either. Executed by tests/test_3968_task_start.py and backends/typescript/test_task_start_ts.py."]
+
+["function", "started-task-reference-only-arms-issue-3968", "_reaches_kind", 1, 1]
+
 ["reason", "statement-renderer-rejection-v3-stmt-raises-on-an", "Statement-renderer rejection: `_v3_stmt` raises on an unknown step. The frontend lowers only the mirrored steps; the test-mode `assert` forms are covered (issue #106)"]
 
 ["function", "statement-renderer-rejection-v3-stmt-raises-on-an", "_v3_stmt", 1, 1]
@@ -188,7 +192,7 @@
 
 ["function", "ui-transaction-unit-item-522-issue-1369", "_calls_any", 1, 1]
 
-["function", "ui-transaction-unit-item-522-issue-1369", "_runtime_imports", 1, 1]
+["function", "ui-transaction-unit-item-522-issue-1369", "_runtime_imports", 2, 2]
 
 ["function", "ui-transaction-unit-item-522-issue-1369", "_statement", 1, 1]
 
