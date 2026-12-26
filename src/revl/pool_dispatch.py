@@ -1425,10 +1425,19 @@ def _require_backend(purpose: str) -> None:
 
 
 def off_loopback(host: str) -> bool:
-    """Is a signer that talks to ``host`` exposed to a network? Anything that
-    is not a loopback name is, which is the same line ``serve`` already draws
-    for ``--allow-remote``."""
-    return host not in LOOPBACK_HOSTS
+    """Is a signer that talks to ``host`` exposed to a network? Resolve the
+    name and check the ADDRESS, not the string: a compromised ``/etc/hosts``
+    or split-horizon DNS could point ``localhost`` at an external interface,
+    and the pure-Python timing-variable signer must never be used over a
+    network connection (issue #4436). Fail closed on resolution failure."""
+    try:
+        for info in socket.getaddrinfo(host, None):
+            addr = info[4][0]
+            if not (addr.startswith("127.") or addr == "::1"):
+                return True
+        return False
+    except (socket.gaierror, ValueError, OSError):
+        return True
 
 
 def signer_exposure(host: str, purpose: str) -> bool:
