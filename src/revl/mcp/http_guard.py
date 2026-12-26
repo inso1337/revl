@@ -53,7 +53,8 @@ LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]", "::1")
 
 
 class ExposureError(ValueError):
-    """A listener configuration that would expose the server unsafely."""
+    """A listener that may not or cannot start: its configuration would expose
+    the server unsafely, or its TLS files or its address cannot be used."""
 
 
 def is_loopback(host: str) -> bool:
@@ -293,10 +294,23 @@ class Listener(ThreadingHTTPServer):
         family = socket.AF_INET6 if ":" in exposure.host.strip("[]") else socket.AF_INET
         self.address_family = family
         self.exposure = exposure
-        self.tls_context = server_tls_context(exposure)
+        # issue #4184: what the operator got wrong about the files or the address
+        # is a refusal naming them, not the socket's or ssl's traceback
+        try:
+            self.tls_context = server_tls_context(exposure)
+        except OSError as error:   # `ssl.SSLError` is one
+            files = [exposure.tls_cert, exposure.tls_key, exposure.tls_client_ca]
+            raise ExposureError(f"cannot load the TLS files {', '.join(filter(None, files))}: "
+                                f"{error.strerror or error}") from error
         # read before `super().__init__`, which binds and listens with it
         self.request_queue_size = listen_backlog()
-        super().__init__((exposure.host.strip("[]"), exposure.port), handler_class)
+        host = exposure.host.strip("[]")
+        try:
+            super().__init__((host, exposure.port), handler_class)
+        except (OSError, OverflowError, UnicodeError) as error:
+            shown = f"[{host}]" if ":" in host else host
+            raise ExposureError(f"cannot listen on {shown}:{exposure.port}: "
+                                f"{getattr(error, 'strerror', None) or error}") from error
         exposure.bound_port = self.server_address[1]
 
     def finish_request(self, request, client_address) -> None:

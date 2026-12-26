@@ -387,24 +387,50 @@ pub fn mangle_module(name: Str) -> Str {
   return name
 }
 
-// The module half of `_mangle_local` (issue #3127): a local spelled exactly
-// like one of the document's module-level names takes the spelling that name's
-// own read takes, because a read cannot tell the two apart. The rest of the
-// reference's local family (the globals and helpers a local would shadow, and
-// the document's escape rung) is not ported yet (issue #3179), so any other
-// local keeps the keyword ladder.
+// The trailing `_` count of a spelling.
+fn underscore_tail(name: Str) -> Int {
+  var n = 0
+  while (n < name.length() && name.charAt(name.length() - 1 - n) == "_") { n = n + 1 }
+  return n
+}
+
+// `_module_scope`'s rung: one `_` more than any module name, or its emitted
+// spelling, ends with, so an escaped local never lands on a module binding
+// the same function may read. An ADT case's declaration spelling
+// (`_mangle(n, EMITTER_RESERVED | JS_GLOBAL_RESERVED)`) escapes over a subset
+// of the module family, so `mangle_module` already reaches its tail.
+fn local_rung(module: Map[Str, Str]) -> Int {
+  var tail = 0
+  for (n of module.keys()) {
+    let a = underscore_tail(n)
+    let b = underscore_tail(mangle_module(n))
+    if (a > tail) { tail = a }
+    if (b > tail) { tail = b }
+  }
+  return tail + 1
+}
+
+// `_reserved_for_locals` (issue #3179): a function-local binding spelled like
+// a JS global, an imported name or an emitted helper would shadow, inside that
+// function, the name the emitted code reads bare (a parameter `BigInt` hid the
+// `BigInt.asIntN` of checked Int arithmetic). The same family as the module one.
+fn reserved_for_locals(root: Str) -> Bool {
+  return module_reserved(root)
+}
+
+// `_mangle_local`: a local spelled exactly like one of the document's
+// module-level names takes the spelling that name's own read takes, because a
+// read cannot tell the two apart (issue #3127). Any other local whose root is
+// a JS keyword, the scaffolding (`EMITTER_RESERVED`, issue #3573: a capture
+// named `ctx` is bound by the frontend as `ctx_` and must ladder once more) or
+// the local family (issue #3179) gains the document's rung of `_`.
 pub fn local_ident(name: Str, module: Map[Str, Str]) -> Str {
   if (module.has(name)) { return mangle_module(name) }
-  // issue #3573: a local also takes the SCAFFOLDING ladder
-  // (`EMITTER_RESERVED`: `ctx`, `config`, `rawConfig`, `host`, `Context`),
-  // exactly as the reference's `_mangle_local` folds it for the binding and
-  // capture roles: a capture named `ctx` is bound by the frontend as `ctx_`
-  // and must ladder once more to `ctx__`, not stay one rung short at `ctx_`.
-  // (The rest of the reference's local family — the globals and helpers a
-  // local would shadow — stays unported, issue #3179.)
   var root = name
   while (root.length() > 0) {
-    if (is_js_reserved(root) || is_emitter_reserved(root)) { return name.concat("_") }
+    if (is_js_reserved(root) || is_emitter_reserved(root) || reserved_for_locals(root)) {
+      return name.concat("_".repeat(local_rung(module)))
+    }
     if (root.charAt(root.length() - 1) != "_") { return name }
     root = root.slice(0, root.length() - 1)
   }
@@ -508,7 +534,7 @@ pub fn fn_type_arrow_index(name: Str) -> Int {
 
 // `_ts_v3_list_type`: `T[]`, with a top-level union element parenthesised, since
 // `[]` binds tighter than `|` (issue #2297). `=>` is not a closing `>`.
-fn ts_list_type(elem: Str) -> Str {
+pub fn ts_list_type(elem: Str) -> Str {
   var depth = 0
   var i = 0
   let n = elem.length()

@@ -51,7 +51,7 @@ Tree: revl main at commit 45bec431f.
 | Torn tail sealed before append | `src/revl/wal.py:342-343`; `tests/test_wal_torn_tail_535.py` (8 tests) | shipped | issue 535: unsealed append merged a fence into the torn line and re-ran an inverse |
 | Emission start/complete/failed entries, "failure does not prove nothing reached the world" | `docs/crash-recovery.md:14-24`; `tests/test_wal_emission_start_*_2345.py` | shipped | py tier; go/rust/java wrap `extern emission fn` the same way (`docs/crash-recovery.md:36-50`) |
 | `--require-settled-wal` | `src/revl/run.py:112,1239,2690`; `docs/crash-recovery.md:69-76` | shipped | py single-process backend only (`src/revl/run.py:2694`) |
-| Operator acknowledgement | `docs/crash-recovery.md:78-85`; `tests/test_emission_settlement_2183.py:160` (writes `operator-resolved` entries); `tests/test_recovery_seqless_settled_2231.py` | shipped | tests named, not re-run |
+| Operator acknowledgement | `docs/crash-recovery.md:78-85`; `tests/test_emission_settlement_2183.py:160` (writes `operator-resolved` entries); `tests/rvl/recover_seqless.rvl` | shipped | tests named, not re-run |
 | Reconstructible vs closure-only inverse descriptors | `backends/python/replay.py:2050` (`inverse_descriptor`), `:2416` | shipped | |
 | Outlives-the-process policy is stated and defaults to unknown | `backends/python/replay.py:1977` (`_OUTLIVES_HINTS`); `docs/crash-recovery.md:140-150` | shipped | a name-hint policy, see limits |
 | Roll forward / roll back / steady-state residue | `src/revl/recovery.py:793` (`_roll_forward`), `:297` (`recover`), `:632` (`_steady_state_residue`); `tests/test_crash_recovery.py` (39 tests) | shipped | |

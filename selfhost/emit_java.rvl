@@ -64,6 +64,14 @@
 //     rest of the emitted unit CALLS are spliced in, closed over helper-to-helper
 //     calls. Corpus: tests/fixtures/emit_java_corpus/stdlib_builtins.rvl and
 //     map_inference_builtins.rvl.
+//   * LOCAL ARROWS and `let` patterns in a fn body (`_bind_local_arrow`,
+//     `_inline_arrow`, the `let_pattern` step; corpus local_arrows.rvl). What
+//     the reference refuses is named (`<<UNSUPPORTED-EXPR:arrow>>`,
+//     `<<UNSUPPORTED-arrow-arg|param|capture:..>>`). NOT MIRRORED (issue #4141):
+//     shapes the reference emits as wrong Java are refused by name instead
+//     (`<<UNSUPPORTED-arrow-bind|scope|repeat|unread:..>>`, see `inline_arrow`;
+//     fixtures emit_java_reference_defects/).
+//
 //
 // ============================================================ WHAT IT DEFERS
 // Reported for follow-on java-emitter slices, deliberately OUT of this slice —
@@ -108,10 +116,9 @@
 //     the canonical Float->Str `revlFtoa` (so `${aFloat}` interpolation is
 //     excluded, since it also pulls in the `_emit_ftoa_helper` block, and a Float
 //     `to_str()` receiver surfaces `<<UNSUPPORTED-ftoa:to_str>>`);
-//   * java-specific NUANCES — the `_reject_fn_type` refusal of a declared function
-//     type, local `let`-bound arrows and their `_inline_arrow` beta-reduction, and
-//     `let_pattern` (the reference threads a per-`_V3Ctx` emission-order index
-//     through its temp name, which this port does not carry yet).
+//   * java-specific NUANCES: the `_reject_fn_type` refusal of a declared function
+//     type, and an arrow or a `let_pattern` bound inside a component method body
+//     (the modern component path above admits no method-body `let`).
 //
 // ------------------------------------------------------ the erased-IR boundary
 // Navigation of the IR is PURE revl through stdlib/value.rvl's `value_*` (items
@@ -125,9 +132,11 @@
 // scan), no `@py` needed.
 use "../stdlib/value.rvl" {
   value_kind, value_is_null, value_field, value_keys,
-  value_list, value_at, value_str, value_bool, value_opt, value_int, value_children
+  value_list, value_at, value_str, value_bool, value_opt, value_int, value_children,
+  value_has_key
 }
-use "../stdlib/str.rvl" { trim, split_top, last_index_of, rstrip }
+use "../stdlib/str.rvl" { trim, split_top, last_index_of, rstrip, contains }
+use "../stdlib/json.rvl" { json_parse }
 use "../stdlib/list.rvl" { list_contains, list_sort, list_dedup }
 
 // ------------------------------------------------- host formatting (kept @py)
@@ -664,12 +673,36 @@ type Ctx = {
   pt: Map[Str, Str], fret: Map[Str, Str],
   // the generic fns whose every type parameter a parameter binds (`gx`), whose
   // call javac infers exactly from exact arguments; see `infers_exactly`
-  gx: Map[Str, Bool]
+  gx: Map[Str, Bool],
+  // issue #3144: the record each ambiguous literal of the top-level fn being
+  // emitted builds, keyed by its `__rn` (`number_records`, `pin_record_targets`);
+  // empty in every other body
+  rt: Map[Str, Str],
+  // the local `let`s bound to an arrow (`_V3Ctx.arrows`)
+  arrows: Map[Str, LocalArrow],
+  // keys of `rn` whose argument has to run: `true` once only, `false` may
+  // repeat but not be left out (`inline_arrow`)
+  held: Map[Str, Bool]
+}
+// A local arrow: its node and, per captured `var`, its snapshot local.
+type LocalArrow = { arrow: Any, captures: Map[Str, Str] }
+fn arrow_of(arrow: Any, captures: Map[Str, Str]) -> LocalArrow {
+  return { arrow: arrow, captures: captures }
 }
 // A rendered expression: its text AND the running match-temp counter.
 type Rendered = { text: Str, counter: Int }
 // One or more statement lines AND the threaded match counter.
 type Sout = { lines: List[Str], counter: Int }
+// Fn-body lines and the state they leave: the match counter, the
+// destructure index (`_V3Ctx._gensym_counter`) and the arrows in scope.
+type Body = { lines: List[Str], counter: Int, gensym: Int, arrows: Map[Str, LocalArrow] }
+fn body_of(lines: List[Str], counter: Int, gensym: Int, ctx: Ctx) -> Body {
+  return { lines: lines, counter: counter, gensym: gensym, arrows: ctx.arrows }
+}
+// a block's lines closed with `}`, and the state its last statement leaves
+fn closed(lines: List[Str], pad: Str, br: Body) -> Body {
+  return { lines: lines.push(pad.concat("}")), counter: br.counter, gensym: br.gensym, arrows: br.arrows }
+}
 
 fn map_get(m: Map[Str, Str], k: Str) -> Str {
   return match m.lookup(k) { Some(v) => v, None => "" }
@@ -949,10 +982,14 @@ fn host_root_of(hfn: Str) -> Str {
 }
 
 // -------------------------------------------------------------- expressions
-fn render_var(node: Any, ctx: Ctx) -> Str {
-  let name = value_str(value_field(node, "name"))
-  if (has_fn(ctx, name)) { return fn_name(name) }
+// `_v3_var`, by name. A renamed name wins over a top-level fn; a local arrow
+// named as a value is refused.
+fn render_var(name: Str, ctx: Ctx) -> Str {
+  let renamed = ctx.rn.has(name)
+  if (!renamed && has_fn(ctx, name)) { return fn_name(name) }
   let m = ident_binding(name)
+  if (renamed) { return map_get(ctx.rn, name) }
+  if (ctx.arrows.has(name)) { return "<<UNSUPPORTED-EXPR:arrow>>" }
   if (name == "None") { return "java.util.Optional.empty()" }
   return m
 }
@@ -1057,6 +1094,20 @@ fn v3_len(target: Str) -> Str { return `revlLength(${target})` }
 //   * `div_floor`/`div_euclid`/`mod`, whose `revlDivFloor`/`revlDivEuclid`/
 //     `revlMod` helpers live in the separate int-arith block;
 //   * a Float `to_str`, which routes through the canonical `revlFtoa`.
+// `_JAVA_CHAR_CLASS`: the predicate body of each classifier over `_rc`.
+fn java_char_class(method: Str) -> Str {
+  let digit = `"0".compareTo(_rc) <= 0 && _rc.compareTo("9") <= 0`
+  let lower = `"a".compareTo(_rc) <= 0 && _rc.compareTo("z") <= 0`
+  let upper = `"A".compareTo(_rc) <= 0 && _rc.compareTo("Z") <= 0`
+  if (method == "is_digit") { return digit }
+  if (method == "is_alpha") { return `(${lower}) || (${upper})` }
+  if (method == "is_alnum") { return `(${digit}) || (${lower}) || (${upper})` }
+  if (method == "is_space") {
+    return `_rc.equals(" ") || _rc.equals("\\t") || _rc.equals("\\n") || _rc.equals("\\r")`
+  }
+  return ""
+}
+
 fn v3_builtin(method: Str, target: Str, args: List[Str], recv: Str) -> Str {
   // The total arithmetic forms: the static helpers emitted by
   // `checked_arith_helpers` evaluate each operand once and return a typed
@@ -1118,6 +1169,14 @@ fn v3_builtin(method: Str, target: Str, args: List[Str], recv: Str) -> Str {
   if (method == "to_char") {
     return `((java.util.function.LongFunction<String>) (_cp) -> (_cp < 0 || _cp > 0x10FFFF || (_cp >= 0xD800 && _cp <= 0xDFFF)) ? "" : new String(Character.toChars((int) _cp))).apply(${target})`
   }
+  // Single-character ASCII classification (item 233, docs/stdlib-2.0.md
+  // §Str.is_alnum, issue #3144): `compareTo` is UTF-16 code-unit order, which is
+  // code-point order for ASCII; an empty receiver is false, never a fault. The
+  // lambda binds the receiver once.
+  let cls = java_char_class(method)
+  if (cls != "") {
+    return `((java.util.function.Predicate<String>) (_rc) -> ${cls}).test(${target})`
+  }
   // The reference raises `unknown builtin method`; a pure self-host emitter fn
   // cannot fail, so the refusal travels as a loud marker (item 207).
   return `<<UNSUPPORTED-BUILTIN:${method}>>`
@@ -1145,8 +1204,249 @@ fn render_adt(case: Str, args: List[Str], ctx: Ctx) -> Str {
   return `<<UNSUPPORTED-ADT:${case}>>`
 }
 
-// `_v3_call`: the 2.0 `callee`/`args` form. Arrow callees (beta-reduced by the
-// reference) are DEFERRED; a method-call callee lowers as a real invocation.
+// ------------------------------------------------------------ local arrows
+// An arrow has no Java declaration: `let g = v => ..` emits nothing and `g(a)`
+// emits the body with `a` substituted for `v`. The bindings in scope ride on
+// the `Ctx` (`arrows`), handed from statement to statement.
+
+// `_subexprs`: the children, direct or list items, with a `kind`.
+fn subexprs(node: Any) -> List[Any] {
+  var out = []
+  for (v of value_children(node)) {
+    if (value_has_key(v, "kind")) { out = out.push(v) }
+    for (item of value_list(v)) {
+      if (value_has_key(item, "kind")) { out = out.push(item) }
+    }
+  }
+  return out
+}
+// `_name_uses`
+fn name_uses(node: Any, name: Str) -> Int {
+  let kind = node_kind(node)
+  var total = 0
+  if ((kind == "var" && value_str(value_field(node, "name")) == name)
+      || (kind == "name" && value_str(value_field(node, "id")) == name)) { total = 1 }
+  for (sub of subexprs(node)) { total += name_uses(sub, name) }
+  return total
+}
+// `_arrow_callee`, as a test and a read: a literal, or a `let` bound to one.
+fn calls_arrow(callee: Any, ctx: Ctx) -> Bool {
+  let ck = node_kind(callee)
+  return ck == "arrow" || (ck == "var" && ctx.arrows.has(value_str(value_field(callee, "name"))))
+}
+fn arrow_callee(callee: Any, ctx: Ctx) -> LocalArrow {
+  let none: Map[Str, Str] = Map.empty()
+  return match ctx.arrows.lookup(value_str(value_field(callee, "name"))) {
+    Some(b) => b,
+    None => arrow_of(callee, none)
+  }
+}
+fn arrow_repeatable_kind(kind: Str) -> Bool {
+  return list_contains(["lit", "var", "name", "config", "req", "field", "index", "un", "bin",
+                        "if", "len"], kind)
+}
+fn all_repeatable(nodes: List[Any], ctx: Ctx, strict: Bool) -> Bool {
+  for (n of nodes) { if (!arrow_repeatable(n, ctx, strict)) { return false } }
+  return true
+}
+// `_arrow_repeatable`. A call of a local arrow is judged by what it expands
+// to. `strict` adds what the reference misses: a name renamed to an argument
+// that may run once only (`ctx.held`).
+fn arrow_repeatable(node: Any, ctx: Ctx, strict: Bool) -> Bool {
+  let kind = node_kind(node)
+  if (kind == "call") {
+    let callee = value_field(node, "callee")
+    if (!calls_arrow(callee, ctx)) { return false }
+    return arrow_repeatable(value_field(arrow_callee(callee, ctx).arrow, "body"), ctx, strict)
+      && all_repeatable(value_list(value_field(node, "args")), ctx, strict)
+  }
+  if (!arrow_repeatable_kind(kind)) { return false }
+  if (strict && (kind == "var" || kind == "name")
+      && runs_once(ctx, value_str(value_field(node, kind == "var" ? "name" : "id")))) { return false }
+  return all_repeatable(subexprs(node), ctx, strict)
+}
+
+// ---- issue #4141: NOT ports. The reference emits wrong Java for the shapes
+// these walks find.
+
+fn runs_once(ctx: Ctx, name: Str) -> Bool {
+  return match ctx.held.lookup(name) { Some(once) => once, None => false }
+}
+// Whether leaving the argument out cannot be observed: no call and no trap
+// (an operator can overflow, an index can be out of range).
+fn arrow_droppable(node: Any, ctx: Ctx) -> Bool {
+  let kind = node_kind(node)
+  if (!list_contains(["lit", "var", "name", "config", "req", "field", "if", "len"], kind)) { return false }
+  if ((kind == "var" || kind == "name")
+      && ctx.held.has(value_str(value_field(node, kind == "var" ? "name" : "id")))) { return false }
+  for (sub of subexprs(node)) { if (!arrow_droppable(sub, ctx)) { return false } }
+  return true
+}
+
+// The nodes below `v`, `record` fields and `match` arms included.
+fn nodes_below(v: Any) -> List[Any] {
+  var out = []
+  for (c of value_children(v)) {
+    if (value_has_key(c, "kind")) {
+      out = out.push(c)
+    } else {
+      for (n of nodes_below(c)) { out = out.push(n) }
+    }
+  }
+  return out
+}
+fn binds_param(arrow: Any, name: Str) -> Bool {
+  for (p of value_list(value_field(arrow, "params"))) {
+    if (value_str(p) == name) { return true }
+  }
+  return false
+}
+// How many reads of `name` one run evaluates, at most (`most`) or at least.
+// A `match` arm, a branch and the right of `&&`, `||`, `??` run on some paths
+// only; a bind or parameter of the same name hides it; a callee is not a read.
+fn evals(node: Any, name: Str, most: Bool) -> Int {
+  let kind = node_kind(node)
+  if (kind == "var" || kind == "name") {
+    return value_str(value_field(node, kind == "var" ? "name" : "id")) == name ? 1 : 0
+  }
+  if (kind == "arrow" && binds_param(node, name)) { return 0 }
+  if (kind == "match") {
+    var pick = 0
+    var first = true
+    for (arm of value_list(value_field(node, "arms"))) {
+      var n = 0
+      if (value_str(value_field(arm, "bind")) != name) { n = evals(value_field(arm, "body"), name, most) }
+      if (first || (most && n > pick) || (!most && n < pick)) { pick = n }
+      first = false
+    }
+    return evals(value_field(node, "scrutinee"), name, most) + pick
+  }
+  if (kind == "if") {
+    let a = evals(value_field(node, "then"), name, most)
+    let b = evals(value_field(node, "else"), name, most)
+    let hi = a > b ? a : b
+    let lo = a > b ? b : a
+    return evals(value_field(node, "cond"), name, most) + (most ? hi : lo)
+  }
+  if (kind == "bin" && list_contains(["&&", "||", "??"], value_str(value_field(node, "op")))) {
+    let right = most ? evals(value_field(node, "right"), name, most) : 0
+    return evals(value_field(node, "left"), name, most) + right
+  }
+  if (kind == "call" && node_kind(value_field(node, "callee")) == "var") {
+    var args = 0
+    for (a of value_list(value_field(node, "args"))) { args += evals(a, name, most) }
+    return args
+  }
+  var total = 0
+  for (k of nodes_below(node)) { total += evals(k, name, most) }
+  return total
+}
+// A `match` bind the rename map carries and its arm reads: the reference
+// prints the map's text for it. "" when there is none.
+fn shadowed_bind(node: Any, keys: Map[Str, Str]) -> Str {
+  if (node_kind(node) == "match") {
+    for (arm of value_list(value_field(node, "arms"))) {
+      let bind = value_str(value_field(arm, "bind"))
+      if (keys.has(bind) && evals(value_field(arm, "body"), bind, true) > 0) { return bind }
+    }
+  }
+  for (k of nodes_below(node)) {
+    let below = shadowed_bind(k, keys)
+    if (below != "") { return below }
+  }
+  return ""
+}
+// A name a bound arrow reads from outside itself (`bound` holds its own)
+// that the caller's rename map carries. "" when there is none.
+fn scope_leak(node: Any, bound: List[Str], rn: Map[Str, Str]) -> Str {
+  let kind = node_kind(node)
+  if (kind == "var" || kind == "name") {
+    let name = value_str(value_field(node, kind == "var" ? "name" : "id"))
+    return (rn.has(name) && !list_contains(bound, name)) ? name : ""
+  }
+  var inner = bound
+  if (kind == "arrow") {
+    for (p of value_list(value_field(node, "params"))) { inner = inner.push(value_str(p)) }
+  }
+  if (kind == "match") {
+    let scrutinee = scope_leak(value_field(node, "scrutinee"), bound, rn)
+    if (scrutinee != "") { return scrutinee }
+    for (arm of value_list(value_field(node, "arms"))) {
+      let leak = scope_leak(value_field(arm, "body"), bound.push(value_str(value_field(arm, "bind"))), rn)
+      if (leak != "") { return leak }
+    }
+    return ""
+  }
+  var below = nodes_below(node)
+  if (kind == "call" && node_kind(value_field(node, "callee")) == "var") {
+    below = value_list(value_field(node, "args"))
+  }
+  for (k of below) {
+    let leak = scope_leak(k, inner, rn)
+    if (leak != "") { return leak }
+  }
+  return ""
+}
+// `_inline_arrow`: the body, each parameter renamed to its parenthesised
+// argument (keyed by the MANGLED name, as in the reference) and each captured
+// `var` to its snapshot. `bound` is false for a literal applied on the spot.
+// The checker refuses a wrong arity, so that guard has no counterpart.
+fn inline_arrow(b: LocalArrow, bound: Bool, arg_nodes: List[Any], args: List[Str], ctx: Ctx, counter: Int) -> Rendered {
+  let body = value_field(b.arrow, "body")
+  let params = value_list(value_field(b.arrow, "params"))
+  // The reference's refusals, in its order. It renders every argument, read
+  // or not, so a marker in one is never dropped.
+  for (p of params) {
+    if (list_contains(emitter_reserved(), value_str(p))) {
+      return { text: `<<UNSUPPORTED-arrow-param:${value_str(p)}>>`, counter: counter }
+    }
+  }
+  var i = 0
+  for (p of params) {
+    let param = mangle(value_str(p))
+    if (name_uses(body, param) > 1 && !arrow_repeatable(arg_nodes[i], ctx, false)) {
+      return { text: `<<UNSUPPORTED-arrow-arg:${param}>>`, counter: counter }
+    }
+    if (contains(args[i], "<<UNSUPPORTED")) { return { text: args[i], counter: counter } }
+    i += 1
+  }
+  // What the reference emits wrongly (issue #4141).
+  var inner = ctx.rn
+  var held = ctx.held
+  var own = []
+  for (k of b.captures.keys()) {
+    inner = inner.set(k, map_get(b.captures, k))
+    held = held.remove(k)
+    own = own.push(k)
+  }
+  for (p of params) { own = own.push(value_str(p)) }
+  if (bound) {
+    let leak = scope_leak(body, own, ctx.rn)
+    if (leak != "") { return { text: `<<UNSUPPORTED-arrow-scope:${leak}>>`, counter: counter } }
+  }
+  i = 0
+  for (p of params) {
+    let param = mangle(value_str(p))
+    let once = !arrow_repeatable(arg_nodes[i], ctx, true)
+    let stays = !arrow_droppable(arg_nodes[i], ctx)
+    if (once && evals(body, param, true) > 1) {
+      return { text: `<<UNSUPPORTED-arrow-repeat:${param}>>`, counter: counter }
+    }
+    if (stays && evals(body, param, false) < 1) {
+      return { text: `<<UNSUPPORTED-arrow-unread:${param}>>`, counter: counter }
+    }
+    held = (once || stays) ? held.set(param, once) : held.remove(param)
+    inner = inner.set(param, `(${args[i]})`)
+    i += 1
+  }
+  let hidden = shadowed_bind(body, inner)
+  if (hidden != "") { return { text: `<<UNSUPPORTED-arrow-bind:${hidden}>>`, counter: counter } }
+  let r = render_expr(body, set_inline(ctx, inner, held), counter)
+  return { text: `(${r.text})`, counter: r.counter }
+}
+
+// `_v3_call`: the 2.0 `callee`/`args` form. An arrow callee is inlined; a
+// method-call callee lowers as a real invocation.
 fn render_call(node: Any, ctx: Ctx, counter: Int) -> Rendered {
   let callee = value_field(node, "callee")
   let arg_nodes = value_list(value_field(node, "args"))
@@ -1165,6 +1465,10 @@ fn render_call(node: Any, ctx: Ctx, counter: Int) -> Rendered {
     let tn = value_field(node, "target")
     let tr = render_expr(tn, ctx, c)
     return { text: `${tr.text}.${method_name(value_str(value_field(node, "method")))}(${args.join(", ")})`, counter: tr.counter }
+  }
+  // a call is resolved against the local arrows first
+  if (calls_arrow(callee, ctx)) {
+    return inline_arrow(arrow_callee(callee, ctx), node_kind(callee) != "arrow", arg_nodes, args, ctx, c)
   }
   let ck = node_kind(callee)
   if (ck == "var") {
@@ -1195,7 +1499,7 @@ fn render_record(node: Any, ctx: Ctx, counter: Int) -> Rendered {
   let fields = value_list(value_field(node, "fields"))
   var names = []
   for (f of fields) { names = names.push(value_str(value_at(f, 0))) }
-  let tn = record_type_for_fields(ctx, names)
+  let tn = record_type_for_node(ctx, node, names)
   var by: Map[Str, Str] = Map.empty()
   var c = counter
   for (f of fields) {
@@ -1561,7 +1865,7 @@ fn render_inner(node: Any, ctx: Ctx, counter: Int) -> Rendered {
   let kind = node_kind(node)
   if (kind == "format") { return render_format(node, ctx, counter) }
   if (kind == "lit") { return { text: java_lit(node), counter: counter } }
-  if (kind == "var") { return { text: render_var(node, ctx), counter: counter } }
+  if (kind == "var") { return { text: render_var(value_str(value_field(node, "name")), ctx), counter: counter } }
   if (kind == "name") {
     // A modern component capture (`this.sink`) arrives via the rename map;
     // otherwise a bare `name` is `_ident(.., "binding")`.
@@ -1760,80 +2064,127 @@ fn let_keyword(node: Any, ctx: Ctx) -> Str {
   return "final var"
 }
 
-fn emit_stmts(nodes: List[Any], ctx: Ctx, indent: Int, counter: Int) -> Sout {
+fn emit_stmts(nodes: List[Any], ctx: Ctx, indent: Int, counter: Int, gensym: Int) -> Body {
   var lines = []
   var c = counter
+  var g = gensym
+  var cx = ctx
   for (n of nodes) {
-    let r = v3_stmt(n, ctx, indent, c)
+    let r = v3_stmt(n, cx, indent, c, g)
     lines = lines.concat(r.lines)
     c = r.counter
+    g = r.gensym
+    cx = set_arrows(cx, r.arrows)
   }
-  return { lines: lines, counter: c }
+  return body_of(lines, c, g, cx)
 }
 
-// `_v3_stmt`: one fn-body step -> its emitted (indented) lines.
-fn v3_stmt(node: Any, ctx: Ctx, indent: Int, counter: Int) -> Sout {
+// `_bind_local_arrow`: a `let` of an arrow or an alias of one emits only the
+// by-value snapshot of each captured `var`.
+fn bind_local_arrow(nm: Str, raw: Any, ctx: Ctx, pad: Str, counter: Int, gensym: Int) -> Body {
+  if (node_kind(raw) != "arrow") {
+    return body_of([], counter, gensym, set_arrows(ctx, ctx.arrows.set(nm, arrow_callee(raw, ctx))))
+  }
+  var captures: Map[Str, Str] = Map.empty()
+  var out = []
+  for (cv of value_list(value_field(raw, "captures"))) {
+    let captured = value_str(cv)
+    if (list_contains(emitter_reserved(), captured)) {
+      return body_of([pad.concat(`<<UNSUPPORTED-arrow-capture:${captured}>>`)], counter, gensym, ctx)
+    }
+    let snapshot = `__revl_capture_${nm}_${captured}`
+    out = out.push(pad.concat(`final var ${snapshot} = ${render_var(captured, ctx)};`))
+    captures = captures.set(captured, snapshot)
+  }
+  return body_of(out, counter, gensym, set_arrows(ctx, ctx.arrows.set(nm, arrow_of(raw, captures))))
+}
+
+// `_v3_stmt`: one fn-body step -> its lines. Arrow bindings are keyed by the
+// MANGLED name and outlive their block, as in the reference: a name is dropped
+// only when a `let`, an assignment or a loop rebinds it.
+fn v3_stmt(node: Any, ctx: Ctx, indent: Int, counter: Int, gensym: Int) -> Body {
   let pad = ind(indent)
   let step = value_str(value_field(node, "step"))
   if (step == "let" || step == "assign") {
     let nm = ident_binding(value_str(value_field(node, "name")))
-    let r = render_expr(value_field(node, "value"), ctx, counter)
+    let raw = value_field(node, "value")
+    if (step == "let" && calls_arrow(raw, ctx)) { return bind_local_arrow(nm, raw, ctx, pad, counter, gensym) }
+    // the name no longer denotes an arrow
+    let cx = set_arrows(ctx, ctx.arrows.remove(nm))
+    let r = render_expr(raw, cx, counter)
     if (step == "let") {
-      return { lines: [pad.concat(`${let_keyword(node, ctx)} ${nm} = ${r.text};`)], counter: r.counter }
+      return body_of([pad.concat(`${let_keyword(node, cx)} ${nm} = ${r.text};`)], r.counter, gensym, cx)
     }
-    return { lines: [pad.concat(`${nm} = ${r.text};`)], counter: r.counter }
+    return body_of([pad.concat(`${nm} = ${r.text};`)], r.counter, gensym, cx)
   }
   if (step == "return") {
     let e = value_field(node, "expr")
-    if (value_is_null(e)) { return { lines: [pad.concat("return;")], counter: counter } }
+    if (value_is_null(e)) { return body_of([pad.concat("return;")], counter, gensym, ctx) }
     let r = render_expr(e, ctx, counter)
-    return { lines: [pad.concat(`return ${r.text};`)], counter: r.counter }
+    return body_of([pad.concat(`return ${r.text};`)], r.counter, gensym, ctx)
   }
   if (step == "if") {
     let cr = render_expr(value_field(node, "cond"), ctx, counter)
     var out = [pad.concat(`if (${cr.text}) {`)]
-    let tr = emit_stmts(value_list(value_field(node, "then")), ctx, indent + 1, cr.counter)
-    out = out.concat(tr.lines)
-    var c = tr.counter
+    var br = emit_stmts(value_list(value_field(node, "then")), ctx, indent + 1, cr.counter, gensym)
+    out = out.concat(br.lines)
     let els = value_list(value_field(node, "else"))
     if (els.length() > 0) {
       out = out.push(pad.concat("} else {"))
-      let er = emit_stmts(els, ctx, indent + 1, c)
-      out = out.concat(er.lines)
-      c = er.counter
+      br = emit_stmts(els, set_arrows(ctx, br.arrows), indent + 1, br.counter, br.gensym)
+      out = out.concat(br.lines)
     }
-    out = out.push(pad.concat("}"))
-    return { lines: out, counter: c }
+    return closed(out, pad, br)
   }
   if (step == "while") {
     let cr = render_expr(value_field(node, "cond"), ctx, counter)
-    var out = [pad.concat(`while (${cr.text}) {`)]
-    let br = emit_stmts(value_list(value_field(node, "body")), ctx, indent + 1, cr.counter)
-    out = out.concat(br.lines)
-    out = out.push(pad.concat("}"))
-    return { lines: out, counter: br.counter }
+    let br = emit_stmts(value_list(value_field(node, "body")), ctx, indent + 1, cr.counter, gensym)
+    return closed([pad.concat(`while (${cr.text}) {`)].concat(br.lines), pad, br)
   }
   if (step == "for") {
-    let ir = render_expr(value_field(node, "iterable"), ctx, counter)
     let bind = ident_binding(value_str(value_field(node, "bind")))
-    var out = [pad.concat(`for (var ${bind} : ${ir.text}) {`)]
-    let br = emit_stmts(value_list(value_field(node, "body")), ctx, indent + 1, ir.counter)
-    out = out.concat(br.lines)
-    out = out.push(pad.concat("}"))
-    return { lines: out, counter: br.counter }
+    let cx = set_arrows(ctx, ctx.arrows.remove(bind))
+    let ir = render_expr(value_field(node, "iterable"), cx, counter)
+    let br = emit_stmts(value_list(value_field(node, "body")), cx, indent + 1, ir.counter, gensym)
+    return closed([pad.concat(`for (var ${bind} : ${ir.text}) {`)].concat(br.lines), pad, br)
+  }
+  // `let_pattern`: one temporary, then each name reads its field or position
+  if (step == "let_pattern") {
+    let r = render_expr(value_field(node, "value"), ctx, counter)
+    let tmp = `__revl_destructure_${gensym + 1}`
+    let keyword = value_bool(value_field(node, "mutable")) ? "var" : "final var"
+    var out = [pad.concat(`${keyword} ${tmp} = ${r.text};`)]
+    let names = value_list(value_field(node, "names"))
+    if (value_str(value_field(node, "pattern")) == "record") {
+      for (n of names) {
+        let nm = ident_binding(value_str(n))
+        out = out.push(pad.concat(`${keyword} ${nm} = ${tmp}.${nm};`))
+      }
+      return body_of(out, r.counter, gensym + 1, ctx)
+    }
+    var index = 0
+    for (n of names) {
+      out = out.push(pad.concat(`${keyword} ${ident_binding(value_str(n))} = ${tmp}.get(${index});`))
+      index += 1
+    }
+    let rest = value_str(value_field(node, "rest"))
+    if (rest != "") {
+      out = out.push(pad.concat(`${keyword} ${ident_binding(rest)} = ${tmp}.subList(${index}, ${tmp}.size());`))
+    }
+    return body_of(out, r.counter, gensym + 1, ctx)
   }
   if (step == "expr") {
     let r = render_expr(value_field(node, "expr"), ctx, counter)
-    return { lines: [pad.concat(`${r.text};`)], counter: r.counter }
+    return body_of([pad.concat(`${r.text};`)], r.counter, gensym, ctx)
   }
   if (step == "assert") {
     let r = render_expr(value_field(node, "expr"), ctx, counter)
-    return { lines: [pad.concat(`if (!(${r.text})) throw new AssertionError("assertion failed");`)], counter: r.counter }
+    return body_of([pad.concat(`if (!(${r.text})) throw new AssertionError("assertion failed");`)], r.counter, gensym, ctx)
   }
   // item 379 / 391: bare loop control -> the host keyword (frame-neutral).
-  if (step == "break") { return { lines: [pad.concat("break;")], counter: counter } }
-  if (step == "continue") { return { lines: [pad.concat("continue;")], counter: counter } }
-  return { lines: [pad.concat(`<<UNSUPPORTED-STEP:${step}>>`)], counter: counter }
+  if (step == "break") { return body_of([pad.concat("break;")], counter, gensym, ctx) }
+  if (step == "continue") { return body_of([pad.concat("continue;")], counter, gensym, ctx) }
+  return body_of([pad.concat(`<<UNSUPPORTED-STEP:${step}>>`)], counter, gensym, ctx)
 }
 
 // -------------------------------------------------------------- type decls
@@ -2026,9 +2377,361 @@ fn emit_v3_types(types: Any) -> List[Str] {
 // `_emit_v3_functions`: each module fn as a `public static` method. The match
 // counter threads across the whole document (one `_V3Ctx` counter in the
 // reference, NOT reset per function).
-fn emit_v3_functions(functions: List[Any], ctx: Ctx) -> List[Str] {
+// `_pin_record_targets` (issue #3144): name the record each literal builds
+// when several records share its field-set (`{ i, e }` is `PR` and `AtExpr`),
+// from the declared type the literal flows into: the declared return, a
+// parameter of a called fn, a field of a record already resolved, the element
+// type of a `push` receiver, an assignment to a typed local, the payload of a
+// variant case. A local handed on whole carries the type of the slot back to
+// where it is bound, so the body is walked until nothing new is learned, then
+// once more from the settled facts.
+//
+// The reference keys its answer by node identity; an IR value has none here,
+// so `number_records` first gives every record literal of the body its own
+// `__rn` key, which the walk and the renderer both read. The walk state is
+// threaded as a `Pin` value: `ha` is the
+// declared type each binding is handed on as, `cf` the bindings handed on to two
+// types, `al` the `let a = b` aliases, `bound` the names in scope with their
+// binding numbers (`n` the last number given), `scope` the types of the locals
+// in scope and `tg` the answer.
+type Pin = {
+  ha: Map[Str, Str], cf: Map[Str, Bool], al: Map[Str, Int],
+  scope: Map[Str, Str], bound: Map[Str, Int], n: Int,
+  tg: Map[Str, Str]
+}
+type PinEnv = { ctx: Ctx, types: Any, fns: List[Any], ret: Str, none: Any }
+
+fn pin_of(ha: Map[Str, Str], cf: Map[Str, Bool], al: Map[Str, Int], scope: Map[Str, Str],
+          bound: Map[Str, Int], n: Int, tg: Map[Str, Str]) -> Pin {
+  return { ha: ha, cf: cf, al: al, scope: scope, bound: bound, n: n, tg: tg }
+}
+// a block's locals end with it: the names in scope go back to `scope`/`bound`
+fn pin_restore(st: Pin, scope: Map[Str, Str], bound: Map[Str, Int]) -> Pin {
+  return pin_of(st.ha, st.cf, st.al, scope, bound, st.n, st.tg)
+}
+// a new binding for `name`, of type `ty` ("" when untyped)
+fn pin_bind(st: Pin, name: Str, ty: Str) -> Pin {
+  return pin_of(st.ha, st.cf, st.al, st.scope.set(name, ty), st.bound.set(name, st.n + 1),
+                st.n + 1, st.tg)
+}
+fn pin_bound(st: Pin, name: Str) -> Int {
+  return match st.bound.lookup(name) { Some(v) => v, None => 0 }
+}
+fn pin_handed_as(st: Pin, ident: Int) -> Str {
+  if (match st.cf.lookup(`${ident}`) { Some(v) => v, None => false }) { return "" }
+  return match st.ha.lookup(`${ident}`) { Some(v) => v, None => "" }
+}
+fn pin_head(declared: Str) -> Str {
+  let at = declared.indexOf("[")
+  if (at < 0) { return declared }
+  return declared.slice(0, at)
+}
+fn pin_elem(declared: Str) -> Str {
+  if (declared.startsWith("List[") && declared.endsWith("]")) {
+    return declared.slice(5, declared.length() - 1)
+  }
+  return ""
+}
+fn field_names(node: Any) -> List[Str] {
+  var names = []
+  for (f of value_list(value_field(node, "fields"))) { names = names.push(value_str(value_at(f, 0))) }
+  return names
+}
+// is `t` a declared record whose field-set is exactly `names`
+fn record_target_ok(ctx: Ctx, names: List[Str], t: Str) -> Bool {
+  if (t == "" || !ctx.rfields.has(t)) { return false }
+  return sorted_key(split_top(map_get(ctx.rfields, t), ",")) == sorted_key(names)
+}
+// `_V3Ctx.record_type_for_fields(names, record_targets.get(id(node)))`
+fn record_type_for_node(ctx: Ctx, node: Any, names: List[Str]) -> Str {
+  let t = record_type_for_fields(ctx, names)
+  if (t != "<<AMBIG>>") { return t }
+  let pinned = map_get(ctx.rt, record_key(node))
+  if (record_target_ok(ctx, names, pinned)) { return pinned }
+  return t
+}
+fn pin_resolve(ctx: Ctx, names: List[Str], declared: Str) -> Str {
+  let h = pin_head(declared)
+  if (record_target_ok(ctx, names, h)) { return h }
+  let t = record_type_for_fields(ctx, names)
+  if (resolved(t)) { return t }
+  return ""
+}
+// the literal `key` builds `found` ("" when the walk names none)
+fn pin_note(st: Pin, key: Str, found: Str) -> Pin {
+  if (found == "" || key == "") { return st }
+  return pin_of(st.ha, st.cf, st.al, st.scope, st.bound, st.n, st.tg.set(key, found))
+}
+// A record literal's own key, given by `number_records`; "" outside a numbered
+// body, where no literal is pinned.
+fn record_key(node: Any) -> Str { return value_str(value_field(node, "__rn")) }
+// `node` again, as JSON text, with every record literal under it carrying a
+// distinct `__rn` key ("r1", "r2", ... in text order). The text is parsed back by
+// `number_records`. `n` threads the last number given.
+type Numbered = { text: Str, n: Int }
+fn number_json(node: Any, n: Int) -> Numbered {
+  let vk = value_kind(node)
+  if (vk == "list") {
+    var parts = []
+    var c = n
+    for (v of value_list(node)) {
+      let r = number_json(v, c)
+      parts = parts.push(r.text)
+      c = r.n
+    }
+    return { text: `[${parts.join(", ")}]`, n: c }
+  }
+  if (vk != "record") { return { text: json_dumps(node), n: n } }
+  var parts = []
+  var c = n
+  if (node_kind(node) == "record" && !value_is_null(value_field(node, "fields"))) {
+    c += 1
+    parts = parts.push(`"__rn": "r${c}"`)
+  }
+  for (k of value_keys(node)) {
+    let r = number_json(value_field(node, k), c)
+    parts = parts.push(`${json_dumps(k)}: ${r.text}`)
+    c = r.n
+  }
+  return { text: `{${parts.join(", ")}}`, n: c }
+}
+fn number_records(body: Any) -> Any { return json_parse(number_json(body, 0).text) }
+fn pin_infer(env: PinEnv, st: Pin, node: Any) -> Str {
+  // a call of a top-level fn answers its declared return
+  if (node_kind(node) == "call") {
+    let callee = value_field(node, "callee")
+    if (node_kind(callee) == "var") {
+      for (f of env.fns) {
+        if (value_str(value_field(f, "name")) == value_str(value_field(callee, "name"))) {
+          return value_str(value_field(f, "returns"))
+        }
+      }
+    }
+  }
+  return map_value_expr_type(node, st.scope, env.none, env.none, env.fns, set_rt(env.ctx, st.tg), env.types)
+}
+// `node` flows into a slot declared `declared` ("" when untyped)
+fn pin_handed(env: PinEnv, st: Pin, node: Any, declared: Str) -> Pin {
+  if (value_kind(node) != "record") { return st }
+  if (declared == "") { return pin_expr(env, st, node, "") }
+  if (node_kind(node) != "var") { return pin_expr(env, st, node, declared) }
+  var ident = pin_bound(st, value_str(value_field(node, "name")))
+  var seen: Map[Str, Bool] = Map.empty()
+  var ha = st.ha
+  var cf = st.cf
+  while (ident > 0 && !seen.has(`${ident}`)) {
+    let k = `${ident}`
+    seen = seen.set(k, true)
+    let cur = match ha.lookup(k) { Some(v) => v, None => "" }
+    if (cur == "") { ha = ha.set(k, declared) } else { if (cur != declared) { cf = cf.set(k, true) } }
+    ident = match st.al.lookup(k) { Some(v) => v, None => 0 }
+  }
+  return pin_of(ha, cf, st.al, st.scope, st.bound, st.n, st.tg)
+}
+fn pin_expr(env: PinEnv, st: Pin, node: Any, declared: Str) -> Pin {
+  let vk = value_kind(node)
+  if (vk == "list") {
+    var s = st
+    for (item of value_list(node)) { s = pin_expr(env, s, item, "") }
+    return s
+  }
+  if (vk != "record") { return st }
+  let kind = node_kind(node)
+  if (kind == "record") {
+    let found = pin_resolve(env.ctx, field_names(node), declared)
+    var s = pin_note(st, record_key(node), found)
+    let slots = value_field(value_field(env.types, found), "fields")
+    for (f of value_list(value_field(node, "fields"))) {
+      s = pin_handed(env, s, value_at(f, 1), value_str(value_field(slots, value_str(value_at(f, 0)))))
+    }
+    return s
+  }
+  if (kind == "call" && !value_is_null(value_field(node, "callee"))) {
+    let callee = value_field(node, "callee")
+    if (node_kind(callee) == "var") {
+      for (f of env.fns) {
+        if (value_str(value_field(f, "name")) == value_str(value_field(callee, "name"))) {
+          var sig = []
+          for (p of value_list(value_field(f, "params"))) { sig = sig.push(value_str(value_field(p, "type"))) }
+          var s = st
+          var i = 0
+          for (arg of value_list(value_field(node, "args"))) {
+            var slot = ""
+            if (i < sig.length()) { slot = sig[i] }
+            s = pin_handed(env, s, arg, slot)
+            i += 1
+          }
+          return pin_expr(env, s, callee, "")
+        }
+      }
+    }
+  }
+  if (kind == "builtin" && value_str(value_field(node, "method")) == "push"
+      && value_list(value_field(node, "args")).length() == 1) {
+    let target = value_field(node, "target")
+    let s = pin_handed(env, st, value_at(value_field(node, "args"), 0), pin_elem(pin_infer(env, st, target)))
+    return pin_expr(env, s, target, "")
+  }
+  if (kind == "adt") {
+    let cname = value_str(value_field(node, "case"))
+    let args = value_list(value_field(node, "args"))
+    let owner = map_get(env.ctx.ca, cname)
+    for (case of value_list(value_field(value_field(env.types, owner), "cases"))) {
+      if (value_str(value_field(case, "name")) == cname && args.length() == 1) {
+        return pin_handed(env, st, args[0], value_str(value_field(case, "payload")))
+      }
+    }
+  }
+  if (kind == "if") {
+    let s = pin_expr(env, st, value_field(node, "cond"), "")
+    let t = pin_expr(env, s, value_field(node, "then"), declared)
+    return pin_expr(env, t, value_field(node, "else"), declared)
+  }
+  if (kind == "match") {
+    var s = pin_expr(env, st, value_field(node, "scrutinee"), "")
+    for (arm of value_list(value_field(node, "arms"))) {
+      let scope = s.scope
+      let bound = s.bound
+      var body = arm
+      if (value_kind(arm) == "record") {
+        body = value_field(arm, "body")
+        let b = value_str(value_field(arm, "bind"))
+        if (b != "") { s = pin_bind(s, b, "") }
+      }
+      s = pin_restore(pin_expr(env, s, body, declared), scope, bound)
+    }
+    return s
+  }
+  if (kind == "arrow") {
+    var s = st
+    for (p of value_list(value_field(node, "params"))) { s = pin_bind(s, value_str(p), "") }
+    return pin_restore(pin_expr(env, s, value_field(node, "body"), ""), st.scope, st.bound)
+  }
+  if (kind == "list") {
+    var s = st
+    for (item of value_list(value_field(node, "items"))) { s = pin_handed(env, s, item, pin_elem(declared)) }
+    return s
+  }
+  var s = st
+  for (v of value_children(node)) { s = pin_expr(env, s, v, "") }
+  return s
+}
+fn pin_stmts(env: PinEnv, st: Pin, steps: Any) -> Pin {
+  var s = st
+  for (step of value_list(steps)) { s = pin_stmt(env, s, step) }
+  return pin_restore(s, st.scope, st.bound)
+}
+fn pin_stmt(env: PinEnv, st: Pin, step: Any) -> Pin {
+  let kind = value_str(value_field(step, "step"))
+  if (kind == "let") {
+    let name = value_str(value_field(step, "name"))
+    let value = value_field(step, "value")
+    // the new binding is numbered now but comes into scope after its value is
+    // read (`let x = f(x)` reads the outer `x`)
+    let ident = st.n + 1
+    var al = st.al
+    if (node_kind(value) == "var") {
+      let source = pin_bound(st, value_str(value_field(value, "name")))
+      if (source > 0) { al = al.set(`${ident}`, source) }
+    }
+    let s0 = pin_of(st.ha, st.cf, al, st.scope, st.bound, ident, st.tg)
+    // the type the local is handed on as stands for a literal or an empty list
+    // nothing else types
+    let declared = pin_handed_as(s0, ident)
+    let s1 = pin_expr(env, s0, value, declared)
+    let s2 = pin_of(s1.ha, s1.cf, s1.al, s1.scope, s1.bound.set(name, ident), s1.n, s1.tg)
+    var found = pin_infer(env, s2, value)
+    if (found == "" && node_kind(value) == "list" && value_list(value_field(value, "items")).length() == 0) {
+      found = value_str(value_field(value, "expected"))
+      if (found == "") { found = declared }
+    } else {
+      if (found == "" && node_kind(value) == "record") { found = map_get(s2.tg, record_key(value)) }
+    }
+    return pin_of(s2.ha, s2.cf, s2.al, s2.scope.set(name, found), s2.bound, s2.n, s2.tg)
+  }
+  if (kind == "assign") {
+    let name = value_str(value_field(step, "name"))
+    var t = map_get(st.scope, name)
+    if (t == "") { t = pin_handed_as(st, pin_bound(st, name)) }
+    return pin_handed(env, st, value_field(step, "value"), t)
+  }
+  if (kind == "return") { return pin_handed(env, st, value_field(step, "expr"), env.ret) }
+  if (kind == "if") {
+    let s = pin_expr(env, st, value_field(step, "cond"), "")
+    return pin_stmts(env, pin_stmts(env, s, value_field(step, "then")), value_field(step, "else"))
+  }
+  if (kind == "while") {
+    return pin_stmts(env, pin_expr(env, st, value_field(step, "cond"), ""), value_field(step, "body"))
+  }
+  if (kind == "for") {
+    let iterable = value_field(step, "iterable")
+    let s = pin_expr(env, st, iterable, "")
+    let inner = pin_bind(s, value_str(value_field(step, "bind")), pin_elem(pin_infer(env, s, iterable)))
+    return pin_restore(pin_stmts(env, inner, value_field(step, "body")), s.scope, s.bound)
+  }
+  if (kind == "let_pattern") {
+    var s = pin_expr(env, st, value_field(step, "value"), "")
+    for (nm of value_list(value_field(step, "names"))) {
+      if (value_kind(nm) == "str") { s = pin_bind(s, value_str(nm), "") }
+    }
+    let rest = value_field(step, "rest")
+    if (value_kind(rest) == "str") { s = pin_bind(s, value_str(rest), "") }
+    return s
+  }
+  var s = st
+  for (v of value_children(step)) { s = pin_expr(env, s, v, "") }
+  return s
+}
+fn pin_walk(env: PinEnv, st: Pin, body: Any, params: List[Any]) -> Pin {
+  let names: Map[Str, Str] = Map.empty()
+  let bound: Map[Str, Int] = Map.empty()
+  var s = pin_of(st.ha, st.cf, st.al, names, bound, 0, st.tg)
+  for (p of params) {
+    let pname = value_str(value_field(p, "name"))
+    if (pname != "") { s = pin_bind(s, pname, value_str(value_field(p, "type"))) }
+  }
+  return pin_stmts(env, s, body)
+}
+fn pin_count(node: Any) -> Int {
+  let vk = value_kind(node)
+  if (vk != "record" && vk != "list") { return 0 }
+  var n = 0
+  if (vk == "record") { n = 1 }
+  for (v of value_children(node)) { n += pin_count(v) }
+  return n
+}
+// The walk repeats until nothing new is learned (at least twice), then names
+// every literal again from the settled facts. A body that does not settle
+// within one walk per node names nothing, so its ambiguous literals are refused.
+fn pin_record_targets(body: Any, params: List[Any], ret: Str, ctx: Ctx, types: Any,
+                      fns: List[Any]) -> Map[Str, Str] {
+  let env = { ctx: ctx, types: types, fns: fns, ret: ret, none: value_field(types, "") }
+  let ha: Map[Str, Str] = Map.empty()
+  let cf: Map[Str, Bool] = Map.empty()
+  let al: Map[Str, Int] = Map.empty()
+  let names: Map[Str, Str] = Map.empty()
+  let bound: Map[Str, Int] = Map.empty()
+  var st = pin_of(ha, cf, al, names, bound, 0, names)
+  let limit = pin_count(body) + 3
+  var w = 0
+  var settled = false
+  while (w < limit && !settled) {
+    let ha_n = st.ha.keys().length()
+    let cf_n = st.cf.keys().length()
+    st = pin_walk(env, st, body, params)
+    if (w > 0 && st.ha.keys().length() == ha_n && st.cf.keys().length() == cf_n) { settled = true }
+    w += 1
+  }
+  if (!settled) { return Map.empty() }
+  st = pin_of(st.ha, st.cf, st.al, names, bound, 0, names)
+  return pin_walk(env, st, body, params).tg
+}
+
+fn emit_v3_functions(functions: List[Any], ctx: Ctx, types: Any) -> List[Str] {
   var lines = []
   var c = 0
+  // the destructure index runs on across fns; arrow bindings do not
+  var g = 0
   for (fnode of functions) {
     let name = fn_name(value_str(value_field(fnode, "name")))
     var ps = []
@@ -2045,7 +2748,10 @@ fn emit_v3_functions(functions: List[Any], ctx: Ctx) -> List[Str] {
       generics = `<${names.join(", ")}> `
     }
     lines = lines.push(`public static ${generics}${ret} ${name}(${ps.join(", ")}) {`)
-    let body = value_list(value_field(fnode, "body"))
+    // issue #3144: each record literal gets its own `__rn` key, read by the
+    // pin pass and the literal renderer alike
+    let numbered = number_records(value_field(fnode, "body"))
+    let body = value_list(numbered)
     // issue #2325: a parameter name a match arm rebinds is not counted.
     let binds = match_bind_names(value_field(fnode, "body"))
     var pn: Map[Str, Bool] = Map.empty()
@@ -2057,13 +2763,16 @@ fn emit_v3_functions(functions: List[Any], ctx: Ctx) -> List[Str] {
         pt = pt.set(pname, value_str(value_field(p, "type")))
       }
     }
-    let fctx = set_pn(ctx, pn, pt)
+    let fctx = set_rt(set_pn(ctx, pn, pt),
+                      pin_record_targets(numbered, value_list(value_field(fnode, "params")),
+                                         value_str(value_field(fnode, "returns")), ctx, types, functions))
     if (body.length() == 0) {
       lines = lines.push("    // (empty body)")
     } else {
-      let r = emit_stmts(body, fctx, 1, c)
+      let r = emit_stmts(body, fctx, 1, c, g)
       lines = lines.concat(r.lines)
       c = r.counter
+      g = r.gensym
     }
     lines = lines.push("}")
     lines = lines.push("")
@@ -2178,7 +2887,8 @@ fn build_ctx(ir: Any) -> Ctx {
     }
   }
   return { fns: fns, ca: ca, cp: cp, rbf: rbf, vcases: vcases, rfields: rfields, rn: Map.empty(), tys: tys,
-           gen: gen, gfns: gfns, pn: Map.empty(), pt: Map.empty(), fret: fret, gx: gx }
+           gen: gen, gfns: gfns, pn: Map.empty(), pt: Map.empty(), fret: fret, gx: gx, rt: Map.empty(),
+           arrows: Map.empty(), held: Map.empty() }
 }
 
 // `_JAVA_TYPE_WORD.findall`: the identifier words of a surface type, in order.
@@ -2244,16 +2954,33 @@ fn params_bind_all(fnode: Any, tps: List[Str]) -> Bool {
 
 // Swap in a fresh rename map (the component-capture scope for one render); the
 // modern provide-method path threads `{req -> this.req, bind -> this.bind}`.
-fn set_rn(ctx: Ctx, rn: Map[Str, Str]) -> Ctx {
+fn set_rn(ctx: Ctx, rn: Map[Str, Str]) -> Ctx { return set_inline(ctx, rn, ctx.held) }
+
+// Swap in the record targets of the top-level fn being emitted (issue #3144).
+fn set_rt(ctx: Ctx, rt: Map[Str, Str]) -> Ctx {
+  return { fns: ctx.fns, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, vcases: ctx.vcases, rfields: ctx.rfields, rn: ctx.rn, tys: ctx.tys,
+           gen: ctx.gen, gfns: ctx.gfns, pn: ctx.pn, pt: ctx.pt, fret: ctx.fret, gx: ctx.gx, rt: rt,
+           arrows: ctx.arrows, held: ctx.held }
+}
+
+fn set_arrows(ctx: Ctx, arrows: Map[Str, LocalArrow]) -> Ctx {
+  return { fns: ctx.fns, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, vcases: ctx.vcases, rfields: ctx.rfields, rn: ctx.rn, tys: ctx.tys,
+           gen: ctx.gen, gfns: ctx.gfns, pn: ctx.pn, pt: ctx.pt, fret: ctx.fret, gx: ctx.gx, rt: ctx.rt,
+           arrows: arrows, held: ctx.held }
+}
+
+fn set_inline(ctx: Ctx, rn: Map[Str, Str], held: Map[Str, Bool]) -> Ctx {
   return { fns: ctx.fns, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, vcases: ctx.vcases, rfields: ctx.rfields, rn: rn, tys: ctx.tys,
-           gen: ctx.gen, gfns: ctx.gfns, pn: ctx.pn, pt: ctx.pt, fret: ctx.fret, gx: ctx.gx }
+           gen: ctx.gen, gfns: ctx.gfns, pn: ctx.pn, pt: ctx.pt, fret: ctx.fret, gx: ctx.gx, rt: ctx.rt,
+           arrows: ctx.arrows, held: held }
 }
 
 // Swap in the parameter names and types of the top-level fn being emitted
 // (issue #2325).
 fn set_pn(ctx: Ctx, pn: Map[Str, Bool], pt: Map[Str, Str]) -> Ctx {
   return { fns: ctx.fns, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, vcases: ctx.vcases, rfields: ctx.rfields, rn: ctx.rn, tys: ctx.tys,
-           gen: ctx.gen, gfns: ctx.gfns, pn: pn, pt: pt, fret: ctx.fret, gx: ctx.gx }
+           gen: ctx.gen, gfns: ctx.gfns, pn: pn, pt: pt, fret: ctx.fret, gx: ctx.gx, rt: ctx.rt,
+           arrows: ctx.arrows, held: ctx.held }
 }
 
 // ============================================================ components/services
@@ -2696,7 +3423,7 @@ fn map_value_expr_type(node: Any, var_types: Map[Str, Str], comp: Any, services:
   if (kind == "record") {
     var names = []
     for (f of value_list(value_field(node, "fields"))) { names = names.push(value_str(value_at(f, 0))) }
-    let t = record_type_for_fields(ctx, names)
+    let t = record_type_for_node(ctx, node, names)
     if (resolved(t)) { return t }
     return ""
   }
@@ -4683,7 +5410,7 @@ pub fn emit_java_src(ir: Any) -> Str {
     }
   }
   if (functions.length() > 0) {
-    for (l of emit_v3_functions(functions, ctx)) {
+    for (l of emit_v3_functions(functions, ctx, value_field(ir, "types"))) {
       if (l == "") { out = out.push("") } else { out = out.push("    ".concat(l)) }
     }
   }
