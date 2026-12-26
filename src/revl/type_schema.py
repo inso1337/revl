@@ -67,7 +67,32 @@ def admits_json_null(type_name: str | None) -> bool:
 
 def json_schema_for(type_name: str | None, types: dict | None = None,
                     *, validated: bool = False,
-                    seen: frozenset = frozenset()) -> dict:
+                    seen: frozenset = frozenset(),
+                    _memo: dict | None = None) -> dict:
+    """Surface type -> JSON Schema, memoized per (type_name, validated, seen).
+
+    PERF-31 (issue #4380): a nominal type referenced by k fields was derived
+    k times; diamonds multiplied. The memo is created fresh on each top-level
+    call (when `_memo is None`) and threaded through the recursion, so
+    identical sub-derivations within one pass share their result. The `seen`
+    frozenset is part of the key because it affects the output on cycle hits.
+    """
+    if _memo is None:
+        _memo = {}
+    key = (type_name, validated, seen)
+    hit = _memo.get(key)
+    if hit is not None:
+        return hit
+    result = _json_schema_for_uncached(
+        type_name, types, validated=validated, seen=seen, _memo=_memo)
+    _memo[key] = result
+    return result
+
+
+def _json_schema_for_uncached(type_name: str | None, types: dict | None = None,
+                    *, validated: bool = False,
+                    seen: frozenset = frozenset(),
+                    _memo: dict | None = None) -> dict:
     """Surface type -> JSON Schema. Records expand structurally into CLOSED
     objects (`additionalProperties: false`, issue #3196: a record declares its
     members and no others, exactly as the GBNF grammar and the wire dialect
@@ -105,7 +130,7 @@ def json_schema_for(type_name: str | None, types: dict | None = None,
     head, args = _parse_type(type_name)
     if head == "List" and args:
         return {"type": "array",
-                "items": json_schema_for(args[0], types, validated=validated, seen=seen)}
+                "items": json_schema_for(args[0], types, validated=validated, seen=seen, _memo=_memo)}
     if head == "Opt" and args:
         # A NULL-AMBIGUOUS `Opt` has no JSON rendering at all (issue #1263).
         # `{**inner, "nullable": True}` folds the outer layer into a flag on the
@@ -118,15 +143,15 @@ def json_schema_for(type_name: str | None, types: dict | None = None,
         # `fully_expressible` below.
         if admits_json_null(args[0]):
             return {"x-revlType": type_name}
-        inner = json_schema_for(args[0], types, validated=validated, seen=seen)
+        inner = json_schema_for(args[0], types, validated=validated, seen=seen, _memo=_memo)
         return {**inner, "nullable": True} if inner else {"nullable": True}
     if head == "Map" and len(args) == 2:
         return {"type": "object",
                 "additionalProperties": json_schema_for(args[1], types,
-                                                         validated=validated, seen=seen)}
+                                                         validated=validated, seen=seen, _memo=_memo)}
     if head == "Result" and len(args) == 2:
-        return {"oneOf": [json_schema_for(args[0], types, validated=validated, seen=seen),
-                          json_schema_for(args[1], types, validated=validated, seen=seen)]}
+        return {"oneOf": [json_schema_for(args[0], types, validated=validated, seen=seen, _memo=_memo),
+                          json_schema_for(args[1], types, validated=validated, seen=seen, _memo=_memo)]}
     # A nominal already on the path is (mutually) recursive: stop rather than
     # recurse forever, returning the honest stub (MCP-only; a validated boundary
     # never gets here, having refused the cycle at the `fully_expressible` gate).
@@ -138,7 +163,7 @@ def json_schema_for(type_name: str | None, types: dict | None = None,
         inner_seen = seen | {type_name}
         return {
             "type": "object",
-            "properties": {n: json_schema_for(t, types, validated=validated, seen=inner_seen)
+            "properties": {n: json_schema_for(t, types, validated=validated, seen=inner_seen, _memo=_memo)
                            for n, t in fields.items()},
             "required": sorted(fields),
             # A record declares its members and NO others. `required` alone says
@@ -156,12 +181,13 @@ def json_schema_for(type_name: str | None, types: dict | None = None,
         if all_nullary and not validated:
             return {"enum": [case["name"] for case in cases]}
         inner_seen = seen | {type_name}
-        return {"oneOf": [_variant_arm(case, types, validated, inner_seen)
+        return {"oneOf": [_variant_arm(case, types, validated, inner_seen, _memo)
                           for case in cases]}
     return {"x-revlType": type_name}
 
 
-def _variant_arm(case: dict, types: dict, validated: bool, seen: frozenset) -> dict:
+def _variant_arm(case: dict, types: dict, validated: bool, seen: frozenset,
+                  _memo: dict) -> dict:
     """One arm of a discriminated union: a closed object whose `tag` is pinned
     with `const` to the case name, plus a `value` carrying the payload schema
     (recursively) when the case has a payload (item 257, §3.2)."""
@@ -172,7 +198,7 @@ def _variant_arm(case: dict, types: dict, validated: bool, seen: frozenset) -> d
             "type": "object",
             "properties": {"tag": {"const": name},
                            "value": json_schema_for(payload, types,
-                                                    validated=validated, seen=seen)},
+                                                    validated=validated, seen=seen, _memo=_memo)},
             "required": ["tag", "value"],
             "additionalProperties": False,
         }
