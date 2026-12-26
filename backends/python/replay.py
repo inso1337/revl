@@ -51,10 +51,12 @@ is never imported.
 
 from __future__ import annotations
 
+import ast
 import contextvars
 import inspect
 import itertools
 import json
+import operator
 import os
 import sys
 from typing import Any, Callable, Optional
@@ -269,9 +271,12 @@ GUARANTEE = (
     "something the runtime observes or asserts."
 )
 
-#: The builtins a `bisect` predicate may use.  A predicate is an expression
-#: over the `inspect` view, so it needs the comprehension/aggregate helpers and
-#: nothing that touches the world.
+#: The helper functions a `bisect` predicate may CALL.  A predicate is an
+#: expression over the `inspect` view, so it needs the comprehension/aggregate
+#: helpers and nothing that touches the world.  `_eval_predicate` resolves
+#: these by name — the predicate is INTERPRETED, never eval()'d (issue #4459):
+#: restricting `__builtins__` alone is trivially bypassable in CPython through
+#: attribute access on literals, which needs no builtin at all.
 _SAFE_BUILTINS = {
     name: getattr(__import__("builtins"), name) for name in (
         "abs", "all", "any", "bool", "dict", "enumerate", "filter", "float",
@@ -309,6 +314,219 @@ class IrreversibleStep(ReplayError):
     def __init__(self, message: str, emissions: list) -> None:
         super().__init__(message)
         self.emissions = emissions
+
+
+# ---------------------------------------------------------------------------
+# bisect predicate interpreter (issue #4459)
+# ---------------------------------------------------------------------------
+
+#: The binary operators a predicate may use.  ``Pow`` is refused on purpose:
+#: ``9**9**9`` would hang the probe loop, and no inspect-view predicate needs
+#: exponentiation.
+_BINARY_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+}
+
+#: The comparisons a predicate may use, chained form included.
+_COMPARE_OPS = {
+    ast.Eq: operator.eq,
+    ast.NotEq: operator.ne,
+    ast.Lt: operator.lt,
+    ast.LtE: operator.le,
+    ast.Gt: operator.gt,
+    ast.GtE: operator.ge,
+    ast.In: lambda a, b: a in b,
+    ast.NotIn: lambda a, b: a not in b,
+    ast.Is: lambda a, b: a is b,
+    ast.IsNot: lambda a, b: a is not b,
+}
+
+
+def _refused(what: str) -> ReplayError:
+    """The error a predicate shape outside the whitelist raises."""
+    return ReplayError(
+        f"bisect predicate refused: {what} — a predicate is interpreted over "
+        "the inspect view, never eval()'d, so it cannot reach attribute "
+        "chains, lambdas or dunder access (issue #4459)")
+
+
+def _eval_predicate(node: ast.AST, names: dict) -> Any:
+    """Interpret one predicate AST node over the inspect-view ``names``.
+
+    This is the whole evaluator: there is no eval() anywhere in the path
+    (issue #4459).  Every node type not handled here is REFUSED, which is what
+    makes the sandbox hold — attribute access exists only as ``.get`` on a
+    dict row (see :func:`_eval_predicate_call`), calls exist only to the
+    whitelisted helpers in ``_SAFE_BUILTINS``, and no handled node type can
+    name ``__class__``, ``__subclasses__`` or ``__globals__``.
+    """
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name):
+        if node.id in names:
+            return names[node.id]
+        if node.id in _SAFE_BUILTINS:
+            return _SAFE_BUILTINS[node.id]
+        raise NameError(f"name {node.id!r} is not defined in the inspect view")
+    if isinstance(node, ast.BoolOp):
+        if not isinstance(node.op, (ast.And, ast.Or)):
+            raise _refused(f"boolean operator {type(node.op).__name__}")
+        result: Any = True if isinstance(node.op, ast.And) else False
+        for value in node.values:
+            result = _eval_predicate(value, names)
+            if isinstance(node.op, ast.And) and not result:
+                return result
+            if isinstance(node.op, ast.Or) and result:
+                return result
+        return result
+    if isinstance(node, ast.UnaryOp):
+        operand = _eval_predicate(node.operand, names)
+        if isinstance(node.op, ast.Not):
+            return not operand
+        if isinstance(node.op, ast.USub):
+            return -operand
+        if isinstance(node.op, ast.UAdd):
+            return +operand
+        raise _refused(f"unary operator {type(node.op).__name__}")
+    if isinstance(node, ast.BinOp):
+        op = _BINARY_OPS.get(type(node.op))
+        if op is None:
+            raise _refused(f"binary operator {type(node.op).__name__}")
+        return op(_eval_predicate(node.left, names),
+                  _eval_predicate(node.right, names))
+    if isinstance(node, ast.Compare):
+        left = _eval_predicate(node.left, names)
+        for op, comparator in zip(node.ops, node.comparators):
+            fn = _COMPARE_OPS.get(type(op))
+            if fn is None:
+                raise _refused(f"comparison {type(op).__name__}")
+            right = _eval_predicate(comparator, names)
+            if not fn(left, right):
+                return False
+            left = right
+        return True
+    if isinstance(node, ast.Subscript):
+        value = _eval_predicate(node.value, names)
+        sl = node.slice
+        if isinstance(sl, ast.Slice):
+            index = slice(
+                None if sl.lower is None else _eval_predicate(sl.lower, names),
+                None if sl.upper is None else _eval_predicate(sl.upper, names),
+                None if sl.step is None else _eval_predicate(sl.step, names))
+        else:
+            index = _eval_predicate(sl, names)
+        return value[index]
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        if any(isinstance(e, ast.Starred) for e in node.elts):
+            raise _refused("starred container elements")
+        items = [_eval_predicate(e, names) for e in node.elts]
+        if isinstance(node, ast.List):
+            return items
+        if isinstance(node, ast.Tuple):
+            return tuple(items)
+        return set(items)
+    if isinstance(node, ast.Dict):
+        out = {}
+        for key, value in zip(node.keys, node.values):
+            if key is None:
+                raise _refused("dict unpacking {**x}")
+            out[_eval_predicate(key, names)] = _eval_predicate(value, names)
+        return out
+    if isinstance(node, ast.IfExp):
+        branch = node.body if _eval_predicate(node.test, names) else node.orelse
+        return _eval_predicate(branch, names)
+    if isinstance(node, ast.Call):
+        return _eval_predicate_call(node, names)
+    if isinstance(node, (ast.GeneratorExp, ast.ListComp,
+                         ast.SetComp, ast.DictComp)):
+        return _eval_predicate_comprehension(node, names)
+    raise _refused(type(node).__name__)
+
+
+def _eval_predicate_call(node: ast.Call, names: dict) -> Any:
+    """Call only a whitelisted helper or ``.get`` on a dict row.
+
+    The func must be a Name resolving to one of the ``_SAFE_BUILTINS``
+    helpers, or the attribute ``get`` whose receiver interprets to a dict —
+    the one method an inspect-view predicate needs (``s.get('origin')``).
+    Every other call shape — a lambda, an attribute chain, a scope value — is
+    refused, which is what keeps ``().__class__.__bases__[0]...`` out
+    (issue #4459).
+    """
+    if isinstance(node.func, ast.Name):
+        func = _eval_predicate(node.func, names)
+        if not any(func is helper for helper in _SAFE_BUILTINS.values()):
+            raise _refused(f"calling {node.func.id!r}, not a whitelisted "
+                           "helper")
+    elif isinstance(node.func, ast.Attribute):
+        if node.func.attr != "get":
+            raise _refused(f"attribute {node.func.attr!r}; only .get() on a "
+                           "dict row is allowed")
+        receiver = _eval_predicate(node.func.value, names)
+        if not isinstance(receiver, dict):
+            raise _refused(".get() on a value that is not a dict row")
+        func = receiver.get
+    else:
+        raise _refused("a call whose func is neither a name nor .get()")
+    if any(isinstance(a, ast.Starred) for a in node.args):
+        raise _refused("starred call arguments")
+    args = [_eval_predicate(a, names) for a in node.args]
+    kwargs = {}
+    for kw in node.keywords:
+        if kw.arg is None:
+            raise _refused("** unpacking in a call")
+        kwargs[kw.arg] = _eval_predicate(kw.value, names)
+    return func(*args, **kwargs)
+
+
+def _eval_predicate_comprehension(node: ast.AST, names: dict) -> Any:
+    """Interpret a generator/list/set/dict comprehension over view data.
+
+    Each ``for`` iterable is interpreted in the enclosing scope and its
+    target binds in a child scope, so a comprehension can filter and project
+    the inspect view (``any(s.get('args') == [...] for s in accumulated)``)
+    with no attribute access beyond ``.get``.  Generator expressions are
+    realized eagerly into a list — the iterables are finite view rows.
+    """
+    scopes: list = []
+
+    def bind(target: ast.AST, value: Any, env: dict) -> None:
+        if isinstance(target, ast.Name):
+            env[target.id] = value
+            return
+        if isinstance(target, (ast.Tuple, ast.List)):
+            items = list(value)
+            if len(items) != len(target.elts):
+                raise ValueError("comprehension target length mismatch")
+            for sub, item in zip(target.elts, items):
+                bind(sub, item, env)
+            return
+        raise _refused(f"comprehension target {type(target).__name__}")
+
+    def run(generators: list, env: dict) -> None:
+        if not generators:
+            scopes.append(env)
+            return
+        gen = generators[0]
+        for item in _eval_predicate(gen.iter, env):
+            inner = dict(env)
+            bind(gen.target, item, inner)
+            if all(_eval_predicate(cond, inner) for cond in gen.ifs):
+                run(generators[1:], inner)
+
+    run(list(node.generators), dict(names))
+    if isinstance(node, ast.DictComp):
+        return {_eval_predicate(node.key, env): _eval_predicate(node.value, env)
+                for env in scopes}
+    values = [_eval_predicate(node.elt, env) for env in scopes]
+    if isinstance(node, ast.SetComp):
+        return set(values)
+    return values
 
 
 # ---------------------------------------------------------------------------
@@ -906,6 +1124,14 @@ class Timeline:
         ``k``, or ``None`` at ``k == -1``).  ``scope`` adds further read-only
         names.
 
+        The expression is interpreted by a whitelist evaluator
+        (:func:`_eval_predicate`), never ``eval()``'d (issue #4459): names,
+        constants, comparisons, arithmetic, subscripts, container literals,
+        comprehensions, ``.get`` on dict rows, and calls to the whitelisted
+        helpers only.  Attribute chains, lambdas, f-strings and dunder access
+        are refused — restricting ``__builtins__`` alone was trivially
+        bypassable through attribute access on literals.
+
         The search reconstructs the composition at a probe step with
         :meth:`inspect` — the same view :meth:`step_back` would restore state to
         — and never mutates the timeline, so it can run the probes in any order
@@ -934,8 +1160,10 @@ class Timeline:
                 for key, value in scope.items():
                     names.setdefault(key, value)
             try:
-                return bool(eval(predicate,  # noqa: S307 — a dev tool, same
-                                 {"__builtins__": _SAFE_BUILTINS}, names))  # trust as the REPL
+                tree = ast.parse(predicate, mode="eval")
+                return bool(_eval_predicate(tree.body, names))
+            except ReplayError:
+                raise
             except Exception as exc:  # noqa: BLE001
                 raise ReplayError(
                     f"bisect predicate {predicate!r} failed at step {k}: "
