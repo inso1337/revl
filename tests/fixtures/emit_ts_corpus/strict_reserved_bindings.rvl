@@ -1,0 +1,22 @@
+// Issue #4085: the six words reserved in strict-mode code — `implements`,
+// `interface`, `package`, `private`, `protected`, `public` — which every ES
+// module is. They are legal revl identifiers, so a parameter or a local
+// spelled with one must be escaped one rung (`public` -> `public_`) at the
+// binding and at every read, on the reference emitter and the self-host port
+// alike. Before this document no corpus program bound one, so both emitters
+// wrote the word bare, agreed with each other, and node refused the module
+// with ERR_INVALID_TYPESCRIPT_SYNTAX (item 429's trap: agreement is not
+// correctness). Added FAILING FIRST on the reference side: node rejected the
+// emitted module at the `public` parameter.
+fn strictParams(public: Bool, private: Bool, protected: Bool, interface: Bool, package: Bool, implements: Bool) -> Int {
+  if (public && private && protected && interface && package && implements) {
+    return 1
+  }
+  return 0
+}
+
+fn strictLocals(x: Int) -> Int {
+  let public = x + 1
+  let private = public + 1
+  return private * 2
+}

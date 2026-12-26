@@ -68,12 +68,12 @@ EMITTER_RESERVED = {"ctx", "config", "rawConfig", "host", "Context"}
 
 # JS/TS reserved words (enough to reject anything the IR should never contain).
 JS_RESERVED = {
-    "await", "break", "case", "catch", "class", "const", "continue",
-    "debugger", "default", "delete", "do", "else", "enum", "export",
-    "extends", "false", "finally", "for", "function", "if", "import", "in",
-    "instanceof", "let", "new", "null", "return", "static", "super",
-    "switch", "this", "throw", "true", "try", "typeof", "var", "void",
-    "while", "with", "yield",
+    "await", "break", "case", "catch", "class", "const", "continue", "debugger",
+    "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally",
+    "for", "function", "if", "implements", "import", "in", "instanceof", "interface",
+    "let", "new", "null", "package", "private", "protected", "public", "return",
+    "static", "super", "switch", "this", "throw", "true", "try", "typeof", "var",
+    "void", "while", "with", "yield",
 }
 
 # The standard global object's VALUE properties (issue #1910). These are legal
