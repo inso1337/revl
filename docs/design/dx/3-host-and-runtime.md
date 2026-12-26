@@ -1203,8 +1203,17 @@ Bytes` later or when #3540 lands `Bytes` on the stdlib surface. A `Map[Str,
 Str]` literal for `env` relies on the Map literal being available on both
 tiers (it is used by `json_stringify` tests). Process listing and socket
 inspection (case 2 of the issue) stay host code, as the issue allows. The
-`allow` prefix bound is the same shape as `under`; whether to reuse the
-boot-contract bound grammar for it is for the owner.
+`allow` prefix bound is the same shape as `under`; the argument-level bound
+is deferred to the separate design issue the decision below names.
+
+**Decision.** The argument-level bound is out of #3511's scope: the owner
+decided to track it as a separate design issue rather than extend this row's
+`allow`, which bounds argv[0] only. That issue settles four questions: (1)
+whether the bound is a per-program list of argument patterns or a capability
+token that names the argv; (2) exact, prefix or glob matching, and the
+handling of `--` and flag forms; (3) whether it reuses the boot-contract
+`under`/`in` grammar; (4) backward compatibility for existing
+`allow: List[Str]` rows, whose default stays no argument bound.
 
 **Size.** M-L (the row and the reaping discipline are the L part). No
 dependencies.
