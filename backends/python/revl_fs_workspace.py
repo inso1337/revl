@@ -281,9 +281,20 @@ PATH_FAMILIES: dict[str, tuple[str, ...]] = {
 #: install tree. Widening this tuple is still a deliberate edit: a read helper
 #: is a new way to LOOK at the filesystem through the jail, and it must be
 #: listed before a body may call it.
+#:
+#: `same_file_identity` and `path_relation` are the one deliberate exception to
+#: "through the jail": they answer a question ABOUT the boundary rather than
+#: inside it — whether two spellings name the same file on disk — so they take
+#: ARBITRARY absolute or relative paths and never consult the workspace root.
+#: That is what `stdlib/fs.rvl`'s `same_file`/`relation` need: an operator grant
+#: is checked against the application's own state directory, the user's home and
+#: the filesystem root, all of which live outside any session workspace. They
+#: observe identity only (device and inode along each resolved ancestry), never
+#: content, and every failure is a named `FsOpError` — never a guessed answer.
 READ_HELPERS: tuple[str, ...] = ("lexists_confined", "is_dir_confined",
                                  "read_pinned_confined", "read_bytes_confined",
-                                 "read_text_confined")
+                                 "read_text_confined", "same_file_identity",
+                                 "path_relation")
 
 #: Which positional arguments of a `syscall-time` entry point are PATHS (and so
 #: must have come from a family 1-3 guard). The rest are handles or data.
@@ -2890,6 +2901,117 @@ def is_dir_confined(real: str) -> bool:
         st = _bound_stat(real)
         return st is not None and stat.S_ISDIR(st.st_mode)
     return os.path.isdir(real)
+
+
+# ---------------------------------------------------------------------------
+# disk-identity queries: same file / containment, decided by (dev, ino)
+# ---------------------------------------------------------------------------
+# `same_file`/`relation` on `stdlib/fs.rvl` answer "do these two spellings
+# name the same thing on disk?" A lexical comparison of resolved strings misses
+# the cases an operator grant actually meets: a symlink, `/var` against
+# `/private/var`, `..` through a link, a case-only difference on a
+# case-insensitive volume, a bind mount, a hard link. So the answer is walked
+# from file identity instead: strict-realpath each spelling (every existing
+# component resolved, so links and `..`-through-a-link are canonicalized), then
+# stat each prefix of the result from the filesystem root down and compare the
+# `(st_dev, st_ino)` chains. A case-only difference on a case-insensitive
+# volume stats to the same inode; a bind mount and a hard link share the leaf's
+# inode; a symlink spelling collapses in realpath. What cannot be decided is
+# refused with a named `FsOpError` — a dangling link, a missing path, an
+# unreadable component — and never answered `Disjoint`.
+#
+# These two are READ helpers in the enumeration (so a body may call them and they
+# are total), but they are NOT confined to the workspace root: the grant check
+# compares a candidate directory against paths outside any session jail (the
+# application's state directory, the home directory, the filesystem root). They
+# observe identity only, never content, and their refusals name the caller's own
+# spelling, never a resolved target.
+
+
+def _identity_chain(spelled: str) -> list[tuple[int, int]]:
+    """The `(st_dev, st_ino)` of every component of `spelled`'s strict realpath,
+    from the filesystem root down to the leaf. Raises `FsOpError` (ENOENT for a
+    missing path or a dangling link, ELOOP for a link loop, EACCES for an
+    unreadable component, EINVAL for a NUL) naming the caller's spelling."""
+    refuse_unusable_path(spelled)
+    try:
+        real = os.path.realpath(spelled, strict=True)
+    except OSError as exc:
+        code = _errno_code(exc)
+        if code == "ENOENT":
+            try:
+                dangling = os.path.islink(spelled)
+            except (OSError, ValueError):
+                dangling = False
+            if dangling:
+                # the message carries the code only, as the ts peer's does: it
+                # names no path, and the refusal's `path` is the caller's own
+                # spelling, never the resolved one
+                raise FsOpError(
+                    "ENOENT",
+                    "dangling symlink: its target does not exist (ENOENT)",
+                    _sanitized(spelled)) from None
+        raise FsOpError(
+            code, f"path cannot be resolved ({code})",
+            _sanitized(spelled)) from None
+    # the realpath'd spelling has no symlink components left, so stat'ing each
+    # prefix follows nothing new; a component that vanished or was swapped
+    # mid-walk is the lost race this observation honestly cannot close, and it
+    # raises rather than answering.
+    chain: list[str] = []
+    cur = real
+    while True:
+        chain.append(cur)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    chain.reverse()
+    ids: list[tuple[int, int]] = []
+    for prefix in chain:
+        try:
+            st = os.stat(prefix)
+        except OSError as exc:
+            code = _errno_code(exc)
+            raise FsOpError(
+                code,
+                f"a component of the resolved path cannot be stat'ed ({code})",
+                _sanitized(spelled)) from None
+        ids.append((st.st_dev, st.st_ino))
+    return ids
+
+
+def same_file_identity(a: str, b: str) -> bool:
+    """Do `a` and `b` name the same file on disk, whatever the spelling? A READ:
+    the leaf `(st_dev, st_ino)` of each strict-realpath'd chain, compared. True
+    for a symlinked spelling, `/var` against `/private/var`, a case-only
+    difference on a case-insensitive volume, a bind mount and a hard link —
+    every case a lexical string comparison misses. Total through `_make_total`;
+    a missing or dangling path is a named `FsOpError`, never a `False`."""
+    return _identity_chain(a)[-1] == _identity_chain(b)[-1]
+
+
+def path_relation(a: str, b: str) -> str:
+    """How `a` and `b` relate on disk: "same", "contains" (`a` is an ancestor
+    directory of `b`), "within" (`b` is an ancestor directory of `a`) or
+    "disjoint". Decided by identity along each path's resolved ancestry, so it
+    holds for every spelling that names the same files. "disjoint" is answered
+    only when both chains were fully walked and share no prefix beyond the
+    common ancestors; any failure raises instead. Total through `_make_total`."""
+    chain_a = _identity_chain(a)
+    chain_b = _identity_chain(b)
+    if chain_a[-1] == chain_b[-1]:
+        return "same"
+    common = 0
+    for id_a, id_b in zip(chain_a, chain_b):
+        if id_a != id_b:
+            break
+        common += 1
+    if common == len(chain_a):
+        return "contains"
+    if common == len(chain_b):
+        return "within"
+    return "disjoint"
 
 
 # ---------------------------------------------------------------------------

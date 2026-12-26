@@ -25,6 +25,7 @@ and the test are part of the key.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -159,6 +160,27 @@ def test_first_run_writes_entries_and_second_unchanged_run_executes_nothing(
     assert "executed=0" in second.stdout
     assert "executed nothing" in second.stdout
     assert _runs(tests / "a.runs") == 1
+
+
+def test_a_run_reports_its_wall_time_and_the_time_reuse_saved(tmp_path):
+    # Acceptance: the wall time delta is reported. Each run prints its own
+    # wall time and the recorded duration of the green entries it reused.
+    tests = tmp_path / "tests"
+    _write(tests / "test_a.py", _test_source("a.runs"))
+    cache = tmp_path / "cache"
+
+    first = _run(tmp_path, cache, ["tests/test_a.py"])
+    _assert_ok(first)
+    assert re.search(r"wall=[0-9]+[.][0-9]{3}s", first.stdout), first.stdout
+    assert "saved=0.000s" in first.stdout
+
+    second = _run(tmp_path, cache, ["tests/test_a.py"])
+    _assert_ok(second)
+    assert "executed nothing" in second.stdout
+    assert re.search(r"wall=[0-9]+[.][0-9]{3}s", second.stdout), second.stdout
+    match = re.search(r"saved=([0-9]+[.][0-9]{3})s", second.stdout)
+    assert match, second.stdout
+    assert float(match.group(1)) > 0
 
 
 def test_a_changed_test_file_reruns_exactly_that_entry(tmp_path):

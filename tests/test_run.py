@@ -113,6 +113,23 @@ def test_run_preflights_with_the_required_field_supplied(tmp_path):
                    encoding="utf-8")
     result = _run_cli([USER_CACHE, "--backend", "py", "--config", str(cfg)])
     assert "missing required config" not in result.stderr
+
+
+def test_run_refuses_boot_when_a_declared_package_is_missing(tmp_path):
+    """An extern that declares a package the interpreter lacks refuses the
+    boot, naming the package and the extern, before any runtime is loaded,
+    instead of failing with ModuleNotFoundError at the first call."""
+    src = tmp_path / "needs_pkg.rvl"
+    src.write_text(
+        'extern pure fn transcribe(p: Str) -> Str\n'
+        '  packages ["revl-no-such-pkg-xyz"]\n'
+        '  = @py { import revl_no_such_pkg_xyz; return p }\n' + NOTES,
+        encoding="utf-8")
+    result = _run_cli([str(src), "--backend", "py"])
+    assert result.returncode == 1, result.stderr
+    assert "extern transcribe" in result.stderr
+    assert "revl-no-such-pkg-xyz" in result.stderr
+    assert "Traceback" not in result.stderr
 def test_run_ts_no_longer_refuses_flatly():
     """Multi-runtime is by design (--backend is a real selector), and ts is now
     wired (FR-2): py, ts, rust, java and wasm all run today (each non-py tier as

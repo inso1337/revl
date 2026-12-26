@@ -222,6 +222,17 @@ and when it is received. Coding errors name the parameter (or the reply), the
 declared names on the way to the value and the expected type, not the data:
 ``argument 0 of store.put (`row`): owner: expected Acc``.
 
+A py process reads an argument, a reply and everything inside them by the same
+declared types, which it takes from the document it compiles itself
+(`bridge.py` `decode_as`, issues #4237 and #4238). A `Map` whose keys are `Int`,
+`Int32`, `Float` or `Bool` gets keys of that type, a declared `Float` is a float
+when the sender wrote no decimal point (go writes `3` and `-0`), and a whole
+number written with one is an `Int` where that is declared. The decoder converts
+and does not check: a value that does not fit its declared type stays as JSON
+gives it. Only a tag is refused, when it names no declared case or its payload
+does not match the case. The error names the expected cases and the place, not
+what was received.
+
 A message is one line of UTF-8, and its size is not limited by the pipes and
 sockets that carry it. A ts consumer reads a reply of up to 64 MB; a longer one
 fails with ``the reply of store.get is over 64 MB`` (issue #4247). It dials again

@@ -1,7 +1,7 @@
 // The authorized routes of examples/app/private_notes.rvl over the sqlite
 // driver (issue #2703, slice 2).
 //
-// The model (`type OwnedNote`), the `subject_of` read, the `OwnedNoteStore`
+// The model (`type OwnedNote`), the `OwnedNoteStore`
 // service, the pure visibility helpers, the `PrivateNotesApi` routes and the
 // `PrivateNotesHttp` handlers are the same text as in
 // examples/app/private_notes.rvl; tests/test_app_notes_sqlite_2703.py compares
@@ -19,24 +19,17 @@
 // declared model. The owner filter of `mine` is a SQL `WHERE`, so the driver,
 // not a fold in revl, answers the scoped listing.
 //
-// Limitation: the driver and `subject_of` are `@py` externs, so this file runs
-// on the py tier only, and the untrusted-author profile refuses it (#2951 for
-// the principal accessor).
+// The owner of a `Principal` is read with `auth.subject(who)`, the read-only
+// accessor of the `Auth` service (#2951), so no extern here reads a principal.
+//
+// Limitation: the driver is `@py` externs, so this file runs on the py tier
+// only, and the untrusted-author profile refuses it.
 
 use "stdlib/http.rvl" { ApiError, not_found_error }
 use "stdlib/auth.rvl" { Auth, Bearer }
 
 // The same row type as examples/app/private_notes.rvl.
 type OwnedNote = { id: Str, owner: Str, title: Str, body: Str }
-
-// The same host read of a principal's subject as
-// examples/app/private_notes.rvl.
-extern pure fn subject_of(who: Principal) -> Str = @py {
-    subject = who.get("subject") if isinstance(who, dict) else None
-    if not isinstance(subject, str) or not subject.strip():
-        raise ValueError("subject_of: not a principal with a subject")
-    return subject
-}
 
 // The same user-scoped store service as examples/app/private_notes.rvl.
 service OwnedNoteStore {
@@ -183,7 +176,7 @@ extern acquire fn sq_remove(row: Inserted) -> Unit undo settled() = @py {
 
 // The driver. The same two owners' rows the memory driver seeds, each INSERT a
 // revertible effect whose DELETE runs on teardown.
-component OwnedSqliteStore provides store: OwnedNoteStore {
+component OwnedSqliteStore requires auth: Auth provides store: OwnedNoteStore {
   let db = effect sq_open() undo sq_close(db)
 
   let seed0 = effect sq_insert(db, "pn-0", "alice", "plan", "alice only")
@@ -192,9 +185,9 @@ component OwnedSqliteStore provides store: OwnedNoteStore {
   undo   sq_remove(seed1)
 
   provide store {
-    fn get(who, id) = visible(sq_get(db, id), subject_of(who))
+    fn get(who, id) = visible(sq_get(db, id), auth.subject(who))
 
-    fn mine(who) = sq_owned_by(db, subject_of(who))
+    fn mine(who) = sq_owned_by(db, auth.subject(who))
   }
 }
 
@@ -231,8 +224,8 @@ component PrivateNotesHttp requires auth: Auth, store: OwnedNoteStore
 // ---------------------------------------------------------------- lifecycle
 
 // The seeded rows are effects of the driver, so unloading it leaves nothing.
-lifecycle test "the seeded sqlite store reverts residue-free" {
-  load OwnedSqliteStore
-  unload OwnedSqliteStore
-  assert no_residue
-}
+// `OwnedSqliteStore` requires `auth`, whose provider (`AuthProvider`) lives in
+// stdlib/auth.rvl, and a lifecycle test loads only components declared in its
+// own document. So that teardown is asserted by
+// tests/test_app_notes_sqlite_2703.py (`test_the_undo_deletes_the_rows_the_driver_wrote`),
+// which composes this file with stdlib/auth.rvl over a file-backed database.
