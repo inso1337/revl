@@ -88,6 +88,7 @@ _run_why = _deferred(".cli.observe", "_run_why")
 _run_promote = _deferred(".cli.promote", "_run_promote")
 _run_slo = _deferred(".cli.slo", "_run_slo")
 _run_audit = _deferred(".cli.audit", "_run_audit")
+_run_audit_command = _deferred(".cli.audit", "_run_audit_command")
 _recovery_audit_view = _deferred(".cli.audit", "_recovery_audit_view")
 _run_update = _deferred(".update.cli", "_run_update")
 
@@ -1295,7 +1296,7 @@ def _dispatch(args) -> int:
     if args.command == "erase-report":
         return _run_erase_report(args, ir)
     if args.command == "audit":
-        return _run_audit(args, ir)
+        return _run_audit_command(args, ir)
     if args.command == "goal":
         return _run_goal(args, ir)
     if args.command == "version":
