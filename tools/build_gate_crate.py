@@ -3063,6 +3063,35 @@ mod tests {
     }
 
     #[test]
+    fn a_slash_slash_inside_a_string_cannot_hide_a_gap() {
+        // A `//` inside a string form is text, not a comment (issue #4797):
+        // the old scan blanked from it to end-of-line and hid real code on
+        // the same line. The reference lexes the name after the form as
+        // code, so the frontier must see it.
+        if let Some(root) = EXCLUDED_CAPABILITY_ROOTS.first() {
+            for src in [
+                format!("fn f() -> Int {{ let s = '//' return {}.drag }}", root),
+                format!("fn f() -> Int {{ let s = \'\'\'//\'\'\' return {}.drag }}", root),
+                format!("fn f() -> Int {{ let s = `//` return {}.drag }}", root),
+                format!("fn f() -> Int {{ let s = \"//\" return {}.drag }}", root),
+                format!("fn f() -> Int {{ let s = \"\"\"//\"\"\" return {}.drag }}", root),
+                format!("extern fn h() -> Int = @py {{ return '//' }} return {}.drag", root),
+                format!("fn f() -> Str {{ return `a${{g(\"//\")}}b` }} return {}.drag", root),
+            ] {
+                assert!(scan(&src).is_some(), "expected a gap in {}", src);
+            }
+            // the name inside such a string is still string content, and a
+            // real trailing comment still blanks to end-of-line
+            assert_eq!(scan(&format!("fn f() -> Int {{ let s = '// {}.drag' return 1 }}", root)), None);
+            assert_eq!(scan(&format!("fn f() -> Int {{ return 1 }} // {}.drag", root)), None);
+        }
+        if let Some(name) = EXCLUDED_BUILTINS.first() {
+            let src = format!("fn f() -> Int {{ let s = '//' return x.{}() }}", name);
+            assert!(scan(&src).is_some(), "expected a gap in {}", src);
+        }
+    }
+
+    #[test]
     fn an_oversized_source_is_a_gap() {
         let big = "x".repeat(MAX_SOURCE_BYTES + 1);
         assert!(scan(&big).is_some());
