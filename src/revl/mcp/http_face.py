@@ -238,7 +238,15 @@ def _template_regex(template: str) -> "re.Pattern":
             parts.append(f"(?P<{token[1:-1]}>[^/]+)")
         else:
             parts.append(re.escape(token))
-    return re.compile("^" + "".join(parts) + "$")
+    try:
+        return re.compile("^" + "".join(parts) + "$")
+    except re.error as error:
+        # P5-02 (#4475): a duplicate placeholder (`/x/{id}/{id}`) compiles —
+        # the compile-time refusal lives in twinned lower.py — and used to
+        # surface as a raw re.error traceback at serve time. Raise the
+        # caller-rendered ValueError this module uses for refusals instead.
+        raise ValueError(
+            f"route template {template!r} cannot be compiled: {error}") from None
 
 
 def _coerce_scalar(raw: str, type_name: str):
@@ -1798,12 +1806,17 @@ def serve_http(ir: dict, config: dict | None = None, *,
     # item 457: wire the live module's decoder so a routed handler binding a typed
     # `Request` (whose `method`/`body` are variants) sees native case instances.
     decode = _live_decoder(session)
-    face = HttpComposedServer(session, composition=composition, decode=decode,
-                              declared=declared, decoder_for=_live_decoder,
-                              refuse_ungated_emissions=refuse_ungated_emissions,
-                              health_path=health_path)
     httpd = None
     try:
+        # P5-02 (#4475): the face constructor builds the route regexes, so a
+        # route the compiler admitted but `re` refuses (a duplicate
+        # placeholder) used to raise here BEFORE this try — a raw traceback
+        # with the loaded session never rolled back. Inside the try, the
+        # except below aborts the load like any other failed boot.
+        face = HttpComposedServer(session, composition=composition, decode=decode,
+                                  declared=declared, decoder_for=_live_decoder,
+                                  refuse_ungated_emissions=refuse_ungated_emissions,
+                                  health_path=health_path)
         httpd = build_http_server(face, host, port, exposure=exposure)
         if listener is not None:
             listener.face = face
