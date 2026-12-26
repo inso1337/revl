@@ -17,7 +17,7 @@ use "../stdlib/str.rvl" { rstrip, trim }
 // key — no re-hand-roll (byte-fuzz-pinned against Python `sorted()`).
 use "../stdlib/list.rvl" { list_sort, list_contains }
 use "./emit_go_core.rvl" {
-  Fout, GoTypeTables, collect_reserved, emit_stmts, flow_hints,
+  Fout, GoTypeTables, applied_record, collect_reserved, emit_stmts, flow_hints,
   go_extern_param_refusal, go_is_word_char, go_line, go_string, go_type,
   go_type_words, gv_of, json_tag, listed_type_params, replace_all, set_fh,
   set_scan, tab, v3_field_ident, v3_ident
@@ -64,7 +64,17 @@ pub fn emit_v3_types(types: Any) -> List[Str] {
     let kind = value_str(value_field(spec, "kind"))
     let gname = v3_ident(name)
     if (kind == "record") {
-      out = out.push(`type ${gname} struct {`)
+      let rp = applied_record(name, gv).params
+      if (rp.length() > 0) {
+        // issue #3847: a generic record lowers to a Go generic struct; each
+        // type parameter is declared `any`-constrained, and every use site
+        // names the instantiation (`Box[int64]`, rendered by `go_type`).
+        var decls: List[Str] = []
+        for (p of rp) { decls = decls.push(`${p} any`) }
+        out = out.push(`type ${gname}[${decls.join(", ")}] struct {`)
+      } else {
+        out = out.push(`type ${gname} struct {`)
+      }
       let fields = value_field(spec, "fields")
       for (field of value_keys(fields)) {
         out = out.push(go_line(1, `${v3_field_ident(field)} ${go_type(value_field(fields, field), gv)} ${json_tag(field)}`))
