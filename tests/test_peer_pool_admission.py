@@ -327,7 +327,7 @@ def test_the_key_that_may_admit_is_not_automatically_the_key_that_may_revoke():
     assert run_admit(record, make_join(record), roster=roster)["verdict"] == pp.ADMIT
     receipt = pp.withdraw(record, "alpha", "because", charter_key=OP_KEY,
                           roster=roster, revoking_key_id=key_id(OP_KEY))
-    assert receipt["link"] == pp.LINK_ADMITTING_AUTHORITY
+    assert receipt["link"] == pp.LINK_REVOKING_AUTHORITY
     assert "alpha" in roster.members, "a refused withdrawal must not remove"
 
 
@@ -793,6 +793,7 @@ def test_every_declared_link_is_reached_by_a_test_or_the_corpus():
 
     reached = {link for _, link, _, _ in CORPUS}
     reached |= {pp.LINK_CHARTER_SIGNATURE, pp.LINK_ADMITTING_AUTHORITY,
+                pp.LINK_REVOKING_AUTHORITY,
                 pp.LINK_PROMOTION_EVIDENCE, pp.LINK_NOT_A_MEMBER,
                 pp.LINK_UNKNOWN_TIER}
     # `not-a-promotion` is reached through the CLI by

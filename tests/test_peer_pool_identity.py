@@ -701,7 +701,7 @@ def test_the_key_that_may_admit_is_not_automatically_the_key_that_may_revoke():
           roster=roster, directory=directory)
     refusal = pp.withdraw(record, peer, "no", charter_key=OP_KEY,
                           roster=roster, revoking_identity=OPERATOR_IDENTITY)
-    assert refusal["link"] == pp.LINK_ADMITTING_AUTHORITY
+    assert refusal["link"] == pp.LINK_REVOKING_AUTHORITY
 
 
 # ---------------------------------------------------------------------------
