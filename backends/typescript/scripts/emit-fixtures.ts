@@ -171,6 +171,9 @@ function emitAllFixtures(): void {
   // item 279: a reserved-word JSON field on a DYNAMIC (json_parse/Any) value
   // stays reachable via the raw key (`tc["function"]`), matching the py tier
   emitFixture('dynamic_reserved_key.ir.json', 'dynamic_reserved_key.ts')
+  // issue #3304: a provide-method `effect m.insert(k, v) undo ...` keeps one
+  // record per key per frame, not one per call (`Frame.adoptBracket`)
+  emitFixture('method_effect_coalesce.ir.json', 'method_effect_coalesce.ts')
   // item 281: json_stringify of a record carrying an `Int` (JS bigint) field
   // must render a bare JSON number, not throw — the @ts bigint replacer.
   emitFixture('fr3_json_int.ir.json', 'fr3_json_int.ts')

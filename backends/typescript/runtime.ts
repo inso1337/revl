@@ -541,11 +541,49 @@ function journalSame(a: any, b: any): boolean {
   return a === ABSENT || b === ABSENT ? a === b : Object.is(a, b)
 }
 
+/** A set of `(map, key)` slots (issue #3304): which keys one bracket's forward
+ *  write touched, and which keys a frame already holds a coalescible record for.
+ *  py spells a slot `(id(store), key)`; a map of sets is the same identity here. */
+class SlotSet {
+  private readonly slots = new Map<MapHandle, Set<unknown>>()
+  private count = 0
+
+  get size(): number {
+    return this.count
+  }
+
+  has(store: MapHandle, key: unknown): boolean {
+    return this.slots.get(store)?.has(key) === true
+  }
+
+  add(store: MapHandle, key: unknown): void {
+    let keys = this.slots.get(store)
+    if (keys === undefined) this.slots.set(store, (keys = new Set()))
+    if (keys.has(key)) return
+    keys.add(key)
+    this.count += 1
+  }
+
+  /** The single slot of a one-slot set. */
+  only(): [MapHandle, unknown] {
+    for (const [store, keys] of this.slots) for (const key of keys) return [store, key]
+    throw new Error('empty slot set')
+  }
+
+  clear(): void {
+    this.slots.clear()
+    this.count = 0
+  }
+}
+
 /** py's `_journal_note` (7400): remember `key`'s value BEFORE this write, if a
  *  bracket is writing. A no-op outside a journal, so an unbracketed method-body
  *  write is exactly as observable as it was before this change. */
 function journalNote(store: MapHandle, key: any, verb: string): void {
   if (journalStack.length === 0) return
+  // issue #3304: the keys an open bracket's forward write touched, per frame
+  // (an `undo` replaying under the journal has no bracket open)
+  for (const frame of journalStack) frame.noteBracketSlot(store, key)
   let entries = journaled.get(store)
   if (entries === undefined) journaled.set(store, (entries = new Map()))
   if (entries.has(key)) return
@@ -1587,6 +1625,13 @@ export class Frame {
    *  host-map write journal, or `null` when it has none open — py's
    *  `Frame._open_journal` (backends/python/runtime.py:3620-3628). */
   private openJournal: number | null = null
+  /** issue #3304: the keys the open bracket's forward write touched, set by
+   *  `journalBegin` and consumed by `adopt` / `adoptBracket` (py's
+   *  `Frame._bracket_slots`). */
+  private bracketSlots: SlotSet | null = null
+  /** issue #3304: the keys this frame holds a coalescible record for, with only
+   *  such records registered since (py's `Frame._coalesce`). */
+  private readonly coalesced = new SlotSet()
   /** issue #1369: the runs failed UI transaction units performed, newest
    * last, as py's `ui_transaction_runs`. */
   readonly uiTransactionRuns: UiTransactionRun[] = []
@@ -1794,7 +1839,56 @@ export class Frame {
   journalBegin(): void {
     if (this.openJournal !== null) this.journalTake()
     this.openJournal = journalStack.length
+    this.bracketSlots = new SlotSet()
     journalStack.push(this)
+  }
+
+  /** issue #3304: note a key the open bracket's forward write touched. */
+  noteBracketSlot(store: MapHandle, key: unknown): void {
+    if (this.openJournal !== null && this.bracketSlots !== null) this.bracketSlots.add(store, key)
+  }
+
+  /** issue #3304, py's `Frame.adopt`: a method-body bracket that is not an
+   *  absolute table inverse may read or write any key when it replays, so no
+   *  later record is coalesced across it, and no bracket's slots carry over to
+   *  a later adopt. Returns the effect. */
+  adopt<T>(effect: T): T {
+    this.coalesced.clear()
+    this.bracketSlots = null
+    return effect
+  }
+
+  /** issue #3304, py's `Frame.adopt_bracket`: `adopt` for a method-body bracket
+   *  the emitter proved an ABSOLUTE table inverse on a literal or named key
+   *  (`insert -> remove`, or the #1980 `match prev` restore). Such an inverse
+   *  writes only its own `(map, key)`, reads nothing the frame changes, and
+   *  sets the key to one fixed value.
+   *
+   *  When the forward write journaled exactly one `(map, key)` and the frame
+   *  already holds such a record for it, with only such records registered
+   *  since, the new record is taken off the fiber WITHOUT RUNNING. Inverses
+   *  replay LIFO: the new record would run first and the kept one after it,
+   *  with only records on other keys between them, so the key ends at the kept
+   *  record's value either way. The world, the `NotReversed` verdict and every
+   *  other key are the same, and the frame holds one record per key instead of
+   *  one per call. Returns the effect. */
+  adoptBracket<T>(effect: T): T {
+    const slots = this.bracketSlots
+    this.bracketSlots = null
+    if (slots === null || slots.size !== 1) return this.adopt(effect)
+    const [store, key] = slots.only()
+    if (this.coalesced.has(store, key) && this.releaseUnrun(effect)) return effect
+    this.coalesced.add(store, key)
+    return effect
+  }
+
+  /** Take a cordis effect off its fiber without running its disposers; whether
+   *  it was one. Anything else is left alone and kept as before. The released
+   *  wrapper is dropped by the caller (the emitter discards it), so nothing can
+   *  call it and run its inverse. */
+  private releaseUnrun(effect: unknown): boolean {
+    const fiber = (this.ctx as any).fiber
+    return typeof effect === 'function' && fiber?._disposables?.delete(effect) === true
   }
 
   /** py's `Frame._take_journal` (3630): close this frame's open write journal,
@@ -2204,6 +2298,7 @@ export class Frame {
     // byte-identical to the previous unconditional commit for every existing
     // activation-body-only program.
     if (!this.aborting) this.committed = true
+    this.coalesced.clear()   // issue #3304: the frame's records are being disposed
     // Every registered transactional/compensation entry WILL discharge — the
     // flag just flipped true, and every entry's own disposer reads it — so
     // the discharge record can be built from the full registry right now,
