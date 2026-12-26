@@ -2426,7 +2426,11 @@ Compile and run in-file `test` blocks (and `prop test` / `fault test` /
 `lifecycle test`).
 
 - `FILES` - sources, or a single composition document (required; see [A COMPOSITION document argument](#a-composition-document-argument)). A composition compiled as a module collected nothing and printed
-  "no tests to run".
+  "no tests to run". Only the test blocks of the files named are collected: a
+  module reached through `use` contributes its declarations, never its `test`,
+  `prop test`, `lifecycle test` or `fault test` blocks, which run in that
+  module's own `revl test <module>` (or when it is named too, as in
+  `revl test a.rvl b.rvl`).
 - `--root DIR` - with a COMPOSITION document argument, the project root row
   provenance and origins are recorded against (default: the working
   directory). Ignored for module arguments.
