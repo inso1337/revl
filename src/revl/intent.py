@@ -823,8 +823,9 @@ def _ceiling_violation(intent: Intent, action: Action) -> Refusal | None:
                     "the spend or widen the declared ceiling (roadmap item 470)"
                 ),
             )
+    stated = intent.ceiling_map()  # issue #4413: built once, not per iteration
     for name in sorted(spent):
-        if name not in intent.ceiling_map():
+        if name not in stated:
             return Refusal(
                 violation=Violation.CEILING,
                 dimension="ceilings",

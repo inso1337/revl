@@ -539,6 +539,14 @@ def _gate_ceilings(bounds: dict) -> tuple:
          if name not in _METERED_CEILINGS})
 
 
+#: Memoized `_gate_intent` answers, keyed on the exact inputs. The builder is
+#: pure and its result is a frozen `Intent` over immutable pair-tuples, so one
+#: instance can serve every (grant, capability) pair that states the same
+#: declaration. Issue #4413 (PERF-64): `_grant_refusal` rebuilt it per pair on
+#: every class-(c) crossing. A racing double build stores the same value.
+_GATE_INTENT_CACHE: dict[tuple, object] = {}
+
+
 def _gate_intent(capability: str, declared_ceilings: dict | None):
     """The `Intent` a declaration spelling states at this gate, or None when the
     spelling does not parse (the caller then falls back to string equality, the
@@ -550,6 +558,13 @@ def _gate_intent(capability: str, declared_ceilings: dict | None):
     contributes them too. Tenancy is unstated (`None`) because this gate holds no
     realm to compare, and `None` on an intent is the non-constraining side of the
     kernel's tenant asymmetry, so it refuses nothing."""
+    key = (capability, frozenset((declared_ceilings or {}).items()))
+    if key not in _GATE_INTENT_CACHE:
+        _GATE_INTENT_CACHE[key] = _build_gate_intent(capability, declared_ceilings)
+    return _GATE_INTENT_CACHE[key]
+
+
+def _build_gate_intent(capability: str, declared_ceilings: dict | None):
     try:
         cap = cap_order.parse_cap(capability)
     except cap_order.CapError:
