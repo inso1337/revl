@@ -4,7 +4,7 @@
 ("how much of the linker's manifest should be a stable, documented format?")
 
 `revl audit --json` emits, for a composition, the linker's **manifest** and
-the **G8 audit** — what every component *provides*, *requires*, and *reaches*.
+the **G8 audit**: what every component *provides*, *requires*, and *reaches*.
 That data has always been there. What this document adds is the missing piece:
 a **stable, versioned, documented interchange format** so another tool can
 consume a revl gate's verdicts *without running revl*.
@@ -56,7 +56,7 @@ host bootstrap it needs are [composition-bootstrap.md](composition-bootstrap.md)
 | `boundary` | the **reaches** half, per component: `emissions` (irreversible call sites), `capabilities` (the scope each emission's declaration carries: `["*"]` means it promises nothing), `compensated` (how many of the `emissions` labels carry a compensating undo, counted over distinct labels so it can never exceed `emissions`; a label compensated at more than one site counts once), optional `compensatedHostEmissions` (emitting host externs compensated, which cross the boundary but carry no `key.method` label and so are absent from both `emissions` and `compensated`; the key is absent when there are none), `awaits`, and `externs` (host code reached transitively; each entry carries `name`, `class`, `inverse`, optional `capabilities`, and `backends`; see [the boundary extern entry](#the-boundary-extern-entry) below; a first-class dispatch is shown as name `"*"`). |
 | `externs` | every declared host-code extern: the trust surface a proof cannot cover. Each entry carries `name`, `class`, `inverse` (the derived inverse-provenance class, see [the inverse class](#the-inverse-class)), and `backends` (the tiers it has a body for), plus `body_digests` (issue #3182: `backend` to the sha256 of that backend's inline body text, or the sha256 a host-module ref pins; present only when the extern has host code, and absent from a document captured before the field existed, which `revl audit --diff` does not compare), plus, **only when declared**, `reach` (item 373: what a confined crossing is bounded to: `{"kind": "confined", "target": "<param>"}`) and `deferred` (item 484: `true` for an `emission` declared `deferred`). A **deferred** emission is the one crossing whose timing differs: its host call does NOT fire at the call site; it is held and flushed at the commit prompt, and an abort drops the queue. An immediate emission carries no `deferred` key, so its entry is byte-identical to before the field existed. |
 | `distributability` | per service, whether it may cross a process seam (`transport-safe` / `address-space-bound`) and why (interop-bridge §4). |
-| `retention` | optional (item 308 F10). The report-only retention surface: one row per resource-carrying parameter of a non-inverse extern or of a service method — every declared position at which a resource handle leaves revl's sight. Present only when there is one, so a handle-free composition omits the key. Each row is a MAY-retain: it does not prove a host body keeps the handle, and an absent row does not prove one does not. A declared inverse is excluded (teardown closing a handle is the contract working). |
+| `retention` | optional (item 308 F10). The report-only retention surface: one row per resource-carrying parameter of a non-inverse extern or of a service method: every declared position at which a resource handle leaves revl's sight. Present only when there is one, so a handle-free composition omits the key. Each row is a MAY-retain: it does not prove a host body keeps the handle, and an absent row does not prove one does not. A declared inverse is excluded (teardown closing a handle is the contract working). |
 | `function_specs` | optional (issue #2705). One row per function that states an `ensures` spec: `function`, `spec` (the clause's spelling), `property` (the generated `prop test`'s name), `params` (the generated input types), and `last_result` (`pass`, `fail` or `unrun`), plus `counterexample` when a recorded run failed. Present only when a function states a spec, so every other composition's body is byte-identical. `last_result` comes from a `revl test --report json` record passed with `revl audit --spec-results`; without one it is `unrun`, which says no recorded run has checked the claim yet ([function-specs.md](function-specs.md)). |
 | `runtime_ceilings` | optional, present only with `revl audit --json --wal FILE`. It identifies the supplied WAL, reports whether its activation completed or its tail is torn, and copies each budgeted emission outcome's `record`, `seq`, and `ceiling` map. `seq` points back to the exact WAL outcome record; the map carries the observed calls, bytes, and elapsed values. |
 
@@ -66,8 +66,8 @@ error details. Without `--wal`, the interchange document is unchanged. The
 option is available only on the plain JSON audit, not with `--policy` or
 `--diff`.
 
-Provides / requires / reaches — the three things another admission harness
-needs — are `manifest.components[].provides`, `manifest.components[].inject`,
+Provides / requires / reaches (the three things another admission harness
+needs) are `manifest.components[].provides`, `manifest.components[].inject`,
 and `boundary[name]`.
 
 ### The boundary extern entry
@@ -79,7 +79,7 @@ what the human render prints on its `host code:` line, and it carries:
 | field | what it is |
 | --- | --- |
 | `name` | the extern's name, or `"*"` for a first-class dispatch (a reach through a value whose target is not statically nameable). |
-| `class` | the G4 classification, one of the five boundary classes: `"pure"` (no observable effect), `"acquire"` (takes a resource that must be released), `"emission"` (an irreversible crossing out of the system), `"witnessed"` (a reversible host mutation that names its inverse), or `"local"` (a durable write to local state, which crosses no boundary and so asks no owner — item 2146). `"first-class dispatch"` is the pseudo-class for a `"*"` entry. May be `null` when the class is not known. |
+| `class` | the G4 classification, one of the five boundary classes: `"pure"` (no observable effect), `"acquire"` (takes a resource that must be released), `"emission"` (an irreversible crossing out of the system), `"witnessed"` (a reversible host mutation that names its inverse), or `"local"` (a durable write to local state, which crosses no boundary and so asks no owner (item 2146)). `"first-class dispatch"` is the pseudo-class for a `"*"` entry. May be `null` when the class is not known. |
 | `inverse` | the derived inverse-provenance class of this crossing, one value of the closed vocabulary in [the inverse class](#the-inverse-class) below. This version emits it on **every** entry; `unknown` is a value, never the way this version renders a missing field. A document captured before the field existed has no `inverse`, and that absence is not `unknown` (the two are not comparable). |
 | `capabilities` | the declared capability scope of a scoped `emission[...]` / `witnessed[...]` extern, as a sorted token list (e.g. `["fs"]`). **This token, not the name, is what a `capability <glob>` policy rule keys on.** Absent for an unscoped extern, whose token is its own name. A token carrying resource parameters (`fs.write(path="/data")`) appears with its parameters; a capability's own DECLARED dimensions (issue #1938, design 294) appear here too, which is additive to the schema and not to an existing token's bytes. |
 | `backends` | the backend tiers this extern has a body for (sorted), e.g. `["py"]`. |
@@ -209,7 +209,7 @@ document = stamp(audit_report, gauntlet=dossier)   # one envelope, both payloads
 ```
 
 When items 26 and 30 fill in the dossier's `pending` sections, only their
-`status` changes — the interchange format carries them unchanged.
+`status` changes; the interchange format carries them unchanged.
 
 ## Worked example: an external harness, no revl in the loop
 
@@ -238,7 +238,7 @@ for comp in doc["manifest"]["components"]:
 ```
 
 Because the schema is published, a consumer written in another language can
-validate the document the same way — no revl process, no Python. The Python
+validate the document the same way: no revl process, no Python. The Python
 validator ships in-repo:
 
 ```python
