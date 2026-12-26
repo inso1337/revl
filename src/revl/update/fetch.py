@@ -277,12 +277,27 @@ def extract_archive(archive: Path, destination: Path,
     ``max_bytes`` bounds the DECOMPRESSED bytes written, not the download: a
     compressed artifact can expand without limit, and a source tree this
     updater stages is small by definition.
+
+    P4-UPD-005 (#4470): the IO itself is wrapped — an unreadable archive, an
+    unwritable staging directory or a full disk used to surface as a raw
+    `OSError` (IsADirectoryError, PermissionError, ...) instead of the coded
+    `UpdateError` every other refusal here raises, so the CLI showed a
+    traceback where the author should see a diagnostic.
     """
-    destination.mkdir(parents=True, exist_ok=True)
-    if tarfile.is_tarfile(archive):
-        return _extract_tar(archive, destination, max_bytes)
-    if zipfile.is_zipfile(archive):
-        return _extract_zip(archive, destination, max_bytes)
+    try:
+        destination.mkdir(parents=True, exist_ok=True)
+        if tarfile.is_tarfile(archive):
+            return _extract_tar(archive, destination, max_bytes)
+        if zipfile.is_zipfile(archive):
+            return _extract_zip(archive, destination, max_bytes)
+    except OSError as error:
+        raise _error(
+            "STAGE_IO",
+            f"the release artifact {archive.name!r} could not be staged "
+            f"into {destination}: {error}",
+            fix="check that the artifact is readable and the staging "
+                "directory is writable with room to spare, then retry"
+        ) from None
     raise _error(
         "STAGE_ARCHIVE_FORMAT",
         f"the release artifact {archive.name!r} is neither a tar nor a zip "
