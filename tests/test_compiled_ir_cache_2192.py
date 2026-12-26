@@ -282,7 +282,8 @@ def test_a_real_document_compiles_to_what_compile_files_returns(fresh):
 
 def test_conftest_points_the_disk_copy_at_the_pytest_cache(pytestconfig):
     cache = getattr(pytestconfig, "cache", None)
-    expected = cache.mkdir("revl-compiled-ir") if cache is not None else None
+    expected = (cache.mkdir("revl-compiled-ir") if cache is not None else
+                Path(pytestconfig.rootpath) / ".pytest_cache" / "revl-compiled-ir")
     assert _compiled_ir._cache_dir == expected
 
 
