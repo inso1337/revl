@@ -20,14 +20,12 @@ code the table does not hold, or names a kind its code has no sentence for.
 
 A later refusal an author can meet adds its row here rather than a new shape.
 
-Every code here is one `revl explain` answers for: an existing guarantee
-(`G1`, `G2`, `G4`, `G8`, `G9`, `T1`, `T3`, `G-RETAIN`, `G-SECRET`,
-`G-SECRET-FLOW`, `G-MODEL-PLACE`). A refusal that needs a new code of its own is an open
-question for the maintainer: tests/test_explain_coverage_2028.py and the
-evolution curriculum count a literal `RevlError(code="X")` outside the
-guarantee catalogue as a reserved code that `revl explain` must refuse, and
-whether a code with an `OTHER_CODES` row counts as explained in the curriculum
-is not settled. Settle that before adding one here.
+Every code here is one `revl explain` answers for. Today each is an
+existing guarantee (`G1`, `G2`, `G4`, `G8`, `G9`, `T1`, `T3`, `G-RETAIN`,
+`G-SECRET`, `G-SECRET-FLOW`, `G-MODEL-PLACE`). A refusal that needs a new code
+of its own writes it as a literal `code="X"` at the raise site and gives it a
+row in `diagnostics.OTHER_CODES`: a code with a row is explained, not a reserved
+code of the evolution curriculum (#3498).
 """
 
 from __future__ import annotations
@@ -51,6 +49,15 @@ PLAIN: dict[str, dict[str, str]] = {
                  "repeated one.",
         "replace": "This change would replace `{name}`, which is already "
                    "running: give your component a new name.",
+        "nul_key": "The module name `{name}` holds a NUL byte, which no file "
+                   "name may hold: send the module under a name without one.",
+        "provider_path": "`{name}` is the file of a module the operator "
+                         "installed, and a change may not replace it: send "
+                         "your module under a path of its own.",
+        "provider_dependency": "`{name}` is a file that a module the operator "
+                               "installed relies on, and a change may not "
+                               "replace it: send your module under a path of "
+                               "its own.",
     },
     "T1": {
         "codec_error": "`{name}` gives back a `DecodeError` when the value "
