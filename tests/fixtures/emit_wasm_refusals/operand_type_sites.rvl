@@ -1,0 +1,18 @@
+// Binary operands the wasm tier has no instruction for. The frontend accepts
+// each of these; the reference refuses them by name ("equality on this tier is
+// lowerable for Int, Int32, Bool, Float, and Str", "relational operator .. is
+// only lowerable for Int/Int32/Float/Str"), and the port names the operand
+// types. Equality over a record, a list, an Opt or a variant is an ordinary
+// program on the other tiers.
+type Point = { x: Int, y: Int }
+type Shape = Circle(Int) | Empty
+
+fn record_equality(a: Point, b: Point) -> Bool { return a == b }
+
+fn list_equality(a: List[Int], b: List[Int]) -> Bool { return a == b }
+
+fn opt_equality(o: Opt[Int]) -> Bool { return o == None }
+
+fn variant_inequality(a: Shape, b: Shape) -> Bool { return a != b }
+
+fn mixed_width_order(a: Int, b: Int32) -> Bool { return a < b }

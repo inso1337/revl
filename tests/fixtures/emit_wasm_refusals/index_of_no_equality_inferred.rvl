@@ -1,0 +1,9 @@
+// The same refusal met while INFERRING a type: an unannotated `let` asks for
+// the result type of `indexOf` before anything is lowered, and a List of
+// records has no element equality on this tier.
+type Point = { x: Int, y: Int }
+
+fn where_is(ps: List[Point], p: Point) -> Int {
+  let i = ps.indexOf(p)
+  return i
+}

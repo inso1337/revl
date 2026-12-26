@@ -11,7 +11,7 @@ WHAT HAPPENS NOW. The conductor hands a node process the declared types of
 every key it serves or proxies (`placement.seam_typing`). The runner decodes
 each argument, each reply and each probe literal by those types
 (`bridge.ts` `decodeAs`), walking lists and record fields. It parses the wire
-keeping integers past 2^53 exact, and writes them with `JSON.rawJSON`.
+keeping integers past 2^53 exact, and writes them with all their digits.
 
 These run real placements: two processes and a UDS seam, one of them on
 node. The py halves need the cordis-py runtime; with `REVL_REQUIRE_TIERS`
@@ -176,9 +176,9 @@ def test_seam_typing_names_every_param_and_return_and_the_type_table():
     ir = compile_source(APP, "app.rvl")
     typing = seam_typing(ir, {"s": "S", "ops": "Ops"})
     assert typing["signatures"]["s"] == {
-        "bump": {"params": ["Int"], "returns": "Int"},
-        "pair": {"params": ["Pair"], "returns": "Pair"},
-        "sum": {"params": ["List[Int]"], "returns": "Int"},
+        "bump": {"names": ["n"], "params": ["Int"], "returns": "Int"},
+        "pair": {"names": ["p"], "params": ["Pair"], "returns": "Pair"},
+        "sum": {"names": ["xs"], "params": ["List[Int]"], "returns": "Int"},
     }
-    assert typing["signatures"]["ops"]["run"] == {"params": ["Int"], "returns": "Int"}
+    assert typing["signatures"]["ops"]["run"] == {"names": ["n"], "params": ["Int"], "returns": "Int"}
     assert typing["types"]["Pair"]["fields"] == {"a": "Int", "b": "Str"}

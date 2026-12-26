@@ -63,8 +63,9 @@ regenerated rather than edited.
 | backend-ir-v3.md | needs-work | 0 |  |
 | backend-ir.md | needs-work | 11 |  |
 | backends-roadmap.md | needs-work | 40 |  |
+| bench-compilers.md | needs-work | 3 |  |
 | bench-selfhost.md | live-owned (not audited) | 49 |  |
-| boundary-policy.md | needs-work | 27 |  |
+| boundary-policy.md | needs-work | 32 |  |
 | bundle.md | needs-work | 0 |  |
 | call-budget-proposal.md | current | 0 |  |
 | capabilities.md | needs-work | 46 |  |
@@ -76,7 +77,7 @@ regenerated rather than edited.
 | commands-reference.md | current | 0 |  |
 | component-leases.md | needs-work | 33 |  |
 | composition-bootstrap.md | needs-work | 0 |  |
-| composition-layers.md | needs-work | 20 |  |
+| composition-layers.md | needs-work | 21 |  |
 | composition-rows.md | needs-work | 24 |  |
 | conformance.md | needs-work | 0 |  |
 | context.md | needs-work | 0 |  |
@@ -84,7 +85,7 @@ regenerated rather than edited.
 | crash-recovery.md | needs-work | 51 |  |
 | dash.md | current | 0 |  |
 | delivery-semantics.md | needs-work | 0 |  |
-| deploy.md | needs-work | 12 |  |
+| deploy.md | needs-work | 13 |  |
 | derived-versioning.md | current | 9 |  |
 | design-v2-instances.md | needs-work | 0 |  |
 | design-v2-realms.md | needs-work | 17 |  |
@@ -101,7 +102,7 @@ regenerated rather than edited.
 | fmt.md | needs-work | 1 |  |
 | frontend-assets.md | needs-work | 13 |  |
 | function-specs.md | needs-work | 0 |  |
-| function-types.md | needs-work | 31 |  |
+| function-types.md | needs-work | 29 |  |
 | gate-as-a-service.md | needs-work | 21 | yes |
 | gate-dependency-contract.md | stale-fixed | 0 |  |
 | gauntlet.md | needs-work | 18 |  |
@@ -113,6 +114,7 @@ regenerated rather than edited.
 | guide-humans.md | stale-fixed | 0 | yes |
 | harness-gate-guide.md | needs-work | 0 |  |
 | holes.md | needs-work | 29 |  |
+| host-ratchet.md | needs-work | 0 |  |
 | import-a2a.md | current | 16 |  |
 | import-cordis.md | needs-work | 58 |  |
 | import-openapi.md | needs-work | 45 |  |
@@ -149,7 +151,7 @@ regenerated rather than edited.
 | providers-openai-compatible.md | current | 0 | written with issue #1461 |
 | quarantine-tier.md | needs-work | 25 |  |
 | queries.md | needs-work | 43 |  |
-| records.md | needs-work | 15 |  |
+| records.md | needs-work | 14 |  |
 | registry-probe.md | needs-work | 14 |  |
 | registry.md | needs-work | 47 | yes |
 | rejections.md | needs-work | 11 |  |
@@ -161,23 +163,23 @@ regenerated rather than edited.
 | revl-metrics.md | current | 16 |  |
 | revl-profile.md | current | 15 |  |
 | router.md | stale-fixed | 10 |  |
-| scaffold.md | needs-work | 0 |  |
+| scaffold.md | needs-work | 2 |  |
 | schedule-testing.md | needs-work | 0 |  |
 | seam-deadlines.md | needs-work | 15 |  |
 | selfhost-compile.md | stale-fixed | 0 |  |
-| selfhost-findings.md | live-owned (not audited) | 246 |  |
+| selfhost-findings.md | live-owned (not audited) | 245 |  |
 | service-compat.md | needs-work | 17 |  |
 | signals-and-queries.md | needs-work | 44 |  |
 | stability.md | needs-work | 0 |  |
 | state-handoff.md | needs-work | 21 |  |
 | stdlib-2.0.md | current | 0 | yes |
-| stdlib-json.md | needs-work | 56 |  |
+| stdlib-json.md | needs-work | 58 |  |
 | stdlib-list.md | current | 14 |  |
 | stdlib-memory.md | current | 0 |  |
-| stdlib-str.md | current | 13 |  |
-| stdlib-value.md | current | 26 |  |
+| stdlib-str.md | current | 12 |  |
+| stdlib-value.md | current | 27 |  |
 | stdlib-version.md | needs-work | 0 |  |
-| strings.md | needs-work | 43 |  |
+| strings.md | needs-work | 44 |  |
 | substrate-boundary.md | needs-work | 0 |  |
 | swap.md | needs-work | 19 |  |
 | syntax-2.0.md | needs-work | 0 |  |
