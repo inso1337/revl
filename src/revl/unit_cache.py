@@ -155,9 +155,16 @@ def _read_entry(entry_path: str, key: dict) -> _parser.Program | None:
     """The program an entry holds under exactly `key`, or None. EVERY failure
     to read, parse or decode the entry is a miss (the unit is rebuilt): a
     damaged entry can be nested deeply enough to exhaust the stack or large
-    enough to exhaust memory, and neither may escape the compile."""
+    enough to exhaust memory, and neither may escape the compile.
+
+    The parse back runs inside `recursion_headroom` (#4209): the parser gave
+    itself that stack to accept the program, and an entry holding one needs
+    the same stack to read back — on Python 3.11 `json.loads` counts against
+    the limit, so without it a deep unit's own entry was unreadable and the
+    unit was rebuilt on every compile."""
     try:
-        entry = json.loads(_entry_bytes(entry_path))
+        with _parser.recursion_headroom():
+            entry = json.loads(_entry_bytes(entry_path))
         if not isinstance(entry, dict) or entry.get("key") != key:
             return None
         return _decode_program(entry.get("program"), key)
@@ -187,16 +194,25 @@ def _write_entry(entry_path: str, key: dict, program: _parser.Program) -> None:
     """Write atomically (temp file, then rename), so a reader sees a whole
     entry or none. The rename replaces a directory entry and never writes
     through a symlink planted at the entry's name. A failure to write leaves
-    the compile's result unchanged and no temporary file behind."""
+    the compile's result unchanged and no temporary file behind.
+
+    The encode and serialise run inside `recursion_headroom` (#4209): the
+    parser gave itself that stack to accept the program, and encoding it
+    walks the same tree recursively — outside the headroom a deep unit
+    exceeded the default limit, the write was dropped and the unit was
+    rebuilt on every compile (on Python 3.11 `json.dumps` counts against the
+    limit too, so the default limit was not enough even where the encoder
+    alone fit)."""
     if _has_identity_tables(program):
         # the parser leaves these empty; `record_provenance` and the merge in
         # `compile_files` fill them in the process that uses them
         return
     tmp = None
     try:
-        encoded = _Encoder().value(program)
-        blob = json.dumps({"key": key, "program": encoded},
-                          separators=(",", ":"))
+        with _parser.recursion_headroom():
+            encoded = _Encoder().value(program)
+            blob = json.dumps({"key": key, "program": encoded},
+                              separators=(",", ":"))
         directory = os.path.dirname(entry_path)
         os.makedirs(directory, mode=0o700, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
