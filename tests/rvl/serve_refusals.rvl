@@ -1,0 +1,162 @@
+// What `revl serve` says when it cannot start: a listener that cannot bind
+// (issue #4184), a file it cannot read, and a host table that does not fit
+// (issue #4049). Each is a refusal and an exit code, never a traceback, and a
+// composition that was already up is taken down again.
+//
+// Some tests start components, so run it where the cordis-py runtime is
+// installed. CI runs it in the `backend-python` job:
+//
+//     backends/python/.venv/bin/python -m revl test tests/rvl/serve_refusals.rvl
+
+use "../../stdlib/str.rvl" { contains, lines }
+use "./cli.rvl" { revl }
+
+// a component whose activation writes `up`, and whose undo writes `down`
+fn program() -> Str {
+  return `extern pure fn say(line: Str) -> Unit = @py { open("log", "a").write(line + "\\n") }
+extern emission fn tell(line: Str) -> Unit = @py { open("log", "a").write(line + "\\n") }
+service S { fn get() -> Int }
+component C provides s: S {
+  effect say("up") undo say("down")
+  emit tell("told") compensate tell("untold")
+  provide s { fn get() { return 1 } }
+}`
+}
+
+fn served(more: List[Str], files: List[Str], boot: Str) -> List[Str] {
+  return revl(["serve", "--http"].concat(more).concat(["m.rvl"]), ["m.rvl", program()].concat(files), boot)
+}
+
+// The line a refused start says, when that is all it says: exit code `code`, one
+// line, the program having written `log`, and nothing left open.
+fn refusal(ran: List[Str], code: Str, log: Str) -> Str {
+  if (ran[0] == code && lines(ran[1]).length() == 1 && ran[3] == log && ran[4] == "") { return ran[1] }
+  return "not one refusal: " + ran[0] + " / " + ran[1] + " / " + ran[3] + " / " + ran[4]
+}
+
+fn undone() -> Str { return "up told down untold" }
+
+// ------------------------------------------------------- the listener (#4184)
+
+test "an address that cannot be bound is one line, and the composition is taken down" {
+  for (c of [
+    ["127.0.0.1", "TAKEN", "127.0.0.1:TAKEN: Address already in use"],
+    ["127.0.0.1", "99999", "127.0.0.1:99999: "],
+    ["::1", "-1", "[::1]:-1: "]
+  ]) {
+    let ran = served(["--host", c[0], "--port", c[1]], [], "real")
+    assert refusal(ran, "1", undone()).startsWith("error: cannot listen on " + c[2])
+  }
+  // not an address of this machine, and a name that does not resolve
+  for (host of ["192.0.2.1", "no.such.host.invalid"]) {
+    let ran = served(["--host", host, "--port", "8443", "--tls-cert", "c", "--tls-key", "k"], [], "untls")
+    assert refusal(ran, "1", undone()).startsWith("error: cannot listen on " + host + ":8443: ")
+  }
+}
+
+test "an operator listener that cannot be bound takes the first listener down too" {
+  let key = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  let profile = `operator ops key ${key}
+operator ops may approve on *
+`
+  let ran = served(["--port", "0", "--operator-listen", "127.0.0.1:TAKEN", "--operator-profile", "ops"], ["ops", profile], "real")
+  assert refusal(ran, "1", undone()).startsWith("error: cannot listen on 127.0.0.1:TAKEN: Address already in use")
+}
+
+test "TLS files that cannot be loaded are named" {
+  let ran = served(["--port", "0", "--tls-cert", "none.pem", "--tls-key", "junk.pem"], ["junk.pem", "junk"], "real")
+  assert refusal(ran, "1", undone()).startsWith("error: cannot load the TLS files none.pem, junk.pem: ")
+}
+
+// ---------------------------------------------------------- the other refusals
+
+test "a config or environment file that does not parse is one line" {
+  for (flag of ["--config", "--env"]) {
+    for (file of ["host.json", "host.toml"]) {
+      let ran = served([flag, file], [file, "{nope"], "record")
+      assert refusal(ran, "1", "").startsWith("error: cannot read config: ")
+    }
+  }
+}
+
+test "an armed E-Stop and an activation that needs an approval are one line" {
+  let halted = refusal(served(["--port", "0"], ["latch", "{}"], "real"), "3", "")
+  assert halted.startsWith("error: E-STOP engaged")
+  let gated = refusal(served(["--port", "0", "--approval-policy", "auto"], [], "real"), "3", "")
+  assert gated.startsWith("error: the composition's activation body reaches a class-(c) crossing")
+  assert contains(gated, "nobody can approve one before `revl serve` is up")
+}
+
+test "a fault of revl's own keeps its traceback" {
+  let ran = served([], [], "broken")
+  assert contains(ran[0], "Traceback")
+  assert contains(ran[0], "RuntimeError: a fault of its own")
+}
+
+// ----------------------------------------------------- the host table (#4049)
+
+fn database() -> Str {
+  return `service Database { fn url() -> Str  fn pool() -> Int }
+component SqliteDatabase provides db: Database {
+  config { url: Str, tags: List[Str], pool: Int = 4 }
+  provide db { fn url() = config.url  fn pool() = config.pool }
+}`
+}
+
+fn configured(command: List[Str], table: Str) -> List[Str] {
+  return revl(command.concat(["--config", "host.json", "m.rvl"]),
+    ["m.rvl", database(), "host.json", "{\"SqliteDatabase\": " + table + "}"], "record")
+}
+
+test "a bad host table is refused with the sentence `revl run` prints" {
+  for (c of [
+    [`{"url": "u", "tags": ["t"], "pool": "big"}`, "config field `pool` of component `SqliteDatabase` is declared `Int` but the host config supplies `Str`"],
+    [`{"url": "u", "tags": [1]}`, "config field `tags` of component `SqliteDatabase` is declared `List[Str]` but the host config supplies `List[Int]`"],
+    [`{"url": "u", "tags": ["t"], "poool": 4}`, "`poool` is not a config field of `SqliteDatabase`"],
+    // the type is judged before the missing `url`
+    [`{"tags": ["t"], "pool": "big"}`, "config field `pool` of component `SqliteDatabase` is declared `Int`"]
+  ]) {
+    let planned = configured(["run", "--plan"], c[0])
+    assert planned[0] != "0"
+    for (face of ["--mcp", "--http"]) {
+      let ran = configured(["serve", face], c[0])
+      assert ran[0] == "1"
+      assert ran[4] == ""
+      assert contains(ran[1], c[1])
+      assert planned[1].startsWith(ran[1])
+    }
+  }
+}
+
+test "a valid host table reaches the boot as given" {
+  let table = `{"url": "u", "tags": ["t"], "pool": 7}`
+  for (face of ["--mcp", "--http"]) {
+    let ran = configured(["serve", face], table)
+    assert ran[0] == "0"
+    assert ran[4] == "{\"SqliteDatabase\": " + table + "}"
+  }
+}
+
+test "a missing required field keeps its sentence" {
+  let ran = configured(["serve", "--mcp"], `{"tags": ["t"]}`)
+  assert ran[0] == "1"
+  assert ran[4] == ""
+  assert contains(ran[1], "SqliteDatabase is missing required config \"url\" (Str)")
+}
+
+// `in` and `under` exist only on a boot component, whose door is `--env`
+test "a boot component is held to its bound" {
+  let module = `service Database { fn url() -> Str }
+boot component Env provides db: Database {
+  config { url: Str in ["a", "b"] }
+  provide db { fn url() = config.url }
+}`
+  let args = ["serve", "--mcp", "--env", "env.json", "m.rvl"]
+  let refused = revl(args, ["m.rvl", module, "env.json", `{"url": "z"}`], "record")
+  assert refused[0] == "1"
+  assert refused[4] == ""
+  assert contains(refused[1], "the injected value is not one of them")
+  let taken = revl(args, ["m.rvl", module, "env.json", `{"url": "a"}`], "record")
+  assert taken[0] == "0"
+  assert taken[4] == `{"Env": {"url": "a"}}`
+}

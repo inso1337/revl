@@ -214,6 +214,8 @@
 
 ["reference", "src/revl/__init__.py"]
 
+["reference", "src/revl/_alpha_u15.py"]
+
 ["reference", "src/revl/_doc_text.py"]
 
 ["reference", "src/revl/_paths.py"]
@@ -242,8 +244,6 @@
 
 ["reference", "src/revl/export_area.py"]
 
-["reference", "src/revl/fmt.py"]
-
 ["reference", "src/revl/gen_types.py"]
 
 ["reference", "src/revl/holes.py"]
@@ -261,8 +261,6 @@
 ["reference", "src/revl/lexer.py"]
 
 ["reference", "src/revl/lower.py"]
-
-["reference", "src/revl/manifest.py"]
 
 ["reference", "src/revl/model_answer.py"]
 

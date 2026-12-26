@@ -1,0 +1,7 @@
+// Issue #4141. An argument that calls a fn, for a parameter read in one branch
+// of a conditional only: on the other path the call never runs.
+fn bump(a: Int) -> Int { return a + 1 }
+fn chosen(a: Int) -> Int {
+  let pos = (n: Int, c: Bool) => c ? n : 0
+  return pos(bump(a), a > 0)
+}

@@ -55,6 +55,7 @@ import re
 import socket
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -65,21 +66,17 @@ CRATE = ROOT / "crates" / "revl-gate"
 # --------------------------------------------- the cross-check exclusion list
 #
 # WHAT IS GIVEN UP, stated rather than left to be inferred: the census's cheap
-# self-host engine is NO LONGER VERIFIED AGAINST THE CRATE on these eight
-# inputs. It is not a loss of census COVERAGE -- `tools/gate_reference_census.py`
-# still runs every one of them through the fast engine and baselines the
-# verdict, so a change in what the census says about them still reds. What is
-# lost is CROSS-ENGINE AGREEMENT on the eight largest programs in the tree, and
-# those are the compiler's own sources, so it is not a comfortable loss.
+# self-host engine is NOT VERIFIED AGAINST THE CRATE on these inputs, all of
+# them the compiler's own sources. Census COVERAGE is kept:
+# `tools/gate_reference_census.py` still runs each through the fast engine and
+# baselines the verdict. What is lost is CROSS-ENGINE AGREEMENT on them.
 #
 # WHY: `crates/revl-gate` is superlinear in input size (issue #333). Measured
 # through the standalone consumer this file builds: 50 assorted corpus programs
 # cost 4.0 s in total, `stdlib/str.rvl` (16 KB) costs 11.6 s, and
-# `selfhost/parser.rvl` (31 KB, the SMALLEST of the eight) costs 90.1 s in a
-# RELEASE build and over 150 s in the debug build this fixture uses. A release
-# build buys roughly 2x and does not rescue it; the largest of the eight is
-# 4.8x bigger than parser.rvl again. The 900 s cap on `_crate_verdicts` is not
-# the problem and raising it would need hours, not minutes.
+# `selfhost/parser.rvl` (then 31 KB) costs 90.1 s in a RELEASE build and over
+# 150 s in the debug build this fixture uses. The 900 s cap is not the problem
+# and raising it would need hours, not minutes.
 #
 # BY NAME, never by size or by pattern: a size cap would silently swallow the
 # next large file someone adds, which is how an exclusion becomes permanent
@@ -2126,14 +2123,10 @@ def test_emit_ir_fails_closed_outside_what_it_can_back(consumer):
 # ------------------------------------------------- the census's fast engine
 
 
-# Issue #1449: inherently slow, and the hook's 60s default cannot hold it.
-# Profiled: building the fast engine (compile `selfhost/lower.rvl`, emit it to
-# python) about 12s, running it over the 923-program census corpus about 24s,
-# and the crate over the same corpus, plus the consumer's cargo build when
-# this is the first test to ask for it (19-26s). Measured 75s alone (19s
-# setup, 56s call) at load average 5 and 57-148s inside a module run; about
-# 120s alone was reported on a loaded machine. Every part is per-program work
-# over the whole corpus, not something another test already computed.
+# Issue #1449: inherently slow, and the hook's 60s default cannot hold it. The
+# crate's pass dominates: 1462 s for 1576 programs (debug, loaded machine), 339 s
+# of it selfhost/host_body.rvl, 275 s stdlib/jose.rvl, 142 s selfhost/lexer.rvl
+# and 141 s selfhost/types.rvl. An optimised build saves about 20%.
 @pytest.mark.timeout(600)
 def test_the_census_fast_engine_answers_what_the_crate_answers(consumer):
     """`tools/gate_reference_census.py` runs on every PR through the frontend
@@ -2161,7 +2154,14 @@ def test_the_census_fast_engine_answers_what_the_crate_answers(consumer):
     # that is the surface whose `false-admission` bucket is the release blocker.
     # `issue_admission` is the verdict wire verbatim wherever it withholds, so
     # this is the refusal comparison plus the admission one, in one pass.
-    crate = _crate_verdicts(consumer, sources, "--admission")
+    # One consumer process per program, four at a time, largest first so a slow
+    # program does not start last. The 900 s still bounds the pass as a whole.
+    order = sorted(range(len(sources)), key=lambda at: -len(sources[at]))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        verdicts = dict(zip(order, pool.map(
+            lambda at: _crate_verdicts(consumer, [sources[at]], "--admission")[0],
+            order, timeout=900)))
+    crate = [verdicts[at] for at in range(len(sources))]
 
     mismatches = []
     for (case_id, _src), got, want in zip(cases, fast, crate):

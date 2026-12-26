@@ -5,6 +5,13 @@
 use std::sync::Arc;
 use cordis::Value;
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DecodeError {
+    path: String,
+    expected: String,
+    found: String,
+}
+
 fn json_parse(s: String) -> Value {
     Value::new(serde_json::from_str::<serde_json::Value>(&s).unwrap_or(serde_json::Value::Null))
 }
