@@ -379,8 +379,16 @@ def _host_externs(audit: dict | None) -> list:
     return out
 
 
+def _require_policy_path(policy_path: str) -> None:
+    if not policy_path:
+        raise CounterfactualError(
+            "a counterfactual needs an alternate policy; pass --under POLICY")
+
+
 def replay_under(wal_path: str, policy_path: str,
-                 candidate: list | None = None) -> dict:
+                 candidate: list | None = None, *,
+                 wal: dict | None = None,
+                 policy: Policy | None = None) -> dict:
     """Replay a recorded incident's crossings under an alternate policy.
 
     Reads the WAL for the incident's crossing order, compiles `candidate` for
@@ -391,16 +399,24 @@ def replay_under(wal_path: str, policy_path: str,
     alternate policy refuses and whether the candidate is admitted under the
     whole policy.
 
+    `wal` and `policy` are the already-loaded inputs, for a caller that replays
+    many candidates against ONE recording (the probe): it loads each once and
+    passes them here, so N candidates cost one WAL read and one policy read
+    instead of N of each (PERF-40). Both are read-only here — the WAL dict is
+    only projected into crossings and `Policy` is frozen — so sharing them
+    across calls cannot change a verdict. When either is omitted it is loaded
+    from its path, exactly as before.
+
     Fires nothing. A WAL read is a read, a compile is a compile, and the
     counterfactual's only side effect is the report it returns.
     """
-    if not policy_path:
-        raise CounterfactualError(
-            "a counterfactual needs an alternate policy; pass --under POLICY")
+    _require_policy_path(policy_path)
 
-    wal = _load_wal(wal_path)
+    if wal is None:
+        wal = _load_wal(wal_path)
     crossings = recorded_crossings(wal["records"])
-    policy = _load_policy(policy_path)
+    if policy is None:
+        policy = _load_policy(policy_path)
     audit = _candidate_audit(candidate) if candidate else None
 
     resolved = _resolve(crossings, audit)
@@ -516,12 +532,16 @@ def candidate_hash(files: list) -> str:
     return sources_digest(sources)
 
 
-def probe_row(wal_path: str, policy_path: str, candidate: list) -> dict:
+def probe_row(wal_path: str, policy_path: str, candidate: list, *,
+              wal: dict | None = None,
+              policy: Policy | None = None) -> dict:
     """One probe row: what this candidate would have done to the recording.
 
     This is `replay_under` projected onto the facts the loop orders candidates
     by, so it is one read of the WAL and one static compile, exactly like the
-    counterfactual it summarizes. `regraded` is the number of recorded
+    counterfactual it summarizes — unless the caller (the probe) passes the
+    already-loaded `wal` and `policy`, which `replay_under` then reuses
+    (PERF-40). `regraded` is the number of recorded
     crossings the alternate policy decided for this candidate (permitted plus
     refused); `newlyRefused` and `newlyAllowed` split that set. `undeclared`
     is the number of recorded crossings the candidate does not declare at all
@@ -543,7 +563,8 @@ def probe_row(wal_path: str, policy_path: str, candidate: list) -> dict:
     the bounds say what the record cannot answer.
     """
     files = list(candidate)
-    doc = replay_under(wal_path, policy_path, candidate=files)
+    doc = replay_under(wal_path, policy_path, candidate=files,
+                       wal=wal, policy=policy)
     permitted = sum(1 for c in doc["crossings"] if c["verdict"] == "permitted")
     refused = sum(1 for c in doc["crossings"] if c["verdict"] == "refused")
     undeclared = sum(1 for c in doc["crossings"]
@@ -578,11 +599,25 @@ def probe(wal_path: str, policy_path: str, candidates: list) -> dict:
     Fires nothing and writes nothing: every row is a `replay_under` run, whose
     zero live effect authority is pinned by
     `tests/test_467_counterfactual_replay.py`.
+
+    The WAL and the alternate policy are loaded ONCE here and passed into every
+    row, so N candidates against one recording cost one WAL read and one policy
+    read instead of N of each (PERF-40). Every row still compiles its own
+    candidate — that compile is per-candidate by construction. Loading once
+    also means every row grades the SAME recording: a WAL appended between two
+    rows can no longer make the rows disagree about what the incident was.
+    The error order is unchanged: no candidates, then no policy path, then the
+    WAL, then the policy, exactly as the first row's `replay_under` would have
+    raised them.
     """
     if not candidates:
         raise CounterfactualError(
             "a probe needs at least one candidate composition")
-    rows = [probe_row(wal_path, policy_path, files) for files in candidates]
+    _require_policy_path(policy_path)
+    wal = _load_wal(wal_path)
+    policy = _load_policy(policy_path)
+    rows = [probe_row(wal_path, policy_path, files, wal=wal, policy=policy)
+            for files in candidates]
     return {
         "kind": "revl.counterfactual-probe",
         "schemaVersion": "1.0",
