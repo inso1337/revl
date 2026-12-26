@@ -1564,6 +1564,29 @@ class CrossingSealer:
                             "the validation seam measured, so a provider that "
                             "could set them could seal a record about a "
                             "crossing that did not happen"}
+        # Retention is the OPERATOR's decision (issue #1191), never the
+        # provider's. The provider declares from inside the untrusted host
+        # body, so a draft that claims `retain_content` or supplies a
+        # `retained` block would write raw prompt/completion text into the
+        # sealed record — which travels with the WAL — without the operator's
+        # opt-in. Refuse it here rather than forward it to `seal`, which only
+        # checks that the caller wrote `retain_content=True` BY NAME and cannot
+        # tell an operator keyword from a provider one. `retained=None` (the
+        # absence of a retention block) is the status quo and passes through.
+        if draft.get("retain_content"):
+            return None, {
+                "link": EVIDENCE_DISCLOSURE,
+                "reason": "the declaration claims retain_content, but retaining "
+                          "prompt or completion text is an operator decision, "
+                          "not a provider one: it must arrive through the "
+                          "operator's own channel, not the provider draft"}
+        if draft.get("retained") is not None:
+            return None, {
+                "link": EVIDENCE_DISCLOSURE,
+                "reason": "the declaration supplies a retained block, but "
+                          "retaining prompt or completion text is an operator "
+                          "decision, not a provider one: it must arrive through "
+                          "the operator's own channel, not the provider draft"}
         members = dict(draft)
         members["component"] = component
         members["step_index"] = step_index
