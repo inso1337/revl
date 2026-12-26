@@ -1,0 +1,77 @@
+// A `Map` read through the erased-dynamic boundary, on every tier that runs
+// this file (issue #4113). A `Map` is a `dict` on py, so each record reader of
+// stdlib/value.rvl answers for it; on ts it is a JS `Map`, whose entries are
+// not own properties, and the readers must answer the same.
+//
+// CI runs it on py and ts in the `backend-typescript` job:
+//
+//     python -m revl test tests/rvl/map_as_value.rvl --backend ts
+use "../../stdlib/json.rvl" { json_parse }
+use "../../stdlib/value.rvl" {
+  value_kind, value_field, value_field_or, value_opt, value_has, value_has_key,
+  value_keys, value_children, value_len, value_int, value_is_null
+}
+use "../../selfhost/emit_py_core.rvl" { py_repr }
+
+fn doc() -> Map[Str, Any] {
+  let inner: Map[Str, Int] = Map.empty().set("deep", 7)
+  let empty: Map[Str, Any] = Map.empty()
+  return empty.set("z", 3).set("a", inner).set("gone", json_parse("null"))
+}
+
+fn child_kinds(v: Value) -> List[Str] {
+  var out: List[Str] = []
+  for (c of value_children(v)) { out = out.push(value_kind(c)) }
+  return out
+}
+
+test "a Map is a record" {
+  assert value_kind(doc()) == "record"
+  assert value_len(doc()) == 3
+}
+
+test "value_opt reads a Map entry" {
+  assert value_int(value_opt(doc(), "z") ?? 1) == 3
+  assert value_int(value_field_or(doc(), "z", 1)) == 3
+}
+
+test "value_opt of an absent or null Map entry is None" {
+  assert value_int(value_opt(doc(), "size") ?? 1) == 1
+  assert value_int(value_opt(doc(), "gone") ?? 1) == 1
+}
+
+test "value_field walks nested Maps" {
+  assert value_int(value_field(value_field(doc(), "a"), "deep")) == 7
+  assert value_is_null(value_field(doc(), "size"))
+}
+
+test "value_has and value_has_key read Map entries" {
+  assert value_has(doc(), "z")
+  assert value_has_key(doc(), "z")
+}
+
+test "a null Map entry is a carried key without a value" {
+  assert value_has_key(doc(), "gone")
+  assert !value_has(doc(), "gone")
+  assert !value_has_key(doc(), "size")
+  assert !value_has(doc(), "size")
+}
+
+test "value_keys lists Map keys in insertion order" {
+  assert value_keys(doc()) == ["z", "a", "gone"]
+}
+
+test "value_children lists Map values in insertion order" {
+  assert child_kinds(doc()) == ["int", "record", "null"]
+}
+
+test "an empty Map has no fields" {
+  let none: Map[Str, Any] = Map.empty()
+  assert value_kind(none) == "record"
+  assert value_len(none) == 0
+  assert value_keys(none).length() == 0
+}
+
+test "py_repr writes a Map as a dict" {
+  assert py_repr(doc()) == "{'z': 3, 'a': {'deep': 7}, 'gone': None}"
+}

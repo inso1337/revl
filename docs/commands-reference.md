@@ -2462,6 +2462,14 @@ Compile and run in-file `test` blocks (and `prop test` / `fault test` /
 - `--fault-profile-events N` - with `--fault-profile`, how many events to draw
   (default 8).
 
+Between calls, `revl test` reuses the compile: the IR, and each tier's emitted
+module, are kept in a per-user cache keyed by a hash of every source the
+compilation read, the compiler's own digest and the flags that change the
+output, so a repeated call over unchanged sources skips parse, check, lower
+and emit. A changed file is a miss, never a stale hit. The cache lives under
+`REVL_CACHE_DIR` (default `$XDG_CACHE_HOME/revl` or `~/.cache/revl`), never
+inside the project; set `REVL_COMPILE_CACHE=off` to disable it.
+
 SIGTERM and SIGINT stop the run by unwinding it. On the py tier the running
 `lifecycle test` tears its composition down (each loaded component's `undo`
 runs, except when the signal lands while that test is already disposing a

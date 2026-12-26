@@ -46,12 +46,17 @@
    },
    "_lower_externs": {
     "recorded": 762,
-    "ceiling": 765,
+    "ceiling": 771,
     "raised": [
      {
       "to": 765,
       "why": "grew in #3839 (Point the acquire-Result and undo-scope refusals at witnessed externs); recorded at the measured size",
       "pr": 3839
+     },
+     {
+      "to": 771,
+      "why": "grew in #4243 (Declare host packages on externs, checked at boot and by revl doctor): the IR `packages` key; recorded at the measured size",
+      "pr": 4243
      }
     ]
    },
@@ -410,8 +415,14 @@
    },
    "Parser.extern_decl": {
     "recorded": 315,
-    "ceiling": 315,
-    "raised": []
+    "ceiling": 322,
+    "raised": [
+     {
+      "to": 322,
+      "why": "grew in #4243 (Declare host packages on externs, checked at boot and by revl doctor): reads the `packages [...]` clause; recorded at the measured size",
+      "pr": 4243
+     }
+    ]
    },
    "Parser._parse_program": {
     "recorded": 242,
@@ -767,7 +778,7 @@
   "src/revl/cli/parser.py": {
    "build_parser": {
     "recorded": 3097,
-    "ceiling": 3132,
+    "ceiling": 3135,
     "raised": [
      {
       "to": 3117,
@@ -785,8 +796,13 @@
       "pr": 3910
      },
      {
-      "to": 3132,
-      "why": "grew in #4338 (#4025: `revl run --quiet-trace` keeps the host trace out of stdout and bounds one printed host line); recorded at the measured size",
+      "to": 3129,
+      "why": "grew in #4243 (Declare host packages on externs, checked at boot and by revl doctor): `revl doctor FILE...` argument; recorded at the measured size",
+      "pr": 4243
+     },
+     {
+      "to": 3135,
+      "why": "grew in #4338 (#4025: `revl run --quiet-trace` keeps the host trace out of stdout and bounds one printed host line), combined with #4243 on the merged tree; recorded at the measured size",
       "pr": 4338
      }
     ]

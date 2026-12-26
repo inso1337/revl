@@ -45,45 +45,7 @@ PUBLIC = "PUBLIC-NOTE-456"
 # redaction in it, and fail on the leak rather than on an import.
 REDACTED_SECRET = "<redacted:secret>"
 
-# A composition with both leak surfaces in it: a `Secret[Str]` config field, and
-# an emission whose receiver declares `Secret[Str]` at position 0. `vault.note`
-# is the control — same receiver, same crossing machinery, no `Secret[T]` — so a
-# redaction that blanket-erased the timeline would fail on it.
-#
-# Written so it compiles BEFORE the fix as well as after, which is what makes
-# these regressions rather than compile checks: the confidential value comes from
-# a `Secret[Str]`-returning extern (§7a) and lands on the declared receiver (§7b),
-# both of which the checker already admitted.
-LEAKY = """
-extern emission[payment.charge] fn charge(a: Str) -> Secret[Str]
-  = @py { return "SEKRIT-CANARY-123" }
-
-service Vault { emission fn store(x: Secret[Str]) -> Int
-                emission fn note(m: Str) -> Int }
-service Ops { emission fn go(u: Str) -> Int }
-
-component VaultImpl provides vault: Vault {
-  provide vault { fn store(x) = 1
-                  fn note(m) = 1 }
-}
-
-component Agent requires vault: Vault provides ops: Ops {
-  config { api_token: Secret[Str]
-           plain_note: Str = "PUBLIC-NOTE-456" }
-  provide ops {
-    fn go(u) {
-      let t = emit charge(u)
-      emit vault.store(t)
-      emit vault.note("PUBLIC-NOTE-456")
-      return 1
-    }
-  }
-}
-
-component Driver requires ops: Ops {
-  emit ops.go("u1")
-}
-"""
+LEAKY = (ROOT / "tests/fixtures/secret_docs/receiver.rvl").read_text(encoding="utf-8")
 
 CONFIG = {"Agent": {"api_token": CANARY}}
 
@@ -417,6 +379,72 @@ def test_recovery_over_an_unredacted_log_is_unchanged(tmp_path):
 
     assert report["residue"]["clean"] is True
     assert not world.present("fs:token-42")
+
+
+class _Calls(DictWorld):
+    """A world that keeps every call recovery makes, by itself or as a batch."""
+
+    def __init__(self, batch: bool) -> None:
+        super().__init__()
+        self.replays_descriptors = batch
+        self.made: list = []
+
+    def apply_inverse(self, op: dict) -> None:
+        self.made.append(op["args"])
+
+    apply_compensation = reissue = apply_inverse
+
+    def replay_descriptors(self, descriptors: list) -> dict:
+        self.made.extend(d["call"]["args"] for d in descriptors)
+        return {d["seq"]: "ran" for d in descriptors}
+
+
+def _recover_call(tmp_path, route: str, args: list) -> tuple:
+    """Record one call with `args`, recover it, and return the arguments of the
+    calls that were made and the report."""
+    wal = _replay().WriteAheadLog(str(tmp_path / "run.wal")).open()
+    if route == "owed":
+        wal.record_deferred_emission(receiver="fs", method="release", args=args,
+                                     idempotency="k1", register="keyed")
+        wal.record_commit_approved("h")
+    else:
+        wal.record_discharge_descriptor(route.removeprefix("batch-"),
+                                        receiver="fs", method="release", args=args)
+    wal.close()
+    world = _Calls(route.startswith("batch-"))
+    return world.made, recover(wal.path, world=world, reissue="keyed")
+
+
+ROUTES = pytest.mark.parametrize("route", [
+    "transactional", "compensation", "owed", "batch-transactional",
+    "batch-compensation"])
+
+
+@ROUTES
+@pytest.mark.parametrize("arg", [
+    CANARY, [CANARY], {"id": CANARY}, {"a": [{"id": CANARY}]},
+    {"$kind": "Held", "$value": CANARY}, {"key-9000": 1}, ["key-9000"],
+    {"id": "key-9000"}, {1234: "v"}, ["1234"], {"id": "1234"},
+    f"acct-{REDACTED_SECRET}", [f"acct-{REDACTED_SECRET}"]], ids=str)
+def test_a_call_redacted_anywhere_is_left_for_the_operator(tmp_path, route, arg):
+    import confidential  # noqa: PLC0415
+
+    confidential.register_secret_value(CANARY)
+    for key, kind in (("key-9000", "Str"), (1234, "Int")):
+        confidential.register_secret_tree({key: 0}, _type=f"Map[{kind}, Int]")
+    made, report = _recover_call(tmp_path, route, ["row-7", arg])
+    assert made == []
+    (left,) = report["residue"]["outstanding"]
+    assert (left["kind"], left["error"]["type"], left["attemptedFlag"]) == (
+        "redacted-residue", "redacted-argument", False)
+    assert report["residue"]["clean"] is False
+
+
+@ROUTES
+def test_a_call_with_nothing_redacted_is_made_with_its_arguments(tmp_path, route):
+    args = ["row-7", ["b", 1234], {"id": "c", "at": {"d": None}}, "<redacted>"]
+    made, _report = _recover_call(tmp_path, route, args)
+    assert made == [args]
 
 
 # ===========================================================================

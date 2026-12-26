@@ -234,8 +234,8 @@ def test_the_refusal_is_not_itself_an_oracle(tmp_path):
     a first token or a line number the way the compile diagnostic did."""
     present = "/etc/passwd"
     absent = "/etc/definitely-not-here-9f2c"
-    a = _call("revl_check", {"files": [present]})
-    b = _call("revl_check", {"files": [absent]})
+    a = _call("revl_check", {"files": [present], "profile": "full"})
+    b = _call("revl_check", {"files": [absent], "profile": "full"})
     assert a["diagnostics"][0]["message"].replace(present, "X") == \
         b["diagnostics"][0]["message"].replace(absent, "X")
 
@@ -319,8 +319,10 @@ def test_a_use_path_inside_a_supplied_module_is_refused_too():
 def test_the_use_refusal_is_not_itself_an_oracle():
     present = "/etc/passwd"
     absent = "/etc/definitely-not-here-9f2c"
-    a = _call("revl_check", {"source": _IMPORTER.format(path=present)})
-    b = _call("revl_check", {"source": _IMPORTER.format(path=absent)})
+    a = _call("revl_check", {"source": _IMPORTER.format(path=present),
+                             "profile": "full"})
+    b = _call("revl_check", {"source": _IMPORTER.format(path=absent),
+                             "profile": "full"})
     assert a["diagnostics"][0]["message"].replace(present, "X") == \
         b["diagnostics"][0]["message"].replace(absent, "X")
 
