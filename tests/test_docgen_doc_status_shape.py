@@ -82,9 +82,7 @@ def rows(block: str) -> dict[str, list[str]]:
     }
 
 
-# --------------------------------------------------------------------------- #
-# Direction one: a doc's body may change freely without moving the block.      #
-# --------------------------------------------------------------------------- #
+# Direction one: a doc's body may change freely without moving the block.
 def test_a_body_rewrite_that_keeps_the_em_dash_count_does_not_move_the_block(docs):
     before = render()
 
@@ -136,8 +134,7 @@ def test_adding_a_doc_moves_the_block(docs):
     before = render()
     docs("gamma.md", "a new doc.\n")
     after = render()
-    assert after != before
-    assert "gamma.md" in rows(after)
+    assert after != before and "gamma.md" in rows(after)
     # A doc with no committed row arrives un-audited, not silently blessed.
     assert rows(after)["gamma.md"][1] == "needs-work"
 
@@ -162,13 +159,15 @@ def test_a_clean_doc_gaining_its_first_em_dash_moves_the_block(docs):
     before = render()
     docs("beta.md", "beta gained an AI tell — here.\n")
     after = render()
-    assert after != before
-    assert rows(after)["beta.md"][2] == "1"
+    assert after != before and rows(after)["beta.md"][2] == "1"
 
 
-# --------------------------------------------------------------------------- #
-# Membership is `docs/*.md` minus the documented exclusions.                   #
-# --------------------------------------------------------------------------- #
+def test_interchange_format_carries_no_em_dash():
+    """#2418 slice: docs/interchange-format.md has no U+2014 left."""
+    assert "\u2014" not in (REPO / "docs" / "interchange-format.md").read_text(encoding="utf-8")
+
+
+# Membership is `docs/*.md` minus the documented exclusions.
 def test_doc_files_honours_the_exclusion_list(docs):
     docs("DOC-STATUS.md", "the inventory itself.\n")
     docs("v2.0-roadmap.md", "the reasoning of record.\n")
