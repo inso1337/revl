@@ -1,0 +1,18 @@
+// A worked WIT resource whose destructor is the revl `undo`
+// (docs/wit-bridge.md §3 and §6). The compute behind it is a plain Rust crate
+// with no GPU dependency (examples/wit/render-context/), standing in for a GPU
+// or render context. revl calls the destructor at the right point in teardown;
+// whether the destructor itself is correct is trusted, not verified.
+package example:render@0.1.0;
+
+interface render {
+  /// A render context the host owns. revl holds it by proxy; its destructor is
+  /// the `undo` of the generated `extern acquire` (G4).
+  resource render-context {
+    /// Create a context with a `width` x `height` target.
+    constructor(width: u32, height: u32);
+
+    /// Draw one frame and return its checksum. Touches the live context.
+    draw: func(frame: u32) -> u64;
+  }
+}
