@@ -17,6 +17,11 @@ crates/*/target/
 examples/ecosystem-consumer-rs/target/
 examples/ecosystem-consumer-rs/Cargo.lock
 
+# the shared cargo target dir for rust test documents: src/revl/test.py's
+# run_rust stages content-keyed crates under it so the cordis-rs dependency
+# graph is compiled once across documents (issue #4447)
+backends/rust/target/
+
 # the gate transpiled for JavaScript (tools/build_gate_js.py, roadmap item 335
 # slice 4). Not committed for the same reason the .wasm is not: the output is a
 # function of an exact jco and an exact rustc, so a committed copy would red on
