@@ -53,8 +53,7 @@ COMMITTED = (
     "| beta.md | needs-work | 0 |  |"
 )
 
-ONE_EM_DASH = "alpha has one — dash.\n"
-NO_EM_DASH = "beta has none.\n"
+ONE_EM_DASH, NO_EM_DASH = "alpha has one — dash.\n", "beta has none.\n"
 
 
 @pytest.fixture
@@ -112,16 +111,19 @@ def test_carried_judgement_survives_a_body_rewrite(docs):
 def test_the_row_carries_membership_em_dashes_and_judgement_and_nothing_else(docs):
     block = render()
     header, rule, *body = block.splitlines()
-    assert header == "| doc | status | em-dashes | tier-limit notes |"
-    assert rule == "|---|---|---|---|"
+    assert (header, rule) == ("| doc | status | em-dashes | tier-limit notes |", "|---|---|---|---|")
     for line in body:
         cells = [c.strip() for c in line.strip("|").split("|")]
         assert len(cells) == 4, (
             f"the inventory grew a column: {line!r}. Every per-doc number here "
             "is paid for by every open PR (issue #296)."
         )
-    assert rows(block)["alpha.md"][2] == "1"
-    assert rows(block)["beta.md"][2] == "0"
+    assert [rows(block)[k][2] for k in ("alpha.md", "beta.md")] == ["1", "0"]
+
+
+def test_generics_carries_no_em_dash():
+    """#2418 slice: docs/generics.md has no U+2014 left."""
+    assert "\u2014" not in (REPO / "docs" / "generics.md").read_text(encoding="utf-8")
 
 
 def test_generation_is_idempotent(docs):
