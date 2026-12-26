@@ -1,0 +1,8 @@
+// One name bound at two wasm widths: `v` is an Int local (i64) and then a Bool
+// match payload (i32). A wasm local has one type, so the reference refuses it
+// by name; the port names it.
+fn pick(b: Opt[Bool]) -> Int {
+  let v = 5
+  let y = match b { Some(v) => v, None => false }
+  return y ? v : 0
+}

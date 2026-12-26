@@ -630,12 +630,16 @@ def _run_serve(args) -> int:
         # strips `Trusted[...]`, so both faces withhold every operation that
         # takes an authority value.
         declared = declared_param_types(args.files)
+    except (RevlError, OSError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    try:
         config = _load_config(getattr(args, "config", None))
         env = _load_env(getattr(args, "env", None))
     except RevlError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    except OSError as error:
+    except (OSError, ValueError) as error:  # ValueError: not JSON, TOML or UTF-8
         print(f"error: cannot read config: {error}", file=sys.stderr)
         return 1
 
@@ -645,6 +649,15 @@ def _run_serve(args) -> int:
     problem = _env_contract_problem(ir, env, config)
     if problem is not None:
         print(f"error: {problem}", file=sys.stderr)
+        return 1
+    # issue #4049: the host table gets the check `revl run` makes, here rather
+    # than as a traceback out of `Session.load`. The folded document is not
+    # kept: `Session.load` folds the same table into the rows it boots.
+    from ..composition import configure_rows_from_host  # noqa: PLC0415
+    try:
+        configure_rows_from_host(ir, config, "<--config>", required=False)
+    except RevlError as error:
+        print(f"error: {error}", file=sys.stderr)
         return 1
     config = _merge_env(ir, env, config)
 
@@ -661,6 +674,8 @@ def _run_serve(args) -> int:
         print(f"error: {problem}", file=sys.stderr)
         return 1
 
+    from ..mcp.approval import ApprovalRequired  # noqa: PLC0415
+    from ..mcp.http_face import _is_halt  # noqa: PLC0415
     from ..mcp.session import SessionError  # noqa: PLC0415
 
     try:
@@ -701,7 +716,14 @@ def _run_serve(args) -> int:
         from ..mcp.composed import serve_composition  # noqa: PLC0415
         return serve_composition(ir, config, composition=args.composition,
                                  declared=declared, wall_clock=True)
-    except SessionError as error:
+    except ApprovalRequired as error:
+        print(f"error: the composition's activation body reaches a class-(c) crossing "
+              f"(ticket {error.ticket.get('hash')}), and nobody can approve one before "
+              f"`revl serve` is up; make that crossing in an operation", file=sys.stderr)
+        return 3
+    except RuntimeError as error:   # an armed E-Stop latch is the runtime's class
+        if not isinstance(error, SessionError) and not _is_halt(error):
+            raise
         print(f"error: {error}", file=sys.stderr)
         return 3
 

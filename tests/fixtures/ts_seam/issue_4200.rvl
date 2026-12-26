@@ -1,0 +1,12 @@
+// The program of issue #4200: a variant argument from a ts component. Run by
+// tests/test_ts_seam_variant_args_4200.py; a `//=` line is a probe of C and its answer.
+//=py,ts,rust,go ops.send(3) => 3
+type Acc = Pro(Int) | Sta
+service S { fn del(a: Acc) -> Int }
+service Ops { fn send(k: Int) -> Int }
+component P provides s: S {
+  provide s { fn del(a) { return match a { Pro(v) => v, _ => 0 - 1 } } }
+}
+component C requires s: S provides ops: Ops {
+  provide ops { fn send(k) { return s.del(Pro(k)) } }
+}

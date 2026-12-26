@@ -838,31 +838,68 @@ def test_a_fault_test_section_is_a_reference_refusal_and_a_named_port_marker(
     assert "<<UNSUPPORTED-FAULT-TEST:probe>>" in emitted["emit_ts_src"](ir)
 
 
-def test_local_helper_rename_is_a_recorded_port_divergence(emitted, reference):
-    """Issue #3179: the reference renames a function-local name that would
-    shadow an emitted helper or JS global (`backends/typescript/emit.py::
-    _mangle_local`); the port's `ident` is still the JS-keyword ladder only,
-    like the `EMITTER_RESERVED` rename it also defers, and no CORPUS document
-    binds such a name. This pins the divergence so it cannot widen unseen:
-    when the port learns the rule this test fails, and the document joins the
-    CORPUS instead. In the whole-tree survey
-    (`tools/selfhost_differential_survey.py --tiers ts`) the rule moves three
-    documents from agreement to divergence, each a local the reference now
-    renames: tests/fixtures/emit_go_corpus/accumulator_hygiene.rvl
-    (`_revlSB0` -> `_revlSB0_`), tests/fixtures/emit_go_corpus/inference.rvl
-    and tests/fixtures/emit_wasm_corpus/scratch_names.rvl (`record` ->
-    `record_`)."""
-    from revl import compile_source
-    ir = compile_source(
+#: Issue #3431: function-local names the reference renames through
+#: `_mangle_local` (`backends/typescript/emit.py`, issue #3179) because they
+#: would shadow, inside the function, a JS global or an emitted helper the
+#: emitted code reads bare, and the escape rung a module name ending in `_`
+#: raises by one.
+_LOCAL_FAMILY_DOCS = {
+    "param_BigInt": (
+        "pub fn big(BigInt: Int) -> Int = BigInt * 4611686018427387904\n",
+        "big(BigInt_: bigint)"),
+    "let_undefined": (
+        "pub fn f(a: Int) -> Int {\n  let undefined = a + 1\n  return undefined\n}\n",
+        "const undefined_ = "),
+    "let_revlI64": (
         "pub fn add(a: Int, b: Int) -> Int {\n"
-        "  let revlI64 = (x: Int) => 7\n"
-        "  return a + b\n"
-        "}\n")
+        "  let revlI64 = (x: Int) => 7\n  return a + b\n}\n",
+        "const revlI64_ = "),
+    "param_revlI64": (
+        "pub fn g(revlI64: Int) -> Int = revlI64 + 1\n",
+        "g(revlI64_: bigint)"),
+    "param_undefined_": (
+        "pub fn h(undefined_: Int) -> Int = undefined_ + 1\n",
+        "h(undefined__: bigint)"),
+    "rung_after_module_underscore": (
+        "fn x_() -> Int = 1\npub fn k(BigInt: Int) -> Int = BigInt + x_()\n",
+        "k(BigInt__: bigint)"),
+    "keyword_rung_after_module_underscore": (
+        "fn x_() -> Int = 1\npub fn m(a: Int) -> Int {\n"
+        "  let ctx = a + x_()\n  return ctx\n}\n",
+        "const ctx__ = "),
+}
+
+
+@pytest.mark.parametrize("doc", sorted(_LOCAL_FAMILY_DOCS))
+def test_a_local_named_like_a_global_or_helper_is_renamed_like_the_reference(
+        emitted, reference, doc):
+    """Issue #3431: the port's `local_ident` takes the reference's local family
+    and escape rung, so the two emitters agree byte for byte."""
+    from revl import compile_source
+    source, marker = _LOCAL_FAMILY_DOCS[doc]
+    ir = compile_source(source)
     want = reference.emit(ir)
-    got = emitted["emit_ts_src"](ir)
-    assert "const revlI64_ = " in want and "const revlI64 = " not in want
-    assert "const revlI64 = " in got
-    assert got.replace("const revlI64 = ", "const revlI64_ = ") == want
+    assert marker in want
+    assert emitted["emit_ts_src"](ir) == want
+
+
+@pytest.mark.parametrize("side", ["reference", "selfhost"])
+def test_a_parameter_named_BigInt_runs(emitted, reference, tmp_path, side):
+    """Issue #3431: the parameter no longer hides the `BigInt.asIntN` of the
+    checked Int multiply, so the emitted module runs and wraps to i64."""
+    if shutil.which("node") is None:
+        pytest.skip("node not on PATH")
+    from revl import compile_source
+    ir = compile_source(_LOCAL_FAMILY_DOCS["param_BigInt"][0])
+    src = reference.emit(ir) if side == "reference" else emitted["emit_ts_src"](ir)
+    (tmp_path / "runtime.ts").write_text("export const host = {};\n", encoding="utf-8")
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    module = pkg / "mod.ts"
+    module.write_text(src + "\nconsole.log(String(big(1n)));\n", encoding="utf-8")
+    proc = subprocess.run(["node", str(module)], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "4611686018427387904"
 
 
 def test_a_host_identifier_collision_is_refused_by_name(reference):
@@ -990,6 +1027,21 @@ def test_ts_type_matches_reference_on_structural_types_2297(emitted, reference, 
     of a union, exactly as the reference `_ts_v3_type` does. The corpus document
     `block_arm_records.rvl` covers the lifted-arm signatures end to end."""
     assert emitted["ts_type"](surface) == reference._ts_v3_type(surface)
+
+
+@pytest.mark.parametrize("surface, want", [
+    ("List[Result[Int, Str]]",
+     '({ kind: "Ok"; value: bigint } | { kind: "Err"; value: string })[]'),
+    ("List[Opt[Str]]", "(string | undefined)[]"),
+    ("List[Str]", "string[]"),
+])
+def test_v1_ts_type_parenthesises_a_union_list_element(emitted, reference, surface, want):
+    """The service-signature path (`_ts_type`) wrote `List[Result[T, E]]` as
+    `{...} | {...}[]`, an Ok or an array of Err, which `tsc` refuses against the
+    array the method returns. It now parenthesises the element as the v3 path
+    does, and the port agrees."""
+    assert reference._ts_type(surface) == want
+    assert emitted["ts_type_v1"](surface, []) == want
 
 
 #: issue #3053: the lifecycle driver calls `plug`, `snapshotRuntime`,

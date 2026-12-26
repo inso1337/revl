@@ -1,0 +1,29 @@
+// A total form inside a record literal. The reference infers the type of every
+// field value of a literal, and its inference refuses a total-form call by name
+// ("unsupported builtin method"): directly in a field, under a `Some` payload,
+// in a nested literal, in either branch of an `if`, and as a `match` scrutinee.
+// The port names each one. A total form under a list field, as a `??` default
+// or in a functional update is NOT inferred and lowers (corpus checked_div.rvl).
+type Outcome = { q: Result[Int, Str], n: Int }
+type Maybe = { o: Opt[Result[Int, Str]] }
+type Pair = { inner: Outcome, k: Int }
+type Count = { n: Int }
+
+fn direct(a: Int, b: Int) -> Outcome { return { q: a.checked_div_trunc(b), n: 1 } }
+
+fn payload(a: Int, b: Int) -> Maybe { return { o: Some(a.checked_div_floor(b)) } }
+
+fn nested(a: Int, b: Int) -> Pair { return { inner: { q: a.checked_div_euclid(b), n: 2 }, k: 1 } }
+
+fn both_arms(c: Bool, a: Int, b: Int, r: Result[Int, Str]) -> Outcome {
+  return { q: if (c) { r } else { a.checked_mod(b) }, n: 1 }
+}
+
+fn scrutinee(a: Int, b: Int) -> Count {
+  return { n: match a.checked_add(b) { Ok(v) => v, Err(e) => 0 } }
+}
+
+fn inferred_let(a: Int, b: Int) -> Int {
+  let r = { q: a.checked_mod(b), n: 1 }
+  return r.n
+}
