@@ -1,0 +1,147 @@
+// Every value shape the java seam carries, in both directions (issue #4249).
+//
+// `P` reads each argument as its declared type and answers with a value of the
+// same type; `C` compares the answer with what it must be. Placed in two
+// processes, each `ops` probe therefore answers true only when the argument
+// reached the provider as the value that was sent AND the reply came back as
+// the value that was returned.
+//
+// No ADT `match` here: the java stub runner compiles at release 17.
+
+type Box = { name: Str, n: Int }
+type Outer = { box: Box, tag: Opt[Str], default: Int }
+type Acc = Pro(Int) | Sta | Rec(Box) | Maybe(Opt[Str])
+type Pair[A] = { left: A, right: Opt[A] }
+type Tree[T] = Leaf | Node(T)
+
+service S {
+  fn rec(b: Box) -> Box
+  fn nested(o: Outer) -> Outer
+  fn vari(a: Acc) -> Acc
+  fn opt(o: Opt[Box]) -> Opt[Box]
+  fn recs(xs: List[Box]) -> List[Box]
+  fn varis(xs: List[Acc]) -> List[Acc]
+  fn opts(xs: List[Opt[Int]]) -> List[Opt[Int]]
+  fn table(m: Map[Str, Box]) -> Map[Str, Box]
+  fn res(r: Result[Box, Str]) -> Result[Box, Str]
+  fn pair(p: Pair[Box]) -> Pair[Box]
+  fn tree(t: Tree[Box]) -> Tree[Box]
+  fn whole(x: Int) -> Int
+  fn real(x: Float) -> Float
+  fn half(x: Float) -> Float
+  fn login(class: Secret[Str], n: Int) -> Int
+  fn keyed(m: Map[Int, Int]) -> Int
+  fn blob(b: Bytes) -> Int
+  fn blobs(n: Int) -> List[Bytes]
+}
+
+extern pure fn three_bytes() -> Bytes
+  = @java { return new byte[] { 1, 2, 3 }; }
+  = @py { return b"\x01\x02\x03" }
+  = @ts { return new Uint8Array([1, 2, 3]) }
+
+component P provides s: S {
+  provide s {
+    fn rec(b) { return { name: b.name, n: b.n + 1 } }
+    fn nested(o) {
+      return { box: { name: o.tag ?? "none", n: o.box.n + 1 }, tag: Some(o.box.name), default: o.default + 1 }
+    }
+    fn vari(a) {
+      if (a == Sta) { return Pro(0) }
+      if (a == Pro(3)) { return Rec({ name: "pro", n: 3 }) }
+      if (a == Rec({ name: "a", n: 3 })) { return Maybe(None) }
+      if (a == Maybe(None)) { return Maybe(Some("none")) }
+      return Sta
+    }
+    fn opt(o) { if (o == None) { return Some({ name: "none", n: 0 }) } else { return None } }
+    fn recs(xs) { return [xs[1], { name: xs[0].name, n: xs[0].n + 1 }] }
+    fn varis(xs) { return [xs[2], xs[1], xs[0]] }
+    fn opts(xs) { return [Some(xs[0] ?? 7), None] }
+    fn table(m) {
+      let b = m.lookup("a") ?? { name: "absent", n: 0 }
+      return m.set("b", { name: b.name, n: b.n + 1 })
+    }
+    fn res(r) {
+      if (r == Err("a")) { return Ok({ name: "err", n: 0 }) }
+      if (r == Ok({ name: "a", n: 3 })) { return Err("ok") }
+      return r
+    }
+    fn pair(p) { return { left: p.right ?? p.left, right: Some(p.left) } }
+    fn tree(t) { if (t == Leaf) { return Node({ name: "leaf", n: 0 }) } else { return Leaf } }
+    fn whole(x) { return x }
+    fn real(x) { return x }
+    fn half(x) { return x / 2.0 }
+    fn login(class, n) { return n }
+    fn keyed(m) { return m.size() }
+    fn blob(b) { return b.length() }
+    fn blobs(n) { return [three_bytes()] }
+  }
+}
+
+service Ops {
+  fn rec(n: Int) -> Bool
+  fn nested(n: Int) -> Bool
+  fn variants(n: Int) -> Bool
+  fn opt(n: Int) -> Bool
+  fn recs(n: Int) -> Bool
+  fn varis(n: Int) -> Bool
+  fn opts(n: Int) -> Bool
+  fn table(n: Int) -> Bool
+  fn results(n: Int) -> Bool
+  fn pair(n: Int) -> Bool
+  fn tree(n: Int) -> Bool
+  fn limits(n: Int) -> Bool
+  fn floats(n: Int) -> Bool
+  fn secret(n: Int) -> Bool
+  fn send_bytes(n: Int) -> Int
+  fn take_bytes(n: Int) -> Int
+}
+
+component C requires s: S provides ops: Ops {
+  provide ops {
+    fn rec(n) { return s.rec({ name: "a", n: n }) == { name: "a", n: n + 1 } }
+    fn nested(n) {
+      return s.nested({ box: { name: "a", n: n }, tag: None, default: 1 })
+          == { box: { name: "none", n: n + 1 }, tag: Some("a"), default: 2 }
+        && s.nested({ box: { name: "a", n: n }, tag: Some("t"), default: 1 })
+          == { box: { name: "t", n: n + 1 }, tag: Some("a"), default: 2 }
+    }
+    fn variants(n) {
+      return s.vari(Sta) == Pro(0) && s.vari(Pro(n)) == Rec({ name: "pro", n: n })
+        && s.vari(Rec({ name: "a", n: n })) == Maybe(None)
+        && s.vari(Maybe(None)) == Maybe(Some("none")) && s.vari(Maybe(Some("a"))) == Sta
+    }
+    fn opt(n) {
+      return s.opt(None) == Some({ name: "none", n: 0 }) && s.opt(Some({ name: "a", n: n })) == None
+    }
+    fn recs(n) {
+      return s.recs([{ name: "a", n: n }, { name: "b", n: 0 }]) == [{ name: "b", n: 0 }, { name: "a", n: n + 1 }]
+    }
+    fn varis(n) { return s.varis([Pro(n), Sta, Rec({ name: "a", n: n })]) == [Rec({ name: "a", n: n }), Sta, Pro(n)] }
+    fn opts(n) { return s.opts([Some(n)]) == [Some(n), None] && s.opts([None]) == [Some(7), None] }
+    fn table(n) {
+      let m: Map[Str, Box] = Map.empty()
+      let out = s.table(m.set("a", { name: "x", n: n }))
+      return out.size() == 2 && out.lookup("a") == Some({ name: "x", n: n })
+        && out.lookup("b") == Some({ name: "x", n: n + 1 })
+    }
+    fn results(n) {
+      return s.res(Err("a")) == Ok({ name: "err", n: 0 }) && s.res(Ok({ name: "a", n: n })) == Err("ok")
+    }
+    fn pair(n) {
+      let b: Box = { name: "a", n: n }
+      let c: Box = { name: "b", n: 0 }
+      return s.pair({ left: b, right: None }) == { left: b, right: Some(b) }
+        && s.pair({ left: b, right: Some(c) }) == { left: c, right: Some(b) }
+    }
+    fn tree(n) { return s.tree(Leaf) == Node({ name: "leaf", n: 0 }) && s.tree(Node({ name: "a", n: n })) == Leaf }
+    fn limits(n) {
+      let low = 0 - 9223372036854775807 - 1
+      return s.whole(9223372036854775807) == 9223372036854775807 && s.whole(low) == low && s.whole(n) == n
+    }
+    fn floats(n) { return s.real(3.0) == 3.0 && s.half(3.0) == 1.5 && s.real(0.1) == 0.1 }
+    fn secret(n) { return s.login("a", n) == n }
+    fn send_bytes(n) { return s.blob(three_bytes()) }
+    fn take_bytes(n) { return s.blobs(n)[0].length() }
+  }
+}

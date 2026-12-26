@@ -1126,3 +1126,204 @@ def test_status_md_calls_the_two_buckets_ratcheted(harness, status):
         r"^\| `out-of-fragment` \| printed by the gate \| informational \|$",
         block, re.M), block
     assert "`formal/out_of_fragment_ledger/<bucket>/`" in block
+
+
+# ------------------------- a bracket under an `if` arm of a method (#3339)
+
+#: The corpus file the checker refuses for a witnessed site `undo` under an
+#: `if` arm. It was `missed-G4`: the arm's bracket had no site row.
+ARM_FIXTURE = ("tests/fixtures/effect_statement_rules/"
+               "g4_witnessed_site_undo_in_arm.rvl")
+
+_WITNESSED_HEAD = """\
+type E = { code: Str }
+extern pure fn unput(k: Str) -> Unit = @py {
+    return
+}
+extern witnessed[store] fn put_w(k: Str) -> Result[Str, E]
+  undo unput(result) = @py {
+    return Ok(k)
+}
+service W { emission fn put(k: Str) }
+component C provides w: W {
+  provide w { fn put(k) {
+"""
+
+#: The shapes around the corpus file: the `else` arm, an arm of a nested `if`,
+#: the admitted twin (no site `undo`) in that same nested arm, and an arm
+#: bracket whose inverse reaches an emission through a fn (the G5 shape of
+#: `examples/rejections/g5_undo_fn_emission.rvl`, moved under an `else`).
+ARM_ELSE = "corpus/g4_witnessed_site_undo_else_arm.rvl"
+ARM_NESTED = "corpus/g4_witnessed_site_undo_nested_arm.rvl"
+ARM_OK = "corpus/ok_witnessed_effect_nested_arm.rvl"
+ARM_G5 = "corpus/g5_undo_fn_emission_in_arm.rvl"
+ARM_SHAPES = {
+    "g4_witnessed_site_undo_else_arm.rvl": _WITNESSED_HEAD + """\
+      if (k != "") {
+        let z = 1
+      } else {
+        effect put_w(k) undo unput(k)
+      }
+  } }
+}
+""",
+    "g4_witnessed_site_undo_nested_arm.rvl": _WITNESSED_HEAD + """\
+      if (k != "") {
+        if (k != "x") {
+          let z = 1
+        } else {
+          effect put_w(k) undo unput(k)
+        }
+      }
+  } }
+}
+""",
+    "ok_witnessed_effect_nested_arm.rvl": _WITNESSED_HEAD + """\
+      if (k != "") {
+        if (k != "x") {
+          let z = 1
+        } else {
+          effect put_w(k)
+        }
+      }
+  } }
+}
+""",
+    "g5_undo_fn_emission_in_arm.rvl": """\
+extern emission fn send(x: Str) -> Int = @py { return 1 }
+
+fn wrap(x: Str) -> Int { return send(x) }
+
+service Cache { emission fn set(key: Str) }
+
+component C provides cache: Cache {
+  let store = effect Map.new() undo store.drop()
+  provide cache {
+    fn set(key) {
+      if (key != "") {
+        let z = 1
+      } else {
+        effect store.insert(key, "v")
+        undo   wrap(key)
+      }
+    }
+  }
+}
+""",
+}
+
+
+@pytest.fixture(scope="module")
+def arms(harness, tmp_path_factory):
+    """`ARM_SHAPES` exported as a corpus of its own:
+    `(root, rows, reference verdicts, formal verdicts or None)`."""
+    root = tmp_path_factory.mktemp("arms")
+    rows, ref, formal = _synthetic_corpus(harness, root, ARM_SHAPES)
+    return root, rows, ref, formal
+
+
+def test_the_checker_decides_each_arm_shape_as_the_tests_below_assume(
+        harness, arms):
+    """The premise. If the checker stops refusing a shape, or refuses it under
+    another rule, the test under it is measuring nothing."""
+    assert harness.checker_code(ARM_FIXTURE) == ("G4", "witnessed")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(harness, "REPO", arms[0])
+        assert harness.checker_code(ARM_ELSE) == ("G4", "witnessed")
+        assert harness.checker_code(ARM_NESTED) == ("G4", "witnessed")
+        assert harness.checker_code(ARM_OK) == ("accept", "")
+        assert harness.checker_code(ARM_G5)[0] == "G5"
+
+
+def test_the_corpus_arm_fixture_agrees_with_the_checker(align, verdicts, rows):
+    """The file that was `missed-G4`: the model now refuses what the checker
+    refuses, by the `SW` row of the arm's own site."""
+    counts, fatal, _out = align(ARM_FIXTURE, verdicts, rows)
+    assert counts == {"agree-G4": 1}
+    assert fatal == []
+    sites = [x for k, x in verdicts.sw.items() if k[0] == ARM_FIXTURE]
+    assert sites == ["fail"]
+
+
+def test_a_bracket_under_an_arm_has_a_site_row_of_its_own(arms):
+    """One `effect` term per arm bracket, after the `if` statement's own
+    `raw` term, and the `SW` row built from it: the site's head, its
+    classification and the `undo` the site spells."""
+    _root, tsv, _ref, _formal = arms
+    for rel, undo in ((ARM_ELSE, "unput"), (ARM_NESTED, "unput"),
+                      (ARM_OK, "")):
+        terms = [(r[3], r[4], r[5], r[6]) for r in _rows(tsv, "I", rel)]
+        heads = "put_w,unput" if undo else "put_w"
+        assert terms == [("0", "raw", heads, ""),
+                         ("1", "effect", "put_w", undo)], rel
+        assert [r[3:] for r in _rows(tsv, "SW", rel)] == [
+            ["1", "put_w", "witnessed", undo]], rel
+
+
+def test_a_witnessed_site_undo_under_any_arm_agrees(align, arms):
+    """`else` and a nested arm are decided as the `if` arm is, on both sides
+    of the rule: the site `undo` is refused and the twin without one is
+    admitted, so the row is not refusing every bracket it finds in an arm."""
+    root, tsv, ref, formal = arms
+    rows = ["\t".join(r) for r in tsv]
+    for rel, bucket, site in ((ARM_ELSE, "agree-G4", "fail"),
+                              (ARM_NESTED, "agree-G4", "fail"),
+                              (ARM_OK, "agree-accept", "ok")):
+        assert ref.sw[(rel, "C", "1")] == site, rel
+        if formal is not None:
+            # the Lean oracle prints the same verdict for the row
+            assert formal.sw[(rel, "C", "1")] == site, rel
+        counts, fatal, _out = align(rel, ref, rows, repo=root)
+        assert counts == {bucket: 1}, rel
+        assert fatal == []
+
+
+def test_an_arm_inverse_that_reaches_an_emission_agrees_by_the_u5_row(
+        align, arms):
+    """The arm's bracket registers its inverse, so the teardown rule reads
+    it: the `U5` row counts the crossing `wrap -> send`, as it does for the
+    same bracket at the method's top level."""
+    root, tsv, ref, _formal = arms
+    rows = ["\t".join(r) for r in tsv]
+    assert [(r[3], r[4], r[5], r[6]) for r in _rows(tsv, "I", ARM_G5)] == [
+        ("0", "effect", "Map.new", "store.drop"),
+        ("1", "raw", "store.insert,wrap", ""),
+        ("2", "effect", "store.insert", "wrap")]
+    assert ref.g5reg[(ARM_G5, "C", "2")] == 1
+    counts, fatal, out = align(ARM_G5, ref, rows, repo=root)
+    assert counts == {"agree-G5": 1}
+    assert fatal == []
+    assert f"ALIGN agree-G5 via U5: {ARM_G5}" in out
+
+
+def test_the_arm_walk_stops_where_the_checker_s_does(harness, tmp_path):
+    """A bracket in a loop body, and a `verified` one under an arm, are
+    refused by the checker before it reaches the site, with a refusal that
+    carries no guarantee code, so the exporter gives neither a site row: a
+    row there would be a verdict on a site the checker never judged."""
+    sources = {
+        "witnessed_in_while_in_if.rvl": _WITNESSED_HEAD + """\
+      if (k != "") {
+        while (k != "") {
+          effect put_w(k) undo unput(k)
+        }
+      }
+  } }
+}
+""",
+        "verified_witnessed_in_if.rvl": _WITNESSED_HEAD + """\
+      if (k != "") {
+        verified effect put_w(k) undo unput(k)
+      }
+  } }
+}
+""",
+    }
+    tsv, _ref, _formal = _synthetic_corpus(harness, tmp_path, sources)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(harness, "REPO", tmp_path)
+        for name in sources:
+            assert harness.checker_code(f"corpus/{name}") == (
+                "REVL", "check"), name
+    assert _rows(tsv, "SW") == []
+    assert [r[4] for r in _rows(tsv, "I")] == ["raw", "raw"]
