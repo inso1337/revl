@@ -1,17 +1,20 @@
-"""The optional ECDSA signing backend: `cryptography`, when it is installed
-(issue #1460).
+"""The optional ECDSA backend: `cryptography`, when it is installed
+(issue #1460, extended to verification by issue #4404).
 
 Why this exists
 ---------------
 `tee_quote` signs in pure Python. Its scalar multiplication is double-and-add,
 so the time one signature takes depends on the bits of the RFC 6979 nonce `k`.
 Nonce bits leaking through timing is a known key-recovery route: lattice attacks
-recover the private key from a modest number of timed signatures. Verification
-has no such problem (every input to it is public), so it stays pure Python.
+recover the private key from a modest number of timed signatures.
 
 Signing goes through OpenSSL, by way of `cryptography`, whenever the library is
-importable and supports deterministic ECDSA. `revl` keeps zero required runtime
-dependencies: the library is the optional extra ``revl[crypto]``.
+importable and supports deterministic ECDSA. Verification goes through the same
+backend for a different reason: every input to it is public, so there is no
+timing secret to protect, but the pure-Python path pays one modular inversion
+per point addition on the per-candidate-offer path (issue #4404, PERF-55), and
+OpenSSL pays none. `revl` keeps zero required runtime dependencies: the library
+is the optional extra ``revl[crypto]``.
 
 Byte compatibility
 ------------------
@@ -163,3 +166,37 @@ def public_key(curve: Any, private_key: int) -> bytes:
     numbers = key.public_key().public_numbers()
     width = curve.coord_len
     return numbers.x.to_bytes(width, "big") + numbers.y.to_bytes(width, "big")
+
+
+def verify(curve: Any, point: tuple[int, int], message: bytes,
+           r: int, s: int) -> bool:
+    """Is `R || S` (as the integers `r`, `s`) a valid signature over `message`
+    under the already-decoded affine `point`? Verified by OpenSSL (issue
+    #4404, PERF-55): the pure-Python path pays one modular inversion
+    per point addition, and this path pays none.
+
+    `point` arrives DECODED and on-curve: the caller (`tee_quote.ecdsa_verify`)
+    runs `_decode_public_key` first, so the QuoteFormatError contract for a
+    bad operator-pinned key is preserved exactly, and this function never
+    re-validates it. `r` and `s` arrive in [1, n) for the same reason. The
+    verdict is OpenSSL's, which agrees with the pure path on every input the
+    differential tests draw, mutated signatures included."""
+    from cryptography.exceptions import InvalidSignature  # noqa: PLC0415
+    from cryptography.hazmat.primitives.asymmetric import ec  # noqa: PLC0415
+    from cryptography.hazmat.primitives.asymmetric.utils import (  # noqa: PLC0415
+        encode_dss_signature,
+    )
+
+    pair = _curve_and_hash(curve)
+    if pair is None:  # callers check `supports` first
+        raise SigningBackendUnavailable(
+            f"the {NAME} backend does not implement {curve.name} with "
+            f"{curve.digest}")
+    group, digest = pair
+    public = ec.EllipticCurvePublicNumbers(point[0], point[1], group).public_key()
+    der = encode_dss_signature(r, s)
+    try:
+        public.verify(der, bytes(message), ec.ECDSA(digest))
+    except InvalidSignature:
+        return False
+    return True
