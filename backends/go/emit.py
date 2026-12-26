@@ -10528,8 +10528,41 @@ type revlWAL struct {
 
 var revlWALSink *revlWAL
 
+// revlWALResumeSeq is the seq a reopened WAL resumes from: one past the
+// highest seq already on disk, or 0 for a new or empty log (issue #4421; this
+// is the py tier's _next_seq, item 325, ported to the compiled sinks). A fresh
+// sink that reset seq to 0 over a non-empty log collides in seq-space with the
+// records the prior opening wrote, and recover matches settling records by
+// seq, so a duplicated seq lets an uncommitted transaction's inverse be
+// skipped as committed: a CLEAN residue proof while residue remains in the
+// world. A torn final record (a real kill -9 can leave one) is skipped,
+// exactly as the py reader tolerates it.
+func revlWALResumeSeq(path string) int {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	highest := -1
+	start := 0
+	for index := 0; index <= len(data); index++ {
+		if index != len(data) && data[index] != '\\n' {
+			continue
+		}
+		var entry map[string]any
+		if json.Unmarshal(data[start:index], &entry) == nil {
+			if seq, ok := entry["seq"].(float64); ok && int(seq) > highest {
+				highest = int(seq)
+			}
+		}
+		start = index + 1
+	}
+	return highest + 1
+}
+
 // revlWALOpen wires the sink to REVL_WAL (unset -> no-op recording) and stamps
-// the header. Called once from this package's init.
+// the header. Called once from this package's init. The seq counter RESUMES
+// from the existing log (revlWALResumeSeq) instead of restarting at 0, so one
+// file reused across runs keeps a single monotonic seq space.
 func revlWALOpen() {
 	path := os.Getenv("REVL_WAL")
 	if path == "" {
@@ -10540,7 +10573,7 @@ func revlWALOpen() {
 		panic("revl: cannot open the write-ahead log REVL_WAL: " + err.Error())
 	}
 	unsynced := os.Getenv("REVL_WAL_ALLOW_UNSYNCED") == "1"
-	revlWALSink = &revlWAL{f: f, unsynced: unsynced}
+	revlWALSink = &revlWAL{f: f, unsynced: unsynced, seq: revlWALResumeSeq(path)}
 	header := map[string]any{
 		"record": "header", "walVersion": 1, "generation": 1,
 		"guarantee": revlWALGuarantee,
