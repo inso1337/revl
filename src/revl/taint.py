@@ -327,9 +327,9 @@ def _mentions_trusted(type_name: str | None) -> bool:
 def retained_policy(type_name: str | None) -> str | None:
     """The policy name a `Retained[T, <policy>]` declaration carries, or None.
 
-    Read off the OUTERMOST head only, like `confidential_params`' rule and for
-    the same reason: this is a REFUSAL input, and reading it out of a container
-    would newly refuse programs that compile today. A `Retained[T]` with no
+    Read off the OUTERMOST head only: this is a REFUSAL input, and reading it
+    out of a container would newly refuse programs that compile today. A
+    `Retained[T]` with no
     policy argument is refused by name in `extract_and_normalize` rather than
     silently treated as unretained — a retention qualifier with no policy is an
     annotation nothing can enforce, which is the failure item 472's design note
@@ -957,14 +957,6 @@ def extract_and_normalize(program, taint_strict: bool = False) -> TaintModel:
                 model.sinks.setdefault(name, {})[index] = strip_qualifiers(type_str)
             elif qual == "Untrusted":
                 model.untrusted_params.setdefault(name, {})[index] = _origin_of(())
-            elif qual == "Secret":
-                # ...and, INSIDE the implementing body, the parameter still
-                # carries `confidential`. The declaration admits the crossing TO
-                # the receiver, never onward disclosure. Kept on the OUTERMOST
-                # qualifier alone: this one is a refusal input, and widening it
-                # would newly reject programs that compile today.
-                model.confidential_params.setdefault(
-                    name, {})[index] = CONFIDENTIAL_ORIGIN
             elif qual == "Retained":
                 # item 472: the parameter carries a retention fact, which the
                 # body has to see for the same reason a `Secret[T]` parameter
@@ -983,10 +975,19 @@ def extract_and_normalize(program, taint_strict: bool = False) -> TaintModel:
                 # the confidential payload inside a container is receiving the
                 # same bytes, and the recorder that reads the surviving stamp
                 # redacts the ARGUMENT, so the container is what it must name.
-                # Admission-only, so widening it can never refuse a program that
-                # compiles today.
                 model.secret_receivers.setdefault(name, set()).add(index)
                 secret_indices.add(index)
+                # ...and, INSIDE the implementing body, the parameter still
+                # carries `confidential`. The declaration admits the crossing TO
+                # the receiver, never onward disclosure. Read from the same
+                # positions as the receiver mark (issue #4014): a parameter
+                # declared `Opt[Secret[T]]`, `List[Secret[T]]` or
+                # `Map[K, Secret[T]]` holds the secret bytes, so the container
+                # carries the origin and a `match` binder, a loop variable or
+                # an element read of it carries it on. The outermost head alone
+                # left such a binder clean at every sink.
+                model.confidential_params.setdefault(
+                    name, {})[index] = CONFIDENTIAL_ORIGIN
             clean = strip_qualifiers(type_str)
             if clean != type_str:
                 setter(clean)
@@ -1212,16 +1213,6 @@ def extract_and_normalize(program, taint_strict: bool = False) -> TaintModel:
                 elif qual == "Untrusted":
                     model.untrusted_params.setdefault(method.name, {})[i] = "input"
                     untrusted_indices.add(i)
-                elif qual == "Secret":
-                    # the INSIDE half: the provide method implementing this
-                    # operation sees the parameter as a `confidential` value, so
-                    # disclosing it from the body is refused exactly as a call-site
-                    # flow is. Without this the receiver body launders the
-                    # qualifier away and is a universal declassifier. Kept on the
-                    # OUTERMOST qualifier alone — a refusal input, see
-                    # `mentions_secret`.
-                    model.confidential_params.setdefault(
-                        method.name, {})[i] = CONFIDENTIAL_ORIGIN
                 elif qual == "Retained":
                     # item 472, the same INSIDE half: the provide method
                     # implementing this operation sees the parameter as a
@@ -1237,9 +1228,19 @@ def extract_and_normalize(program, taint_strict: bool = False) -> TaintModel:
                     # admits a `confidential` value (§7b). Keyed by the operation
                     # name, so an `emit s.take(x)` call site resolves to it.
                     # `mentions_secret` so a payload wrapped in a container is
-                    # marked at the same crossing (admission-only; see there).
+                    # marked at the same crossing.
                     model.secret_receivers.setdefault(method.name, set()).add(i)
                     secret_indices.add(i)
+                    # the INSIDE half: the provide method implementing this
+                    # operation sees the parameter as a `confidential` value, so
+                    # disclosing it from the body is refused exactly as a call-site
+                    # flow is. Without this the receiver body launders the
+                    # qualifier away and is a universal declassifier. Read from
+                    # the same positions as the receiver mark (issue #4014), so
+                    # a secret held in an `Opt`, `List` or `Map` parameter is
+                    # seen by the body too.
+                    model.confidential_params.setdefault(
+                        method.name, {})[i] = CONFIDENTIAL_ORIGIN
                     # issue #3611: the written type, for `encode` (see
                     # `_fnparam_setter`)
                     method.written_secret = dict(getattr(method, "written_secret", {}))
@@ -1529,8 +1530,7 @@ def _fnparam_setter(param):
     def setter(value):
         # issue #3611: the written type is kept where it mentions `Secret`, so
         # `encode` can refuse an operand declared with a NESTED secret
-        # (`List[Secret[Str]]`), which mints no taint (only the outermost
-        # qualifier does)
+        # (`List[Secret[Str]]`) by its declared type, at lowering
         if mentions_secret(param.type) and not hasattr(param, "written_secret"):
             param.written_secret = param.type
         param.type = value
