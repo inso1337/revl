@@ -711,7 +711,6 @@
   "tests/test_ts_demo_runs_in_ci.py": 0.01,
   "tests/test_ts_ref_node_tier_225.py": 0.33,
   "tests/test_ts_seam_int_1566.py": 0.01,
-  "tests/test_ts_seam_opt_1619.py": 0.02,
   "tests/test_ts_typecheck_gate_runs_in_ci.py": 0.02,
   "tests/test_ts_witnessed_parity.py": 0.18,
   "tests/test_two_composition_gate.py": 1.93,

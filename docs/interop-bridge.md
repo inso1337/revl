@@ -233,6 +233,13 @@ gives it. Only a tag is refused, when it names no declared case or its payload
 does not match the case. The error names the expected cases and the place, not
 what was received.
 
+A message is one line of UTF-8, and its size is not limited by the pipes and
+sockets that carry it. A ts consumer reads a reply of up to 64 MB; a longer one
+fails with ``the reply of store.get is over 64 MB`` (issue #4247). It dials again
+while the provider is still coming up, and never once the request has started to
+go out: a connection that ends then fails the call with `the provider was lost
+during the call, which may have run` and the reason (issue #4259).
+
 The shape is self-describing: the case name travels in `$kind`, so a consumer
 rebuilds the native ADT (map `$kind` to the case constructor) without needing
 the method's return type. Each backend's bridge encodes its native ADT to this

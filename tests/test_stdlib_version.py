@@ -61,6 +61,8 @@ def test_stamp_is_the_expected_bumped_counter():
     # "20" is `stdlib/net.rvl`'s narrow loopback allowance (`loopback_http` on
     # `NetCall`, `allow_loopback_http`, `get_loopback`, `post_json_loopback`,
     # `post_form_loopback`); "21" is `stdlib/derived.rvl` (the versioned input
+    # store and derived-value record); "22" is `stdlib/auth.rvl`'s read-only
+    # `Auth.subject` accessor (#2951, #4278);
     # store and derived-value record: `InputStore`, `Derived`, `Reading`,
     # `supersede_in`, `retract_in`, `unsupersede_in`, `derive`, `derived_get`);
     # "18" was `stdlib/net.rvl`'s streamed
@@ -89,8 +91,8 @@ def test_stamp_is_the_expected_bumped_counter():
     # that landed without a bump (fs.rvl is_dir/lexists/resolve_within,
     # shell.rvl plan_op_name). Raise it here in lock-step with the next public
     # change.
-    assert EXPECTED_STDLIB_VERSION == "21"
-    assert read_stamp(STDLIB) == "21"
+    assert EXPECTED_STDLIB_VERSION == "22"
+    assert read_stamp(STDLIB) == "22"
 
 
 def test_repo_stamp_matches_expected():
