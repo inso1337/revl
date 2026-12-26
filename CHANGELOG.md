@@ -13,6 +13,16 @@ also folds in the full agent story and the standing correctness debt.
 
 ### The language
 
+- **Started tasks (issue #3968).** `let t = start w.turn("a")` in a provide
+  method runs an async call without awaiting it and binds a `Task[T]` handle
+  with `done()`, a non-blocking `result()` (`None` while running, then
+  `Some(Ok(v))` or `Some(Err(cause))`), `cancel()`, and `await t`. The call is
+  checked as the awaited call would be; the activation owns the task and
+  cancels it on unload, abort or swap, recording the cancellation; a failure
+  nobody reads is reported as residue. A component may keep its handles in its
+  own `Map` and read or cancel them from a later call. On ts a cancelled call cannot be interrupted and
+  runs on; its result is dropped. py and ts; the self-host front end refuses
+  the form with a stated sentence (docs/stdlib-2.0.md, `Task[T]`).
 - Self-hosted front end. `selfhost/lexer.rvl` and `selfhost/parser.rvl` compile
   at ir_version 3 and are cross-checked against the reference implementations as
   a differential oracle: two independent implementations of one grammar forced

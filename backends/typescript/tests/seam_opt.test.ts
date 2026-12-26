@@ -33,7 +33,7 @@ describe('decodeAs: a declared Opt', () => {
     expect(decodeAs([1, null], 'List[Opt[Int]]', TYPES)).toEqual([1n, undefined])
   })
 
-  it('leaves a null that is not declared Opt alone', () => {
-    expect(decodeAs(null, 'Str', TYPES)).toBeNull()
+  it('refuses a null that is not declared Opt', () => {
+    expect(() => decodeAs(null, 'Str', TYPES)).toThrow('expected Str')
   })
 })
