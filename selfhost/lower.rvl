@@ -32644,6 +32644,15 @@ fn binop_ty(op: Str, lt: Str, rt: Str) -> Str {
     if (lt == "Int" && rt == "Int") { return "Int" }
     return ""
   }
+  // Issue #4261: bitwise operators are Int32-only (item 366, docs/arithmetic.md),
+  // and the reference's `_binop_type` answers Int32 for them in the annotation
+  // projection — the checker refuses a known non-Int32 operand before the
+  // producer runs (both gates draw the same T1), and the projection itself
+  // never raises. Answering "" here cost every rule that reads the inferred
+  // type: an arithmetic node over a bitwise expression lost its `operands`
+  // mark (the outer `+` saw an unknown operand), and the equality-widen,
+  // argument-marker and join rules diverged from the reference the same way.
+  if (op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>") { return "Int32" }
   return ""
 }
 
