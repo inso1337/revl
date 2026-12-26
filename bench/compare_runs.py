@@ -11,6 +11,9 @@ another.
 Field groups:
 
   identity   must match across every run or the runs are not one cell (exit 2)
+  prompt     `system_prompt_sha256`, the formatted system string's sha256: once
+             any run records it, every run must record the same value (exit 2);
+             absent from every run, the output says the prompt is unverified
   advisory   a name that is not content, checked only when both sides carry it
   outcome    the agreement test, compared field by field
   tokens     reported separately, never folded into the verdict, because
@@ -88,6 +91,14 @@ import sys
 # the content sha is identical on both sides. Identity is revl_sha.
 IDENTITY = ["model", "revl_sha", "arm_variant", "rep"]
 ADVISORY = ["revl_tree"]
+# The sha256 of the fully formatted system string the run sent. Without it two
+# experiments that differ only in their system prompt match on every identity
+# field, so a treatment difference is reported as nondeterminism. Older
+# records do not carry it, so it is required only once any run records it:
+# recorded in some runs and absent or different in another is a mismatch, and
+# absent from every run is named as unverified. `prompt_sha` is not this: it
+# hashes an unformatted template plus the task and is cut to 12 characters.
+PROMPT_IDENTITY = "system_prompt_sha256"
 OUTCOME = [
     "withdrew", "break_set_exact", "named_breaks", "named_cause",
     "survivors_intact", "survivors_present", "compiles", "compile_err",
@@ -311,6 +322,10 @@ def compare(records, fields, labels=None):
             identity_bad.append((field, values))
         elif any(not same_value(value, values[0]) for value in values[1:]):
             identity_bad.append((field, values))
+    values = [r.get(PROMPT_IDENTITY) for r in records]
+    if any(not is_empty(value) for value in values) and any(
+            not same_value(value, values[0]) for value in values[1:]):
+        identity_bad.append((PROMPT_IDENTITY, values))
     for field in ADVISORY:
         values = [r.get(field) for r in records]
         if all(value for value in values) and any(
@@ -455,7 +470,9 @@ def main(argv=None):
     if note:
         print("NOTE  %s" % note)
     print("identity fields all match: %s" % ", ".join(IDENTITY))
-    if not any("sys" in f or "prompt" in f for f in records[0]):
+    if all(not is_empty(r.get(PROMPT_IDENTITY)) for r in records):
+        print("system prompt: same %s in every run" % PROMPT_IDENTITY)
+    else:
         print("NOTE: no field in these records identifies the system prompt, so "
               "this equality")
         print("      does not show the runs used the same prompt. Confirm the "

@@ -76,6 +76,7 @@ from .deploy import (ADMISSION_PEER_BOUND, ADMISSION_SEALED,
                      REPLAY_WINDOW_PER_PEER, SeamAdmission,
                      render_seam_admissions)
 from .compiler import compile_files
+from .composition import unfit_config
 from .distribute import distributability
 from .errors import RevlError
 from .peer_offer import PlacementSlot, offer_admission, offer_eligible
@@ -2185,7 +2186,7 @@ def seam_readmission(files, running_ir: dict, component: str, backend: str,
 
 
 def swap_admission(files, running_ir: dict, component: str, backend: str,
-                   from_backend: str | None = None):
+                   from_backend: str | None = None, config: dict | None = None):
     """Admit a candidate provider for `component`, re-hosted on `backend`,
     against the *running* manifest. Returns ``(candidate_ir, None)`` when the
     swap is admissible, or ``(None, diagnostic)`` when it is refused — in which
@@ -2225,6 +2226,13 @@ def swap_admission(files, running_ir: dict, component: str, backend: str,
                                   replacing=(component,))
     except RevlError as exc:
         return None, str(exc)
+    # issue #4253: an edit can retype a field, so the placement's table for the
+    # component is held to the candidate's declarations
+    unfit = unfit_config(candidate, {component: (config or {}).get(component)},
+                         "<placement>",
+                         {component} if _canonical_backend(backend) == "node" else ())
+    if unfit is not None:
+        return None, str(unfit)
 
     running_comp = next((c for c in running_ir.get("components") or []
                          if c.get("name") == component), None)
@@ -3063,6 +3071,7 @@ def seam_typing(ir: dict, key_services: dict) -> dict:
         for method, spec in ((services.get(service) or {}).get("methods") or {}).items():
             spec = spec or {}
             table[method] = {
+                "names": [(p or {}).get("name") for p in spec.get("params") or []],
                 "params": [(p or {}).get("type") for p in spec.get("params") or []],
                 "returns": spec.get("returns"),
             }
@@ -3663,7 +3672,7 @@ def _build_java(ir: dict, tmp: Path) -> str:
     if compile_runner.returncode:
         raise RuntimeError(f"javac (runner) failed:\n{compile_runner.stderr.strip()}")
     compile_components = _childproc.run(
-        ["javac", "--release", "17", "-cp", str(out), "-d", str(out), str(gen / "Components.java")],
+        ["javac", "-parameters", "--release", "17", "-cp", str(out), "-d", str(out), str(gen / "Components.java")],
         capture_output=True,
     )
     if compile_components.returncode:
@@ -3980,7 +3989,7 @@ def _build_java_real(ir: dict, tmp: Path, jdk_bin: str, cordis_classes: str) -> 
         raise RuntimeError(f"java emit failed:\n{refusal}") from refusal
     (gen / "Components.java").write_text(components, encoding="utf-8")
     compile_result = _childproc.run(
-        [str(Path(jdk_bin) / "javac"), "--release", "21", "-cp", cordis_classes, "-d", str(out),
+        [str(Path(jdk_bin) / "javac"), "-parameters", "--release", "21", "-cp", cordis_classes, "-d", str(out),
          str(_JAVA_DIR / "placement" / "Estop.java"),
          str(_JAVA_DIR / "placement" / "RealPlacementRunner.java"), str(gen / "Components.java")],
         capture_output=True,
@@ -4263,6 +4272,34 @@ def _halt_all(children: dict, backends: dict, has_inventory,
     return disposition
 
 
+def _placed_components(processes: dict, components: dict) -> tuple[dict, str | None]:
+    """`(component -> process, problem)`: every component in exactly one process."""
+    placed: dict[str, str] = {}
+    for pname, pconf in processes.items():
+        for cname in pconf.get("components") or []:
+            if cname not in components:
+                return placed, f"process {pname!r} lists unknown component {cname!r}"
+            if cname in placed:
+                return placed, (f"component {cname!r} is placed in both "
+                                f"{placed[cname]!r} and {pname!r}")
+            placed[cname] = pname
+    unplaced = [c for c in components if c not in placed]
+    if unplaced:
+        return placed, f"components not placed in any process: {', '.join(unplaced)}"
+    return placed, None
+
+
+def _unfit_placed(ir: dict, config: dict, where: str, placed: dict,
+                  processes: dict) -> object:
+    """`unfit_config` over a placement. ts reads a variant in its own form, so
+    a tag is not judged for what a node process loads (an extern may be)."""
+    native = {c for c, p in placed.items()
+              if _canonical_backend(processes[p].get("backend", "py")) == "node"}
+    if native:
+        native |= {e["name"] for e in ir.get("externs") or []}
+    return unfit_config(ir, config, where, native)
+
+
 def _estop_halt_report(record: dict, latch: str, roster: dict,
                        backends: dict, disposition: dict,
                        inventories: dict) -> str:
@@ -4365,9 +4402,21 @@ def _estop_halt_report(record: dict, latch: str, roster: dict,
     return "\n".join(lines)
 
 
+def _placement_tables(placement: dict, ir: dict, seat_env):
+    """`(placement, config, problem)`: the tier-expanded placement and the
+    per-component config tables every spec is cut from. `seat_env` is the run's
+    `--env` step (issue #4035), or None without `--env`; it runs only on a
+    placement that expanded."""
+    placement, problem = expand_tiers(placement, [c["name"] for c in ir.get("components") or []])
+    config = placement.get("config") or {}
+    if seat_env and not problem:
+        config, problem = seat_env(ir, config)
+    return placement, config, problem
+
+
 def run_placement(files, placement_path: str, once: bool = False,
                   estop_latch: str | None = None, wal: str | None = None,
-                  providers: str | None = None) -> int:
+                  providers: str | None = None, seat_env=None) -> int:
     # item 443: the operator E-Stop. `--estop-latch FILE` (or the ambient
     # REVL_ESTOP_LATCH) arms it; UNARMED is the default, and a placement that
     # never arms one runs byte-identically to the pre-443 conductor — no
@@ -4402,12 +4451,11 @@ def run_placement(files, placement_path: str, once: bool = False,
     # `[processes]` topology (one process per distinct tier). A classic
     # `[processes]` manifest is returned unchanged, so everything below runs
     # identically and is byte-identical for existing placements.
-    placement, tier_err = expand_tiers(placement, [c["name"] for c in ir.get("components") or []])
-    if tier_err:
-        print(f"error: {tier_err}", file=sys.stderr)
+    placement, config, problem = _placement_tables(placement, ir, seat_env)
+    if problem:
+        print(f"error: {problem}", file=sys.stderr)
         return 1
     processes = placement.get("processes") or {}
-    config = placement.get("config") or {}
     # composition-wide seam-deadline default; a process may override it, and a
     # process may set per-operation deadlines (docs/seam-deadlines.md).
     default_deadline = placement.get("seam_deadline", DEFAULT_SEAM_DEADLINE)
@@ -4417,20 +4465,12 @@ def run_placement(files, placement_path: str, once: bool = False,
 
     components = {c["name"]: c for c in ir.get("components") or []}
 
-    placed: dict[str, str] = {}
-    for pname, pconf in processes.items():
-        for cname in pconf.get("components") or []:
-            if cname not in components:
-                print(f"error: process {pname!r} lists unknown component {cname!r}", file=sys.stderr)
-                return 1
-            if cname in placed:
-                print(f"error: component {cname!r} is placed in both {placed[cname]!r} and {pname!r}",
-                      file=sys.stderr)
-                return 1
-            placed[cname] = pname
-    unplaced = [c for c in components if c not in placed]
-    if unplaced:
-        print(f"error: components not placed in any process: {', '.join(unplaced)}", file=sys.stderr)
+    # issue #4253: a config value the field cannot take is refused here too,
+    # before any process is spawned
+    placed, problem = _placed_components(processes, components)
+    problem = problem or _unfit_placed(ir, config, placement_path, placed, processes)
+    if problem:
+        print(f"error: {problem}", file=sys.stderr)
         return 1
 
     # runtimes before processes: an unrunnable backend is a diagnostic here,
@@ -5848,7 +5888,7 @@ def run_placement(files, placement_path: str, once: bool = False,
 
         # --- admission gate: refuse without touching the running composition
         candidate, error = swap_admission(files, ir, component, to_backend,
-                                          from_backend=backends.get(old))
+                                          from_backend=backends.get(old), config=config)
         if error is not None:
             for i, text in enumerate(error.splitlines()):
                 print(f"  {'swap refused:' if i == 0 else '             '} {text}", flush=True)

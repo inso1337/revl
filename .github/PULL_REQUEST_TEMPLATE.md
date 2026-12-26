@@ -29,6 +29,13 @@ evidence, and a red produced by mutating the implementation is not a base
 failure.
 -->
 
+## Host lines
+
+<!-- From the block `revl test tools/host_ratchet.rvl` prints (docs/host-ratchet.md). -->
+
+- Host lines removed:
+- .rvl lines added:
+
 ## Issue linkage
 
 <!-- References, and whether this lands the issue or only advances it. -->
