@@ -12,7 +12,7 @@ is the summary.
 ## Motivation
 
 `Int` is 64-bit two's complement with trapping overflow on all six tiers
-(docs/arithmetic.md). That is the right default — but it is not free, and the
+(docs/arithmetic.md). That is the right default, but it is not free, and the
 cost is concentrated exactly where a smaller integer pays:
 
 * **Density and lanes.** Measured, not assumed
@@ -64,7 +64,7 @@ honest cost table differs per tier, and two tiers cannot trap natively:
 
 | tier | native i32 | trap mechanism | cost |
 | --- | --- | --- | --- |
-| wasm | yes (`i32`) | existing `$int_add/sub/mul`-style checked helpers, 32-bit | near-zero extra; still faster than i64 on vectorisable loops — the point of the type |
+| wasm | yes (`i32`) | existing `$int_add/sub/mul`-style checked helpers, 32-bit | near-zero extra; still faster than i64 on vectorisable loops (the point of the type) |
 | rust | yes (`i32`) | debug traps; **release wraps** | see divergence below |
 | go | yes (`int32`) | wraps (Go spec) | needs explicit bound checks to trap |
 | java | yes (`int`) | wraps (JLS §15.17) | needs explicit bound checks (Math.addExact or manual) |
@@ -75,7 +75,7 @@ honest cost table differs per tier, and two tiers cannot trap natively:
 emitting checked helpers everywhere rust would wrap. The same approach works
 for `Int32` (emit `checked_add(...).expect("revl: Int32 overflow")`-shaped
 code), at rust-release scalar cost comparable to what `Int` already pays.
-Recommendation: **trap via emitted checks on every tier**, and pin nothing —
+Recommendation: **trap via emitted checks on every tier**, and pin nothing
 unless measurement shows the vectorisable win disappears under the checks on
 wasm, in which case pin `{rust-release: wrap}` in DIVERGENCES +
 docs/contract-errata.md exactly as the unary-minus split was pinned. Do not
@@ -91,7 +91,7 @@ questions.
 ## IR: additive annotations, no version bump
 
 The frozen-reference invariant holds that v1/v2/v3 documents stay
-byte-identical regardless of later work — the arithmetic wave proved the
+byte-identical regardless of later work; the arithmetic wave proved the
 pattern by adding `operands: "Int"` annotations only where needed. `Int32`
 follows it:
 
@@ -102,7 +102,7 @@ follows it:
 * **no `ir_version` bump**: old readers ignore annotations they do not know,
   and a document containing `Int32` simply does not exist before this feature.
   If a reader must distinguish, the presence of `operands: "Int32"` is the
-  marker — the same way v2/v3 features announce themselves through what the
+  marker, the same way v2/v3 features announce themselves through what the
   document contains.
 
 **Shipped, plus one marker the proposal did not anticipate.** `+`, `-`, `*`
@@ -159,7 +159,7 @@ payload on the trap.
 2. Should `Int32` arrays get flat storage guarantees (the SIMD argument
    strictly requires contiguity)? **Not built:** `docs/arithmetic.md` records
    that no data-layout promise is made.
-3. `Integer` (arbitrary precision) interacts with conversion rules — decide
+3. `Integer` (arbitrary precision) interacts with conversion rules; decide
    its relationship to `Int32`/`Int` in one place when it is designed, not now.
    **Still open:** `Integer` is fenced and not built (docs/contract-errata.md,
    docs/integer-proposal.md).
