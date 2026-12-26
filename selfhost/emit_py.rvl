@@ -4950,7 +4950,7 @@ fn emit_tests(ir: Any, source_tests: List[Any]) -> List[Str] {
   if (has_lifecycle_test(ir)) { out = out.concat(lifecycle_harness()) }
   var i = 0
   for (t of tests) {
-    let fname = `test_${i}`
+    let fname = `_revl_test_${i}`
     if (value_bool(value_field(t, "lifecycle"))) {
       out = out.concat(emit_lifecycle_test(t, fname))
     } else {

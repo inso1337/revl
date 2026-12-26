@@ -330,3 +330,54 @@ def test_scan_sees_the_ref_thunk_temporaries(tmp_path, monkeypatch):
     loose = {n for n in bound if not temp(n.rstrip("_")) and not _DERIVED.match(n)
              and n not in _EMITTER_INTERNAL}
     assert not loose, loose
+
+
+# ------------------------------------------------------- issue #3139: test names
+
+# The generated test function took the module-scope name `test_<i>`, which a
+# user `fn test_<i>` already holds: the later `def` replaced the user's
+# function, so a host calling the `pub fn` by its source name ran the test
+# body and got None. The generated name now lives in the `_revl*` namespace,
+# which `_ident` refuses a user identifier from entering (the same namespace
+# the lifecycle driver's own bindings use, issue #2975).
+
+
+def test_generated_test_function_cannot_replace_a_user_fn():
+    source = ('pub fn test_0() -> Int = 41\n'
+              'pub fn answer() -> Int = test_0() + 1\n'
+              'test "first" { assert answer() == 42 }\n')
+    text = _emitted(source)
+    # the user's fn keeps its name, its meaning, and its only binding...
+    assert len(re.findall(r"^def test_0\(", text, re.M)) == 1
+    ns: dict = {}
+    exec(compile(text, "<testname_3139>", "exec"), ns)
+    assert ns["test_0"]() == 41
+    assert ns["answer"]() == 42
+    # ...and the generated test sits in the reserved namespace, registered
+    # under the block's own name exactly as before.
+    assert re.search(r"^def _revl_test_0\(\):", text, re.M)
+    assert EMIT._emitter_temp("_revl_test_0")
+    (name, fn), = ns["REVL_TESTS"]
+    assert name == "first"
+    assert fn.__name__ == "_revl_test_0"
+    fn()
+
+
+def test_generated_lifecycle_test_function_cannot_replace_a_user_fn():
+    source = ('pub fn test_0() -> Int = 41\n'
+              'service Box { fn n() -> Int }\n'
+              'component BoxC provides box: Box {\n'
+              '  provide box {\n'
+              '    fn n() = 1\n'
+              '  }\n'
+              '}\n'
+              'lifecycle test "life" {\n'
+              '  load BoxC\n'
+              '  let k = call box.n()\n'
+              '  assert k == 1\n'
+              '  unload BoxC\n'
+              '}\n')
+    text = _emitted(source)
+    assert len(re.findall(r"^def test_0\(", text, re.M)) == 1
+    assert re.search(r"^def _revl_test_0\(\):", text, re.M)
+    assert "REVL_TESTS.append(('life', _revl_test_0))" in text

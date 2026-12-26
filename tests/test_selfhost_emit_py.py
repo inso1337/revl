@@ -1122,7 +1122,7 @@ def test_comment_only_blocks_agree(emitted, reference, tmp_path, name):
 
 
 @pytest.mark.parametrize("source, reference_token", [
-    pytest.param(IN_FILE_TEST_SRC, "REVL_TESTS.append(('probe', test_0))", id="in-file-tests"),
+    pytest.param(IN_FILE_TEST_SRC, "REVL_TESTS.append(('probe', _revl_test_0))", id="in-file-tests"),
     pytest.param(LIFECYCLE_TEST_SRC, "sections.rvl:7: assert true\"", id="lifecycle-tests"),
     pytest.param(LIFECYCLE_CHAIN_SRC,
                  "sections.rvl:8: assert n > 0 && n == 1 && n < 2\\n  failed: n < 2\""
