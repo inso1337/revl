@@ -209,29 +209,29 @@ release. Item 161 realized routing in the py driver; item 167 landed the
 emitted-body form on **py, ts, and rust**; item 173 added the runtime liveness
 primitive each remaining tier needed:
 
-- **wasm — routes first-party.** wasm is revl's own runtime, so the primitive
+- **wasm: routes first-party.** wasm is revl's own runtime, so the primitive
   was built directly into the substrate (`cordis-wasm`'s `route:<key>` host op:
   a strict, single-realm, liveness-checked read plus a `live` probe, no
   parent-chain fallback). The emitter lowers a routed require into a selector +
   strict dispatch that consume it. Round-robin, failover, re-entry and G2 are
   proven by running on the real Python + wasmtime host
   (`backends/wasm/test_router_exec_wasm.py`).
-- **go — routes via an emitted router struct + upstream fork.** stc-go's plain
+- **go: routes via an emitted router struct + upstream fork.** stc-go's plain
   resolve walks the realm chain to the root (where the Router provides the key,
   G2), so a withdrawn worker's read fell back to the Router instead of dropping
-  out. The fix is `ServiceInRealm` — a strict single-realm liveness-checked read
-  with no parent fallback — added in a fork of stc-go (`forks/stc-go`, PR spec
+  out. The fix is `ServiceInRealm`: a strict single-realm liveness-checked read
+  with no parent fallback, added in a fork of stc-go (`forks/stc-go`, PR spec
   in its `REVL-FORK.md`). The emitter lowers a routed require into a
   `revlRouter<Comp><Key>` struct that re-resolves live per-realm handles every
   call. Built and passing at runtime against the fork with go1.26.5
   (`backends/go/test_router_exec_go.py`); the upstream PR is pending, after which
   the pin drops the local `replace`.
-- **java — emitter routes; runtime primitive pending upstream.** The cordis4j
+- **java: emitter routes; runtime primitive pending upstream.** The cordis4j
   emitter lowers a routed require into a `RevlRouter<Comp><Key>` class that
   consumes `ctx.serviceInRealm(...)` (the same strict, no-fallback read). The
   primitive is delivered as a cordis4j fork PR spec plus a realm-aware reference
   implementation in the in-repo stub (`forks/cordis4j/REVL-FORK.md`). It could
-  not be built or run here — this environment has no Java Runtime — so java is
+  not be built or run here (this environment has no Java Runtime), so java is
   the one tier whose routing awaits the upstream cordis4j release + a JRE.
 
 Every routes-less program on all three touched tiers emits byte-identically

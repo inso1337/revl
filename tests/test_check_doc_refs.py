@@ -17,8 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _tool():
-    return load_by_path(
-        "check_doc_refs", ROOT / "tools" / "check_doc_refs.py")
+    return load_by_path("check_doc_refs", ROOT / "tools" / "check_doc_refs.py")
 
 
 def _tree(tmp_path):
@@ -42,17 +41,14 @@ def _write(root, rel, text):
 
 
 def _findings(root):
-    tool = _tool()
-    _, references, findings = tool.examine(root)
+    _, references, findings = _tool().examine(root)
     return references, findings
 
 
 def _git_commit(root):
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    subprocess.run(["git", "config", "user.email", "test@example.invalid"],
-                   cwd=root, check=True)
-    subprocess.run(["git", "config", "user.name", "Test"],
-                   cwd=root, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
     subprocess.run(["git", "add", "."], cwd=root, check=True)
     subprocess.run(["git", "commit", "-qm", "initial"], cwd=root, check=True)
 
