@@ -295,19 +295,19 @@ def test_non_vacuity_counts():
 
 def test_a_join_dated_in_the_future_beyond_clock_skew_is_refused():
     """Issue #4433: the old `abs()` check accepted a join dated up to a full
-    window in the FUTURE. The check is now one-sided: a small clock-skew
+    window in the FUTURE. The check is now one-sided: a 30-second clock-skew
     tolerance ahead of the reader's clock, the charter's window behind it."""
     record = pp.sign_charter(make_charter(), OP_KEY)
     window = record["join_window_s"]
     now = pp._utc_now()
-    # Within the clock-skew tolerance: admitted.
+    # Within the 30-second clock-skew tolerance: admitted.
     skew_ok = make_join(record, issued_at=pp._iso(
-        now + timedelta(seconds=pp._CLOCK_SKEW_S - 1)), nonce="n-skew-ok")
+        now + timedelta(seconds=29)), nonce="n-skew-ok")
     assert run_admit(record, skew_ok, now=now)["verdict"] == pp.ADMIT
-    # One second beyond the tolerance, still well within the window: refused.
-    # The old abs() check accepted this (abs(diff) <= window).
+    # 31 seconds ahead, still well within the window: refused. The old abs()
+    # check accepted this (abs(31) <= window).
     skew_out = make_join(record, issued_at=pp._iso(
-        now + timedelta(seconds=pp._CLOCK_SKEW_S + 1)), nonce="n-skew-out")
+        now + timedelta(seconds=31)), nonce="n-skew-out")
     receipt = run_admit(record, skew_out, now=now)
     assert receipt["verdict"] == pp.REFUSE
     assert receipt["link"] == pp.LINK_STALE_JOIN
