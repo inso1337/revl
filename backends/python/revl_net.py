@@ -115,6 +115,10 @@ MAX_WHOLE_MS = 3_600_000
 #: large enough that a fast stream is not read one byte at a time.
 STREAM_READ_SIZE = 65536
 
+#: One Content-Length value: ASCII digits, at most 19 (past any real body), so
+#: a hostile value is refused before it is converted.
+_LENGTH = re.compile(r"[0-9]{1,19}")
+
 #: Headers the module computes itself. Setting one from the caller would let a
 #: request smuggle a mismatched transport claim past the caller's own intent,
 #: so a caller-supplied one is refused rather than silently overwritten.
@@ -437,6 +441,23 @@ def _preflight(call, expected_host):
     return None, prepared
 
 
+def _length_is_malformed(response):
+    """Whether the response declares its length as anything but one decimal
+    number (issue #4197). `http.client` turns a value it cannot read into "no
+    length" and takes the first of several headers, so a cut body would look
+    complete. Repeated equal headers are one length. The header does not frame
+    a chunked body or a status that has no body, so it is not judged there."""
+    if response.chunked or response.status in (204, 304):
+        return False
+    lengths = set()
+    for value in response.headers.get_all("Content-Length", []):
+        value = value.strip(" \t")
+        if not _LENGTH.fullmatch(value):
+            return True
+        lengths.add(int(value))
+    return len(lengths) > 1
+
+
 def _perform(call, expected_host):
     # Same check order as always: record shape, method, THEN the timeout, then
     # the shared preflight (body bound, URL, destination, headers, body, TLS).
@@ -461,11 +482,26 @@ def _perform(call, expected_host):
         connection.request(prep["method"], prep["target"], body=prep["body_bytes"],
                            headers=prep["header_pairs"])
         response = connection.getresponse()
+        if _length_is_malformed(response):
+            return _err(
+                "protocol_error",
+                "net: the response from " + host + " was not valid HTTP",
+            )
         data = response.read(prep["max_bytes"] + 1)
         if len(data) > prep["max_bytes"]:
             return _err(
                 "response_too_large",
                 "net: the response body from " + host + " exceeded max_bytes",
+            )
+        # A sized `read` returns what arrived when the connection ends early and
+        # leaves the undelivered part of Content-Length in `length` (issue
+        # #4197). It is None for a chunked body, whose early end raises
+        # IncompleteRead below, and for one that ends when the connection does.
+        if response.length:
+            return _err(
+                "protocol_error",
+                "net: the connection to " + host + " ended before the response "
+                "body was complete",
             )
         try:
             text = data.decode("utf-8")
@@ -559,6 +595,12 @@ def _perform_streamed(call, expected_host):
         headers = [
             {"name": name, "value": value} for name, value in response.getheaders()
         ]
+        if _length_is_malformed(response):
+            return _stream_err(
+                "protocol_error",
+                "net: the response from " + host + " was not valid HTTP",
+                status=response.status, headers=headers,
+            )
         chunks, total, failure = _read_streamed_body(
             response, connection, idle_ms, deadline, prep["max_bytes"], host)
         if failure is not None:
@@ -684,6 +726,11 @@ def _read_streamed_body(response, connection, idle_ms, deadline, max_bytes, host
         if text:
             chunks.append(text)
 
+    # A known Content-Length that the connection did not satisfy means the
+    # server closed mid-body; `read1` alone returns a short read silently.
+    # Checked before the tail: a cut inside a character is a truncation.
+    if getattr(response, "length", None):
+        return chunks, total, _truncated()
     try:
         tail = decoder.decode(b"", True)
     except UnicodeDecodeError:
@@ -693,8 +740,4 @@ def _read_streamed_body(response, connection, idle_ms, deadline, max_bytes, host
         }
     if tail:
         chunks.append(tail)
-    # A known Content-Length that the connection did not satisfy means the
-    # server closed mid-body; `read1` alone returns a short read silently.
-    if getattr(response, "length", None):
-        return chunks, total, _truncated()
     return chunks, total, None

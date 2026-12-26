@@ -1,0 +1,13 @@
+// Str.is_digit/is_alpha/is_alnum/is_space (issue #3144): each classifier is
+// a native ASCII comparison that binds its receiver once.
+pub fn d(c: Str) -> Bool { return c.is_digit() }
+pub fn a(c: Str) -> Bool { return c.is_alpha() }
+pub fn nn(c: Str) -> Bool { return c.is_alnum() }
+pub fn s(c: Str) -> Bool { return c.is_space() }
+
+fn ch(n: Int) -> Str { return n.to_char() }
+
+// the receiver is evaluated once, whatever it is
+fn pick(xs: List[Str], i: Int) -> Str { return xs[i] }
+pub fn at(xs: List[Str], i: Int) -> Bool { return pick(xs, i).is_digit() }
+
