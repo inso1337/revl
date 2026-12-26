@@ -402,6 +402,111 @@ def _with_prior_windows(report: dict, windows: list) -> None:
                             f"(committed): {own['proof']}")
 
 
+#: Per-thread set of resolved WAL paths whose recover cycle lock the thread
+#: currently holds, so a RE-ENTRANT `recover` on the same WAL refuses instead
+#: of deadlocking on its own flock (a second `open` + `flock` from the same
+#: process blocks on POSIX). Lazily initialized: this module keeps its imports
+#: lazy (issue #4441).
+_HELD_WAL_CYCLE_LOCKS = None
+
+
+def _held_wal_cycle_paths() -> set:
+    """The resolved WAL paths THIS THREAD holds the cycle lock on."""
+    global _HELD_WAL_CYCLE_LOCKS
+    import threading  # noqa: PLC0415
+    if _HELD_WAL_CYCLE_LOCKS is None:
+        _HELD_WAL_CYCLE_LOCKS = threading.local()
+    if not hasattr(_HELD_WAL_CYCLE_LOCKS, "paths"):
+        _HELD_WAL_CYCLE_LOCKS.paths = set()
+    return _HELD_WAL_CYCLE_LOCKS.paths
+
+
+def _acquire_wal_lock(fd: int) -> None:
+    """Take the exclusive advisory lock on ``fd`` (issue #4441).
+
+    Cross-platform, mirroring `pool_state`'s writer lock: `flock` on POSIX,
+    `msvcrt.locking` on Windows (whose LK_LOCK gives up after ten seconds, so
+    it retries).
+    """
+    try:
+        import fcntl  # noqa: PLC0415 (POSIX)
+    except ImportError:  # pragma: no cover - not exercised in CI (Linux only)
+        import msvcrt  # noqa: PLC0415
+        while True:
+            try:
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                return
+            except OSError:
+                continue
+    fcntl.flock(fd, fcntl.LOCK_EX)
+
+
+def _release_wal_lock(fd: int) -> None:
+    """Release the lock `_acquire_wal_lock` took."""
+    try:
+        import fcntl  # noqa: PLC0415
+    except ImportError:  # pragma: no cover
+        import msvcrt  # noqa: PLC0415
+        import os  # noqa: PLC0415
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        return
+    fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _serialized_wal_cycle(fn):
+    """Run one `recover` cycle under an exclusive advisory lock on its WAL.
+
+    The cycle is a read-modify-write of the WAL — read, decide, append the
+    fence, fire the inverse — and two concurrent recovers that both read
+    before either appends both compute "not fenced", both append (duplicate
+    `replay-fence` lines) and both fire the same inverse, violating
+    at-most-once (issue #4441). The lock serializes the whole cycle per WAL
+    file, so the later run reads the fence the earlier one wrote and stands
+    down instead of firing again.
+
+    The lock is advisory and per WAL path: a writer that does not take it is
+    not blocked (hardening the writer's open/append is a separate step), and
+    a re-entrant `recover` on the same WAL in the same thread refuses rather
+    than deadlocking on its own flock. A WAL that cannot be opened at all
+    fails with the same `RecoveryError` the unlocked read gave.
+    """
+    import functools  # noqa: PLC0415
+
+    @functools.wraps(fn)
+    def wrapper(wal_path, *args, **kwargs):
+        import os  # noqa: PLC0415
+        if wal_path is None:
+            return fn(wal_path, *args, **kwargs)
+        key = os.path.realpath(wal_path)
+        held = _held_wal_cycle_paths()
+        if key in held:
+            raise RecoveryError(
+                f"recover on {wal_path} is already running in this thread; "
+                f"the WAL cycle lock is not re-entrant")
+        try:
+            fd = os.open(wal_path, os.O_RDWR)
+        except OSError as error:
+            try:
+                fd = os.open(wal_path, os.O_RDONLY)
+            except OSError:
+                raise RecoveryError(
+                    f"cannot read WAL {wal_path}: {error}") from None
+        held.add(key)
+        try:
+            _acquire_wal_lock(fd)
+            try:
+                return fn(wal_path, *args, **kwargs)
+            finally:
+                _release_wal_lock(fd)
+        finally:
+            held.discard(key)
+            os.close(fd)
+
+    return wrapper
+
+
+@_serialized_wal_cycle
 def recover(wal_path: str, *, world: Optional[World] = None,
             session=None, snapshot: Optional[dict] = None,
             reissue: Optional[str] = None,
