@@ -21478,8 +21478,11 @@ fn fb_one(ts: Vec<Token>, i: i64, hi: i64, al: std::collections::HashMap<String,
     }
     if ((t.kind == "kw") && (t.text == "return")) {
         let r = expr_at(ts.clone(), (i).checked_add(1i64).expect("revl: Int overflow"));
-        if (is_bad(r.e.clone()) || (r.i <= (i).checked_add(1i64).expect("revl: Int overflow"))) {
+        if (((i).checked_add(1i64).expect("revl: Int overflow") >= ts.revl_length()) || ((ts)[((i).checked_add(1i64).expect("revl: Int overflow")) as usize].text == "}")) {
             return FbStepR { step: fb_step7(String::from("return"), String::from(""), false, t.line, Expr::NullLit, String::from(""), String::from("bare")), i: (i).checked_add(1i64).expect("revl: Int overflow") };
+        }
+        if (is_bad(r.e.clone()) || (r.i <= (i).checked_add(1i64).expect("revl: Int overflow"))) {
+            return FbStepR { step: fb_step7(String::from("return"), String::from(""), false, t.line, Expr::NullLit, String::from(""), String::from("unparsed")), i: (i).checked_add(1i64).expect("revl: Int overflow") };
         }
         return FbStepR { step: fb_step7(String::from("return"), String::from(""), false, t.line, r.e.clone(), String::from(""), String::from("")), i: r.i };
     }
@@ -21699,6 +21702,12 @@ fn fb_walk(steps: &[FbStep], i: i64, scope: Vec<Bind>, tys: Vec<Bind>, ret: Stri
     }
     if (s.kind == "return") {
         if (s.op == "bare") {
+            if (ret != "") {
+                return fb_type_refuse(tagged("TYPE", &((String::from("bare `return` in a function declared to return `").revl_concat(&ret)).revl_concat("`"))), s.line, scope, tys);
+            }
+            return fb_walk(steps, (i).checked_add(1i64).expect("revl: Int overflow"), scope, tys, ret);
+        }
+        if (s.op == "unparsed") {
             return fb_walk(steps, (i).checked_add(1i64).expect("revl: Int overflow"), scope, tys, ret);
         }
         if is_try(s.value.clone()) {
