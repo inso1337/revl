@@ -77,7 +77,25 @@ def _crates_io_reachable() -> bool:
         return False
 
 
+_UNSET = object()
+_rust_reason_cache: "str | None | object" = _UNSET
+
+
 def rust_runtime_reason() -> str | None:
+    """``None`` when the rust tier can actually run here, else why it cannot.
+
+    Memoized per process: the toolchain availability is a property of the
+    machine, not of the document, so the resolve probe runs at most once.
+    """
+    global _rust_reason_cache
+    if _rust_reason_cache is not _UNSET:
+        return _rust_reason_cache  # type: ignore[return-value]
+    result = _rust_runtime_reason_uncached()
+    _rust_reason_cache = result
+    return result
+
+
+def _rust_runtime_reason_uncached() -> str | None:
     """``None`` when the rust tier can actually run here, else why it cannot.
 
     The gate mirrors :class:`tools.validate.RustValidator`: cargo must be on
