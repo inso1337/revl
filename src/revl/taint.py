@@ -3053,6 +3053,21 @@ class _FlowChecker:
             self._union_children(node, env)
             return self._union_children(node, inner)
 
+        if kind == "do":
+            # issue #4468 P4-TAINT-004: a provide-method match block arm lowers
+            # inline as {kind: "do", stmts: [...], tail: ...} (lower.py's block
+            # arm lowering; module-fn arms are lambda-lifted instead and walked
+            # as calls). The union fallback below evaluated the let VALUES but
+            # never bound the names, so the tail read every block-local as
+            # CLEAN and a secret bound in the arm reached a sink unchecked
+            # while the same arm in a module fn is refused. Walk the statements
+            # as statements — the let arm binds into env, and the lowered names
+            # are unique safe names, so the bindings cannot collide with an
+            # outer scope — then evaluate the tail in that env.
+            for st in node.get("stmts") or []:
+                self._stmt(st, env)
+            return self.taint_of(node.get("tail"), env)
+
         # everything else (record/list/field/index/if/...) is walked
         # with a union fallback: taint only ever *disappears* at a literal or a
         # declassifier, never by falling through an unmodelled node. This is the
