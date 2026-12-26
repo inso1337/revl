@@ -18,8 +18,6 @@ mod server;
 
 use std::io::{self, BufReader};
 
-use serde_json::json;
-
 const USAGE: &str = "\
 revl-lsp — the revl language server over stdio
 
@@ -52,18 +50,10 @@ fn main() {
     match args.first().map(String::as_str) {
         None => std::process::exit(serve()),
         Some("--help" | "-h") => print!("{USAGE}"),
-        Some("--version" | "-V") => {
-            let mut lsp = server::LspServer::new();
-            let version = lsp.handle(&json!({"jsonrpc": "2.0", "id": 0,
-                                             "method": "revl/gateVersion"}));
-            println!(
-                "{} {} (gate api {}) {}",
-                server::SERVER_NAME,
-                server::SERVER_VERSION,
-                server::GATE_API,
-                version[0]["result"]
-            );
-        }
+        // issue #4446: answer statically — constructing the server would
+        // resolve the runtime and spawn the reference worker just to print this.
+        Some("--version" | "-V") => println!("{} {} (gate api {}) {}", server::SERVER_NAME,
+            server::SERVER_VERSION, server::GATE_API, server::gate_version_static()),
         Some(other) => {
             eprintln!("revl-lsp: unknown argument `{other}`\n\n{USAGE}");
             std::process::exit(2);

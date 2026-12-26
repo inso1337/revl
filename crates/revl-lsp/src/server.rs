@@ -390,6 +390,16 @@ impl LspServer {
     }
 }
 
+/// The engine-independent half of `revl/gateVersion`, printed by `--version` (issue #4446).
+pub fn gate_version_static() -> Value {
+    let gate = revl_gate::gate_version();
+    json!({"api": GATE_API, "frontier": "reference", "engine": "reference-diagnostics + native-navigation",
+        "native": {"api": gate.api, "language": gate.language, "frontier": gate.frontier,
+            "layer": gate.layer,
+            "answers": ["textDocument/definition", "textDocument/hover (symbol)"]},
+        "server": {"name": SERVER_NAME, "version": SERVER_VERSION}})
+}
+
 impl Default for LspServer {
     fn default() -> Self {
         Self::new()
