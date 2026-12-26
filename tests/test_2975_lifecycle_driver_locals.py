@@ -125,7 +125,7 @@ def test_typescript_keeps_the_user_binding_and_reserves_the_driver(name: str):
 def _python_test_function(source: str) -> ast.FunctionDef:
     tree = ast.parse(source)
     (fn,) = [node for node in tree.body
-             if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")]
+             if isinstance(node, ast.FunctionDef) and node.name.startswith("_revl_test_")]
     return fn
 
 

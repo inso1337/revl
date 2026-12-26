@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "digest": "be7b1638fbffdedafd5f72d53a5dd8bf79213701f9a0e79bc26871df375f2782",
+ "digest": "c73662e8474e4fb42bcdef207218b0d83071b077bfec6a2bfaf286c936257fa8",
  "tiers": [
   "python",
   "typescript",
@@ -50,7 +50,7 @@
   "admission.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 89252
+    "bytes": 89396
    },
    "typescript": {
     "kind": "ok",
@@ -76,7 +76,7 @@
   "audit_bounds.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 81647
+    "bytes": 81683
    },
    "typescript": {
     "kind": "ok",
@@ -102,15 +102,15 @@
   "checker.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 377582
+    "bytes": 379532
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 352738
+    "bytes": 353339
    },
    "rust": {
     "kind": "ok",
-    "bytes": 342848
+    "bytes": 343419
    },
    "java": {
     "kind": "refused",
@@ -122,17 +122,17 @@
    },
    "go": {
     "kind": "ok",
-    "bytes": 251348
+    "bytes": 251682
    }
   },
   "compile.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 3917549
+    "bytes": 3925481
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 3839136
+    "bytes": 3841451
    },
    "rust": {
     "kind": "refused",
@@ -206,11 +206,11 @@
   "emit_go.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 324299
+    "bytes": 324945
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 341821
+    "bytes": 342235
    },
    "rust": {
     "kind": "refused",
@@ -232,11 +232,11 @@
   "emit_go_comp.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 294092
+    "bytes": 294239
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 310213
+    "bytes": 310241
    },
    "rust": {
     "kind": "refused",
@@ -258,11 +258,11 @@
   "emit_go_core.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 158321
+    "bytes": 158468
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 169657
+    "bytes": 169685
    },
    "rust": {
     "kind": "refused",
@@ -284,11 +284,11 @@
   "emit_go_module.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 203283
+    "bytes": 203430
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 215568
+    "bytes": 215596
    },
    "rust": {
     "kind": "refused",
@@ -310,7 +310,7 @@
   "emit_java.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 231776
+    "bytes": 231860
    },
    "typescript": {
     "kind": "ok",
@@ -336,11 +336,11 @@
   "emit_py.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 249761
+    "bytes": 251037
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 297349
+    "bytes": 298640
    },
    "rust": {
     "kind": "refused",
@@ -388,7 +388,7 @@
   "emit_rust.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 336370
+    "bytes": 336454
    },
    "typescript": {
     "kind": "ok",
@@ -466,7 +466,7 @@
   "emit_ts.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 219305
+    "bytes": 219413
    },
    "typescript": {
     "kind": "ok",
@@ -544,7 +544,7 @@
   "emit_wasm.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 228415
+    "bytes": 228499
    },
    "typescript": {
     "kind": "ok",
@@ -570,7 +570,7 @@
   "emit_wasm_canonical.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 91037
+    "bytes": 91085
    },
    "typescript": {
     "kind": "ok",
@@ -700,7 +700,7 @@
   "kernel_boundary.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 44470
+    "bytes": 44698
    },
    "typescript": {
     "kind": "ok",
@@ -726,7 +726,7 @@
   "lexer.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 45049
+    "bytes": 45133
    },
    "typescript": {
     "kind": "ok",
@@ -752,15 +752,15 @@
   "lower.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 2280827
+    "bytes": 2286305
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 2141013
+    "bytes": 2141614
    },
    "rust": {
     "kind": "ok",
-    "bytes": 1911040
+    "bytes": 1911611
    },
    "java": {
     "kind": "refused",
@@ -778,33 +778,33 @@
   "parser.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 132765
+    "bytes": 134223
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 120603
+    "bytes": 121204
    },
    "rust": {
     "kind": "ok",
-    "bytes": 116522
+    "bytes": 117093
    },
    "java": {
     "kind": "ok",
-    "bytes": 150366
+    "bytes": 150829
    },
    "wasm": {
     "kind": "ok",
-    "bytes": 340737
+    "bytes": 341879
    },
    "go": {
     "kind": "ok",
-    "bytes": 81848
+    "bytes": 82182
    }
   },
   "policy.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 90831
+    "bytes": 90951
    },
    "typescript": {
     "kind": "ok",

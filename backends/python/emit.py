@@ -6538,7 +6538,7 @@ def _emit_tests(tests: list, uses_tasks: bool = False) -> "_Lines":
     if any(test.get("lifecycle") for test in tests):
         out.extend(_emit_lifecycle_harness(uses_tasks))
     for index, test in enumerate(tests):
-        fn_name = f"test_{index}"
+        fn_name = f"_revl_test_{index}"
         if test.get("lifecycle"):
             out.extend(_emit_lifecycle_test(test, fn_name))
             out.add(0, f"REVL_TESTS.append(({test['name']!r}, {fn_name}))")
