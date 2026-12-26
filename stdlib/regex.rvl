@@ -15,6 +15,33 @@
 // patterns and inputs on every tier: py, ts, go and wasm always, rust and java
 // under REVL_CROSS_TIER_SLOW=1 (cargo and javac are slow).
 //
+// ------------------------------------------------------- security posture
+// A pattern and the text it runs against may both come from untrusted input,
+// so the matcher makes denial of service impossible rather than unlikely:
+//
+//   * No backtracking. The Pike VM keeps every live thread in one set per
+//     input position and never re-explores a state, so the classic
+//     catastrophic shapes -- nested quantifiers like (a*)* or (a+)+ and
+//     overlapping alternations like (a|aa)* -- cost the same as a plain
+//     scan. Time is O(program size x input length) and memory is
+//     O(program size x capture slots); a backtracking engine can take
+//     exponential time on exactly these shapes, this one cannot.
+//   * Bounded programs. A pattern compiles to at most 20000 instructions
+//     and a counted repeat is capped at 1000, so compiling and running are
+//     bounded by the pattern's own length, never by what it denotes.
+//   * Total answers. An out-of-subset pattern is refused by `regex_check`
+//     with a message naming the construct and its offset; `regex_match`,
+//     `regex_find` and `regex_find_all` answer false, `None` and `[]` for
+//     it rather than raising, so a bad pattern is never mistaken for a
+//     match and never crashes a run.
+//
+// A caller that accepts patterns from untrusted input should call
+// `regex_check` first and reject on `Err`. Even without that check the
+// bounds above hold: an unvalidated pattern can cost bounded time, but it
+// cannot hang the runtime. tests/test_regex_stdlib.py pins the classic
+// ReDoS shapes (nested quantifiers, overlapping alternation, a long input
+// with no match) so a regression to backtracking would fail the suite.
+//
 // ------------------------------------------------------------------ the subset
 //   literals        any character that is not special stands for itself
 //   .               any character except LF (code 10)

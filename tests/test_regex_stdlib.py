@@ -211,6 +211,25 @@ test "a pattern outside the subset is refused" {
   assert found("(a", "(a") == "<none>"
   assert count("(a", "(a") == 0
 }
+
+test "nested quantifiers and overlap terminate (ReDoS shapes)" {
+  var s = ""
+  var i = 0
+  while (i < 300) {
+    s = s.concat("a")
+    i += 1
+  }
+  assert regex_match("(a*)*", s)
+  assert regex_match("(a|aa)*", s)
+  assert regex_match("(a+)+", s)
+  assert !regex_match("(a*)*b", s)
+  assert !regex_match("(a|aa)*b", s)
+  assert !regex_match("(a+)+b", s)
+  assert found("(a|aa)*b", s) == "<none>"
+  assert regex_match("(a*)*", "")
+  assert regex_match("a{100}", s.slice(0, 100))
+  assert !regex_match("a{100}", s.slice(0, 99))
+}
 '''
 
 TIERS = ("py", "ts", "go", "wasm")
