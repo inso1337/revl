@@ -151,7 +151,7 @@ regenerated rather than edited.
 | providers-openai-compatible.md | current | 0 | written with issue #1461 |
 | quarantine-tier.md | needs-work | 25 |  |
 | queries.md | needs-work | 43 |  |
-| records.md | needs-work | 15 |  |
+| records.md | needs-work | 14 |  |
 | registry-probe.md | needs-work | 14 |  |
 | registry.md | needs-work | 47 | yes |
 | rejections.md | needs-work | 11 |  |
@@ -167,7 +167,7 @@ regenerated rather than edited.
 | schedule-testing.md | needs-work | 0 |  |
 | seam-deadlines.md | needs-work | 15 |  |
 | selfhost-compile.md | stale-fixed | 0 |  |
-| selfhost-findings.md | live-owned (not audited) | 246 |  |
+| selfhost-findings.md | live-owned (not audited) | 245 |  |
 | service-compat.md | needs-work | 17 |  |
 | signals-and-queries.md | needs-work | 44 |  |
 | stability.md | needs-work | 0 |  |
