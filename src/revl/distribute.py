@@ -26,7 +26,7 @@ the resource set off `extern acquire` returns, both already in the IR.
 
 from __future__ import annotations
 
-from .resources import resource_in, resource_taint, resource_types
+from .resources import DELEGATE_HEAD, resource_in, resource_taint, resource_types
 
 # Resource-typedness now lives in the shared frontend module `resources.py` so
 # the seam analysis here and the frontend ownership checks (item 308: O1/B1 in
@@ -58,7 +58,20 @@ def distributability(ir: dict) -> dict:
     ``{"method", "type"}`` — so a consumer (the cross-tier boundary check) keys
     the resource refusal on this kind rather than on the substring of a human
     reason string, which a wording change could silently disarm (F1)."""
-    resources = _resource_taint(ir)
+    # issue #4511 F1: a `Delegate[S]` parameter or return is a live authority
+    # borrow whose lifetime is tied to the providing process, so it cannot
+    # cross a process seam by copy any more than an acquire handle can — the
+    # runtime already refuses it late (SeamMarshalError mid-activation), and
+    # the design contract is that the split is decided BEFORE anything is
+    # booted. The frontend already confines a Delegate exactly as a borrowed
+    # handle by unioning DELEGATE_HEAD into the same closure at its own call
+    # site (lower._resource_ctx, lower.py:14431); the seam analysis unioned
+    # nothing, so a `Delegate[Fs]` param read `transport-safe` with empty
+    # `resources` and every consumer keying on the structured list
+    # (`resource_crossing_refusal` — the plan-time and `revl swap` gates —
+    # and the audit diff) admitted the split. Union the head here, the same
+    # call-site pattern the frontend uses.
+    resources = _resource_taint(ir) | {DELEGATE_HEAD}
     report: dict[str, dict] = {}
     for name, service in (ir.get("services") or {}).items():
         problems: list[str] = []
