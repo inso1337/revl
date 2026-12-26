@@ -1978,7 +1978,9 @@ class CeilingCapsMissing(RuntimeError):
         }
         super().__init__(
             f"declared ceiling(s) {named} reached the runtime seam with no "
-            f"capability spellings; refusing to fire an unmetered crossing")
+            f"capability spellings; refusing to fire an unmetered crossing. A test double "
+            f"must carry a spec (create_autospec or spec=): a bare Mock answers every "
+            f"attribute lookup and so reads as declaring every capability (#3172)")
 
 
 def _ceiling_now() -> float:

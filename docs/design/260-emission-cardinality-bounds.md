@@ -516,6 +516,12 @@ cycle guard) and sends the reached extern's declarations; the emitted extern
 and wrapper functions also carry `_revl_declared_caps`, which is what the
 runtime backstop compares against.
 
+A host-side test double passed where the extern is expected must carry a spec
+(`unittest.mock.create_autospec` or `Mock(spec=...)`): a bare `Mock` answers
+every attribute lookup, so the `_revl_declared_caps` read mistakes it for a
+callee that declares every capability and the crossing is refused with
+`CeilingCapsMissing` (issue #3172).
+
 Emit-time attribution is a named, bounded refusal, not a general compile-time
 guarantee. The meter charges one crossing with the arguments it is handed, so
 the emitter meters a named call and the statement-form identity wrapper
