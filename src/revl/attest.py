@@ -70,12 +70,23 @@ rather than printed as VALID. ``_sign`` prefixes a domain-separation tag, so an
 attestation MAC and a ``revl.deploy`` receipt MAC live in different domains and
 neither verifies as the other even under the same key.
 
-Future work (not built here, and deliberately not stubbed with an unpinned
-dependency): an **asymmetric** upgrade — Ed25519 signatures so a verifier needs
-only a public key — would let untrusted parties verify without holding the
-signing secret. The attestation envelope already carries a ``sign_alg`` member
-for exactly that migration; today the only accepted value is
-``"hmac-sha256"``, and it is checked, not merely recorded.
+Asymmetric signatures
+---------------------
+A second ``sign_alg``, ``"ecdsa-p256-sha256"`` (:data:`SIGN_ALG_ECDSA`), signs
+with a ``peer_identity.PeerIdentity`` and verifies with a
+``peer_identity.PublicIdentity``: deterministic ECDSA over NIST P-256, the
+primitive ``peer_identity`` already wires for pool peers (``tee_quote``'s
+RFC 6979 implementation, differentially tested against OpenSSL). No new
+dependency and no new scheme. A verifier holding only the public key cannot
+forge, so a cross-trust-domain receiver can check a record it could not have
+written.
+
+The algorithm is chosen by the KIND OF KEY the verifier holds, never by the
+record. A public-key verifier checks ECDSA and nothing else, so an ECDSA record
+re-labelled ``"hmac-sha256"`` is refused (the downgrade); a shared-secret
+verifier checks HMAC and nothing else, so a record claiming
+``"ecdsa-p256-sha256"`` there is refused too. Both are signed in the same
+:data:`SIGN_DOMAIN`, so neither verifies as a deploy receipt or a pool record.
 
 Public surface
 --------------
@@ -120,6 +131,20 @@ ATTEST_VERSION = "2.0"
 # `deploy.admit` gates its cross-domain refusal on this trust question).
 SIGN_ALG = "hmac-sha256"
 HASH_ALG = "sha256"
+
+#: The asymmetric `sign_alg` (issue: asymmetric deploy attestation). It is
+#: `peer_identity.SIGN_ALG`, deterministic ECDSA over NIST P-256 with SHA-256,
+#: restated here because `peer_identity` imports this module; a test pins the
+#: two spellings together. A record carrying it is verified with a
+#: `peer_identity.PublicIdentity` and nothing else, so the verifier holds only a
+#: public key and cannot forge. The algorithm is chosen by the KIND OF KEY the
+#: verifier holds, never by the record: a record labelled `hmac-sha256` handed
+#: to a public-key verifier is refused (the downgrade), and so is an
+#: `ecdsa-p256-sha256` record handed to a shared-secret verifier.
+SIGN_ALG_ECDSA = "ecdsa-p256-sha256"
+
+#: Every `sign_alg` this build signs and verifies.
+SIGN_ALGS = (SIGN_ALG, SIGN_ALG_ECDSA)
 
 #: The domain-separation prefix folded into every attestation MAC. Without it,
 #: `hmac(key, canonical(body))` is the same construction `deploy.verify_receipt`
@@ -858,8 +883,11 @@ def make_attestation(ir: dict, key: bytes, *,
     `evidence_bindings` (item 290, §6.2) binds the per-facet dossier hashes into
     the signed payload.
     """
-    if not isinstance(key, (bytes, bytearray)) or not key:
-        raise RevlError("<attest>", 0, "signing key must be non-empty bytes")
+    identity = _private_identity(key)
+    if identity is None and (not isinstance(key, (bytes, bytearray)) or not key):
+        raise RevlError("<attest>", 0,
+                        "signing key must be non-empty bytes (hmac-sha256) or "
+                        "a peer_identity.PeerIdentity (ecdsa-p256-sha256)")
     if not isinstance(verdict, GateVerdict):
         raise RevlError(
             "<attest>", 0,
@@ -895,6 +923,18 @@ def make_attestation(ir: dict, key: bytes, *,
             f"({', '.join(unknown) or '(empty)'} is not in the composition "
             "guarantee catalogue)")
 
+    if identity is not None:
+        # ECDSA: `peer_identity.sign_record` stamps `sign_alg`, `key_id` and
+        # `public_key` INSIDE the covered bytes and signs in this module's own
+        # domain, so an attestation signature can never verify as any other
+        # protocol's record. The verifier needs only the public half.
+        from .peer_identity import sign_record  # noqa: PLC0415 - cycle
+
+        body = _body(ir_hash, _now_iso(now), signer, identity.key_id,
+                     guarantees, verdict.checker, evidence_bindings)
+        body["sign_alg"] = SIGN_ALG_ECDSA
+        return sign_record(SIGN_DOMAIN, body, identity)
+
     kid = key_id(bytes(key))
     body = _body(ir_hash, _now_iso(now), signer, kid, guarantees,
                  verdict.checker, evidence_bindings)
@@ -902,11 +942,19 @@ def make_attestation(ir: dict, key: bytes, *,
     return {**body, SIGNATURE_FIELD: signature}
 
 
+def _private_identity(key):
+    """`key` as a `peer_identity.PeerIdentity` when the signer holds an ECDSA
+    key pair, else None. Lazy import: `peer_identity` imports this module."""
+    from .peer_identity import PeerIdentity  # noqa: PLC0415
+
+    return key if isinstance(key, PeerIdentity) else None
+
+
 _HEX64 = re.compile(r"\A[0-9a-f]{64}\Z")
 _HEX16 = re.compile(r"\A[0-9a-f]{16}\Z")
 
 
-def _validate_envelope(att: Mapping) -> str:
+def _validate_envelope(att: Mapping, sign_alg: str = SIGN_ALG) -> str:
     """The envelope check: is this record even an attestation of the shape this
     verifier accepts? Returns a refusal reason, or `""` when the envelope is
     well formed.
@@ -940,7 +988,7 @@ def _validate_envelope(att: Mapping) -> str:
     for member, expected in (("kind", ATTEST_KIND),
                              ("version", ATTEST_VERSION),
                              ("verdict", VERDICT_ADMITTED),
-                             ("sign_alg", SIGN_ALG),
+                             ("sign_alg", sign_alg),
                              ("hash_alg", HASH_ALG)):
         found = att.get(member)
         if found != expected:
@@ -1020,6 +1068,20 @@ def verify_attestation(att: dict, key: bytes, ir: dict | None = None
     A missing/short `key`, or an attestation missing required members, is a
     signature-level failure — never silently "valid".
     """
+    public = _public_identity(key)
+    if public is not None:
+        # The verifier holds a PUBLIC key, so the record is checked as ECDSA and
+        # as nothing else. `peer_identity.verify_record` refuses a record whose
+        # `sign_alg` is not the asymmetric one, so an ECDSA attestation
+        # re-labelled `hmac-sha256` (the downgrade) is refused here, and the
+        # record's own `public_key` member is compared against the pinned key,
+        # never trusted as the key to verify under.
+        if not isinstance(att, dict):
+            return False, "attestation is not an object"
+        ok, reason = _verify_ecdsa(att, public)
+        if not ok:
+            return False, reason
+        return _verify_contents(att, ir, SIGN_ALG_ECDSA)
     if not isinstance(key, (bytes, bytearray)) or not key:
         return False, "no signing key provided"
     if not isinstance(att, dict):
@@ -1054,7 +1116,15 @@ def verify_attestation(att: dict, key: bytes, ir: dict | None = None
     # only what an attestation is allowed to claim? A key holder signs freely,
     # so this check is what stops a well-signed record from meaning anything it
     # likes (F1/F9, and it makes a forged guarantee list non-verifiable).
-    envelope = _validate_envelope(att)
+    return _verify_contents(att, ir, SIGN_ALG)
+
+
+def _verify_contents(att: Mapping, ir: dict | None, sign_alg: str
+                     ) -> tuple[bool, str]:
+    """The checks that follow an authentic signature, shared by both
+    algorithms: the envelope (with the `sign_alg` the VERIFIER chose, never the
+    one the record names) and, when `ir` is given, the composition hash."""
+    envelope = _validate_envelope(att, sign_alg)
     if envelope:
         return False, envelope
 
@@ -1070,6 +1140,27 @@ def verify_attestation(att: dict, key: bytes, ir: dict | None = None
                            f"{recomputed[:12]}…)")
 
     return True, "valid: attestation is authentic and the composition matches"
+
+
+def _public_identity(key):
+    """`key` as a `peer_identity.PublicIdentity` when the verifier holds a
+    public key, else None (a shared secret, or nothing usable).
+
+    Lazy import: `peer_identity` imports this module."""
+    from .peer_identity import PublicIdentity  # noqa: PLC0415
+
+    return key if isinstance(key, PublicIdentity) else None
+
+
+def _verify_ecdsa(att: Mapping, public) -> tuple[bool, str]:
+    """The ECDSA signature check of an attestation under a pinned public key,
+    in the attestation's own domain. Never raises."""
+    from .peer_identity import verify_record  # noqa: PLC0415
+
+    if "composition_hash" not in att:
+        return False, "attestation missing required member 'composition_hash'"
+    return verify_record(SIGN_DOMAIN, att, bytes(public.public_key),
+                         curve=public.curve)
 
 
 # --- IO helpers -----------------------------------------------------------
