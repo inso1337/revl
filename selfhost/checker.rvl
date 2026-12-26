@@ -50,7 +50,7 @@ use "../stdlib/list.rvl" { list_contains }
 // stop. `render_type` is part of every message this slice emits, so it is an
 // obligation and not a convenience.
 use "./types.rvl" { RecField, compatible, format_structural, join, parse_type,
-                    render_type, structural_parse }
+                    render_type, structural_parse, Parsed }
 
 // ---------------------------------------------------------------- env
 

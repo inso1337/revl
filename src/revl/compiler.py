@@ -8,7 +8,7 @@ import contextvars
 import os
 import re
 import textwrap
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 
 from . import parser as _ast
 from ._paths import backends_root, relpath_or_abs, stdlib_root
@@ -34,8 +34,9 @@ from .hostref import program_has_ref as _program_has_ref
 from .hostref import resolve_assets as _resolve_assets
 from .hostref import resolve_refs as _resolve_refs
 from .lower import IR_SCHEMA_REVISIONS, IR_TOPLEVEL_FIELDS, check_and_lower
-from .lower import _same_file_two_copies
-from .parser import ExternDecl, FnDecl, Parser, Program, ServiceDecl, TypeDecl, parse_text
+from .lower import _ANNOTATION_FIELDS, _same_file_two_copies
+from .parser import (ExternDecl, FnDecl, MethodDecl, Parser, Program,
+                     ServiceDecl, TypeDecl, VariantCase, parse_text)
 from .type_arity import check_declared_type_arity as _check_declared_type_arity
 from .typecheck import _BUILTIN_TYPE_NAMES, format_type, parse_type
 
@@ -1834,6 +1835,11 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     # included module declares `pub` is left out: that body is missing an
     # import, not reaching into another module's implementation.
     merged.module_private = _module_private_spellings(included, root_ids)
+    # issue #3987: the type twin of the #3004 recording above — a
+    # module-private type named by its bare name in another module's own
+    # annotations is refused with the same G1 diagnostic the named import
+    # earns, before the privacy pass renames a clashing private apart.
+    _reject_bare_private_types(included, root_ids, carried)
     _apply_module_privacy(included, carried, root_ids)
 
     for module in included:
@@ -2458,6 +2464,124 @@ def _module_private_spellings(included: list[_LoadedModule],
             elif id(module) not in root_ids:
                 private.setdefault(decl.name, relpath_or_abs(module.path))
     return {name: where for name, where in private.items() if name not in public}
+
+
+def _module_private_type_spellings(included: list[_LoadedModule],
+                                   root_ids: set[int],
+                                   carried: list | None = None) -> dict[str, str]:
+    """{bare name: declaring file} for every non-`pub` TYPE of a `use`d
+    (non-root) module of `included` that no included module declares `pub`
+    (issue #3987) — the type twin of `_module_private_spellings`. A root's
+    declaration is the composition's own, never an import, so it is left to
+    the ordinary undeclared-name refusal; the public types a service import
+    carries (issue #1899) count as declared `pub`."""
+    public: set[str] = set()
+    private: dict[str, str] = {}
+    for module in included:
+        for decl in module.program.type_decls:
+            if decl.public:
+                public.add(decl.name)
+            elif id(module) not in root_ids:
+                private.setdefault(decl.name, relpath_or_abs(module.path))
+    for used, index in carried or ():
+        public.add(used.program.type_decls[index].name)
+    return {name: where for name, where in private.items() if name not in public}
+
+
+def _reject_bare_private_types(included: list[_LoadedModule],
+                                root_ids: set[int],
+                                carried: list | None = None) -> None:
+    """Issue #3987: a module-private `type` named by its bare name from
+    another file. The named-import path refuses it (G1) and a private fn
+    called bare is refused (issue #3004), but a private TYPE resolved in any
+    annotation, because annotations read the merged type table, which holds
+    every included module's declarations. Walk each module's own written
+    annotations BEFORE the privacy pass renames a clashing private apart —
+    pre-rename spellings, as `_module_private_spellings` records them — and
+    refuse a head that is another `use`d module's private type, with the
+    same G1 diagnostic the named import earns. A head the module declares
+    itself or imports (an alias binds the local spelling), one some included
+    module declares `pub`, and a root's own private type (roots are one
+    composition, as issue #3004 leaves them) are all left alone."""
+    hidden = _module_private_type_spellings(included, root_ids, carried)
+    if not hidden:
+        return
+    for module in included:
+        visible = ({decl.name for decl in module.program.type_decls}
+                   | set(module.named_types))
+        _check_module_annotations(module.program, module.path, visible, hidden)
+
+
+def _check_module_annotations(root, filename: str, visible: set[str],
+                              hidden: dict[str, str]) -> None:
+    """Refuse every written annotation under `root` whose head names a type
+    in `hidden` (another module's private type) that `visible` does not
+    cover. The walk mirrors `lower._subst_annotations` — the same
+    `_ANNOTATION_FIELDS` table, so the reflection test pinning that table
+    covers this walk too — but carries the explicit type parameters of the
+    declaration it is in: `type Box[T] = { v: T }` binds its own `T`, and an
+    explicit `fn f[T]` parameter is the shadowing check's refusal, not this
+    one's."""
+    def check(type_name, skip: frozenset, line: int) -> None:
+        if not type_name:
+            return
+        head, args = parse_type(type_name)
+        if (head and not head.startswith("?") and head not in skip
+                and head not in visible and head in hidden):
+            where = hidden[head]
+            raise RevlError(
+                filename, line,
+                f"`{head}` is module-private in `{where}` and cannot be imported (G1)",
+                hint=f"mark `type {head}` as `pub type {head}` in {where} "
+                     f"and import it by name: `use \"...\" {{ {head} }}`",
+                code="G1", category="binding")
+        for arg in args:
+            check(arg, skip, line)
+
+    seen: set[int] = set()
+
+    def walk(node, skip: frozenset) -> None:
+        if node is None or isinstance(node, (str, bytes, int, float, bool)):
+            return
+        if isinstance(node, (list, tuple, set, frozenset)):
+            for item in node:
+                walk(item, skip)
+            return
+        if isinstance(node, dict):
+            for item in node.values():
+                walk(item, skip)
+            return
+        if not is_dataclass(node) or id(node) in seen:
+            return
+        seen.add(id(node))
+        if isinstance(node, (FnDecl, ExternDecl)):
+            skip = skip | frozenset(getattr(node, "type_params", ()) or ())
+        elif isinstance(node, TypeDecl):
+            skip = skip | frozenset(node.params or ())
+        annotated = next((names for kind, names in _ANNOTATION_FIELDS.items()
+                          if isinstance(node, kind)), ())
+        for name in annotated:
+            value = getattr(node, name)
+            for item in (value if isinstance(value, list) else [value]):
+                check(item, skip, getattr(node, "line", 0))
+        if isinstance(node, MethodDecl):
+            for _pname, ptype in node.params:
+                check(ptype, skip, node.line)
+        if isinstance(node, VariantCase):
+            # issue #3987: an alias right-hand side is stored as the case
+            # NAME (`type W = List[Hidden]` — `lower._alias_target` reads a
+            # type application there), so a private type would reach the
+            # merged table through it although no annotation field holds
+            # it. A bare case name is left to the cross-module case-
+            # collision check, which refuses it already.
+            _head, args = parse_type(node.name or "")
+            if args:
+                check(node.name, skip, node.line)
+        for fld in fields(node):
+            if fld.name not in annotated:
+                walk(getattr(node, fld.name), skip)
+
+    walk(root, frozenset())
 
 
 def _apply_module_privacy(included: list[_LoadedModule],

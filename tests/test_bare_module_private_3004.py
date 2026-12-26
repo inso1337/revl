@@ -191,3 +191,176 @@ def test_imported_pub_symbols_stay_callable_by_bare_name(tmp_path):
     ))
     tests = {t["name"] for t in ir["tests"]}
     assert {"t", "the module reaches its own privates"} <= tests, tests
+
+
+# issue #3987: the type twin of the #3004 checks above. A module-private
+# `type` was usable by its bare name from another file — the privacy pass
+# checks private fns and externs by name but not private types — while
+# importing it by name is refused (G1).
+TYPE_MODULE = (
+    "type Hidden = { n: Int }\n"
+    "\n"
+    "pub type E = { code: Str }\n"
+    "\n"
+    "pub fn make() -> Hidden { return { n: 1 } }\n"
+    "\n"
+    "pub fn make_e() -> E { return { code: \"x\" } }\n"
+    "\n"
+    'test "the module reaches its own private type" {\n'
+    "  let h: Hidden = { n: 2 }\n"
+    "  assert h.n == 2\n"
+    "}\n"
+)
+
+TYPE_PRIVATE = "`Hidden` is module-private in `m.rvl` and cannot be imported (G1)"
+
+
+def _compile_types(tmp_path, consumer: str, module: str = TYPE_MODULE):
+    (tmp_path / "m.rvl").write_text(module)
+    (tmp_path / "main.rvl").write_text(consumer)
+    return compile_files([str(tmp_path / "main.rvl")])
+
+
+def _type_refusal(tmp_path, consumer: str, module: str = TYPE_MODULE) -> str:
+    with pytest.raises(RevlError) as info:
+        _compile_types(tmp_path, consumer, module)
+    return str(info.value)
+
+
+def test_bare_private_type_in_a_let_annotation_is_module_private(tmp_path):
+    """The issue's reproduction: only `make` is imported, `Hidden` is named
+    bare in the annotation."""
+    message = _type_refusal(tmp_path, (
+        'use "m.rvl" { make }\n'
+        'test "t" {\n'
+        "  let h: Hidden = { n: 5 }\n"
+        "  assert h.n == 5\n"
+        "}\n"
+    ))
+    assert TYPE_PRIVATE in message, message
+    assert "pub type Hidden" in message, message
+
+
+def test_bare_private_type_in_a_fn_signature_is_module_private(tmp_path):
+    message = _type_refusal(tmp_path, (
+        'use "m.rvl" { make }\n'
+        "pub fn f(h: Hidden) -> Hidden { return h }\n"
+    ))
+    assert TYPE_PRIVATE in message, message
+
+
+def test_bare_private_type_nested_in_a_generic_annotation_is_module_private(
+        tmp_path):
+    message = _type_refusal(tmp_path, (
+        'use "m.rvl" { make }\n'
+        'test "t" {\n'
+        "  let hs: List[Hidden] = []\n"
+        "  assert hs == []\n"
+        "}\n"
+    ))
+    assert TYPE_PRIVATE in message, message
+
+
+def test_bare_private_type_in_a_record_field_is_module_private(tmp_path):
+    message = _type_refusal(tmp_path, (
+        'use "m.rvl" { make }\n'
+        "type W = { h: Hidden }\n"
+    ))
+    assert TYPE_PRIVATE in message, message
+
+
+def test_bare_private_type_in_an_alias_rhs_is_module_private(tmp_path):
+    """An alias right-hand side is stored as the case NAME (`type W =
+    List[Hidden]`), not in an annotation field, so it needs its own check."""
+    message = _type_refusal(tmp_path, (
+        'use "m.rvl" { make }\n'
+        "type W = List[Hidden]\n"
+    ))
+    assert TYPE_PRIVATE in message, message
+
+
+def test_own_private_type_in_own_signature_still_compiles(tmp_path):
+    """Control: m.rvl's `pub fn make() -> Hidden` names its OWN private type,
+    and a consumer that calls `make()` and lets the type be inferred never
+    names it, so both compile as on base."""
+    ir = _compile_types(tmp_path, (
+        'use "m.rvl" { make }\n'
+        'test "t" {\n'
+        "  let h = make()\n"
+        "  assert h.n == 1\n"
+        "}\n"
+    ))
+    assert "t" in {t["name"] for t in ir["tests"]}
+
+
+def test_pub_type_still_resolves_by_bare_name(tmp_path):
+    """Control: a `pub` type resolves bare whether or not the consumer named
+    it in its `use` list, exactly as a `pub` fn does (#3004)."""
+    ir = _compile_types(tmp_path, (
+        'use "m.rvl" { make_e }\n'
+        'test "t" {\n'
+        "  let e: E = { code: \"y\" }\n"
+        "  assert e.code == \"y\"\n"
+        "}\n"
+    ))
+    assert "t" in {t["name"] for t in ir["tests"]}
+
+
+def test_named_import_of_a_private_type_is_still_refused(tmp_path):
+    message = _type_refusal(tmp_path, (
+        'use "m.rvl" { Hidden }\n'
+        'test "t" {\n'
+        "  let h: Hidden = { n: 5 }\n"
+        "}\n"
+    ))
+    assert TYPE_PRIVATE in message, message
+
+
+def test_two_roots_share_their_private_types(tmp_path):
+    """Control: two files compiled as roots are ONE composition, so a root's
+    private type stays visible to the other root — the same rule a private
+    `fn` lives under (#3004 keeps root declarations shared). Hiding them
+    would be a change to the composition model, not this fix."""
+    (tmp_path / "m.rvl").write_text(TYPE_MODULE)
+    (tmp_path / "other.rvl").write_text(
+        'test "t" {\n'
+        "  let h: Hidden = { n: 5 }\n"
+        "  assert h.n == 5\n"
+        "}\n")
+    ir = compile_files([str(tmp_path / "other.rvl"), str(tmp_path / "m.rvl")])
+    assert "t" in {t["name"] for t in ir["tests"]}
+
+
+def test_generic_type_parameter_is_not_a_private_type(tmp_path):
+    """Control: `type Box[T] = { v: T }` binds its own parameter; another
+    module's private type of the same name must not be mistaken for it."""
+    module = (
+        "type T = { n: Int }\n"
+        "\n"
+        "pub fn make() -> Int { return 1 }\n"
+    )
+    ir = _compile_types(tmp_path, (
+        'use "m.rvl" { make }\n'
+        "type Box[T] = { v: T }\n"
+        'test "t" {\n'
+        "  let b: Box[Int] = { v: 3 }\n"
+        "  assert b.v == 3\n"
+        "}\n"
+    ), module)
+    assert "t" in {t["name"] for t in ir["tests"]}
+
+
+def test_explicit_tparam_collision_keeps_its_own_diagnostic(tmp_path):
+    """Control: an explicit `[T]` colliding with another module's private
+    type was already refused as shadowing a declared type; the new check
+    skips explicit parameters so that diagnostic is unchanged."""
+    module = (
+        "type T = { n: Int }\n"
+        "\n"
+        "pub fn make() -> Int { return 1 }\n"
+    )
+    message = _type_refusal(tmp_path, (
+        'use "m.rvl" { make }\n'
+        "pub fn f[T](x: T) -> T { return x }\n"
+    ), module)
+    assert "type parameter `T` shadows a declared type" in message, message
