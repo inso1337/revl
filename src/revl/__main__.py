@@ -1036,6 +1036,21 @@ def _serves_the_compiler(args) -> bool:
     return args.command == "mcp" and getattr(args, "mcp_command", None) == "serve"
 
 
+def _compile_files_for(args, profile):
+    """Compile `args.files` under `profile`, routing `revl test` through the
+    whole-compile cache (issue #3508 item 3): the IR is keyed by a hash of
+    every source the compile reads, the compiler's own digest and the
+    admission flags, so a repeated call over unchanged sources skips parse,
+    check, lower and emit. Every other command compiles cold, as before."""
+    if args.command == "test":
+        from .compile_cache import compile_for_test  # noqa: PLC0415 — lazy
+        return compile_for_test(args.files, profile, {
+            "taint_strict": bool(getattr(args, "taint_strict", False)),
+            "bind_realm": getattr(args, "bind_realm", None) or "",
+        })
+    return compile_files(args.files, profile=profile)
+
+
 def _dispatch(args) -> int:
     """Run the parsed command."""
     if args.command == "truc":
@@ -1255,7 +1270,7 @@ def _dispatch(args) -> int:
                 profile = AdmissionProfile(
                     taint_strict=bool(getattr(args, "taint_strict", False)),
                     realm_bindings=bindings)
-            ir = compile_files(args.files, profile=profile)
+            ir = _compile_files_for(args, profile)
         except RevlError as error:
             if getattr(args, "json_diagnostics", False):
                 print(json.dumps(report(error), indent=2))
