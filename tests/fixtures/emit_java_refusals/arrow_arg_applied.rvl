@@ -1,0 +1,7 @@
+// An arrow handed to an arrow that calls its parameter. The inner call is not
+// a call of a local arrow, so the argument stays an arrow in value position.
+fn applied(a: Int) -> Int {
+  let inc = (n: Int) => n + 1
+  let ap = (g, x) => g(x)
+  return ap(inc, a)
+}
