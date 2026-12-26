@@ -547,12 +547,28 @@ def _run_emit(args) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 1
 
+    target = args.target
+    if target == "ax":
+        # docs/design/ax-task-manifest.md: an alpha AX schema, opt-in only
+        from .ax_manifest import NOTICE, emit_manifest  # noqa: PLC0415 - lazy
+        if not getattr(args, "experimental", False):
+            print("error: --target ax follows an alpha google/ax schema; pass "
+                  "--experimental to use it", file=sys.stderr)
+            return 2
+        print(NOTICE, file=sys.stderr)
+        rendered = emit_manifest(ir, list(args.files))
+        if args.output:
+            with open(args.output, "w", encoding="utf-8") as handle:
+                handle.write(rendered)
+        else:
+            sys.stdout.write(rendered)
+        return 0
+
     module = _emitter(args.backend)
     if module is None or not hasattr(module, "emit"):
         print(f"error: no emitter for backend {args.backend!r}", file=sys.stderr)
         return 2
 
-    target = args.target
     if target is not None and args.backend != "typescript":
         print(f"error: --target {target!r} is only available for the typescript "
               f"backend in this release (item 253)", file=sys.stderr)
