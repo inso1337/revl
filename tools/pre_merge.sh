@@ -279,17 +279,22 @@ SKIP_RC=77
 step() {
     label=$1
     shift
+    if [ "${PAR_ACTIVE:-0}" -eq 1 ] && [ "${PLAN:-0}" -ne 1 ]; then
+        PAR_N=$((PAR_N + 1))
+        n=$PAR_N
+        printf '%s\t%s\n' "$n" "$label" >> "$PAR_DIR/list"
+        ( if out=$("$@" </dev/null 2>&1); then rc=0; else rc=$?; fi
+          printf '%s\n' "$rc" > "$PAR_DIR/$n.rc"
+          printf '%s\n' "$out" > "$PAR_DIR/$n.out" ) &
+        return
+    fi
     printf '  %-42s' "$label"
     if [ "${PLAN:-0}" -eq 1 ]; then
         echo "would run: $*"
         planned=$((planned + 1))
         return
     fi
-    if out=$("$@" 2>&1); then
-        rc=0
-    else
-        rc=$?
-    fi
+    if out=$("$@" 2>&1); then rc=0; else rc=$?; fi
     if [ "$rc" -eq "$SKIP_RC" ]; then
         echo "SKIPPED (a tool is missing; see the SKIP lines)"
         printf '%s\n' "$out" | grep '^SKIP' | tail -5 | sed 's/^/      /'
@@ -304,6 +309,49 @@ step() {
         echo "$out" | tail -30 | sed 's/^/      /'
         fail=1
     fi
+}
+
+# issue #4451: par_begin..par_end batches independent read-only steps. Inside
+# a batch `step` backgrounds its command (each subshell snapshots PAR_N at
+# fork, so every step records its exit code and output under its own number);
+# par_end waits, then replays each step through `step` itself via
+# `replay_step`, in submission order — the verdict lines, the SKIP_RC mapping
+# and the ran/skipped/fail counts are the serial path's own code, so the loud
+# ok/FAILED/SKIPPED contract is unchanged and the batch costs the slowest
+# step, not the sum. Steps that write in the tree stay OUTSIDE the batch: a
+# concurrent whole-tree scanner must never see their scratch files. If mktemp
+# fails the batch degrades to the serial path (PAR_ACTIVE stays 0).
+par_begin() {
+    PAR_DIR=$(mktemp -d "${TMPDIR:-/tmp}/revl-premerge-par.XXXXXX") || return 0
+    PAR_ACTIVE=1
+    PAR_N=0
+    : > "$PAR_DIR/list"
+}
+
+# replay_step <record-prefix> : the recorded half of a batched step, played
+# back through `step` so the verdict is printed and counted exactly as the
+# serial path prints it.
+replay_step() {
+    cat "$1.out"
+    return "$(cat "$1.rc")"
+}
+
+par_end() {
+    [ "${PAR_ACTIVE:-0}" -eq 1 ] || return 0
+    PAR_ACTIVE=0
+    wait
+    while IFS="$(printf '\t')" read -r n label; do
+        [ -n "$n" ] || continue
+        if [ -f "$PAR_DIR/$n.rc" ]; then
+            step "$label" replay_step "$PAR_DIR/$n"
+        else
+            printf '  %-42s%s\n' "$label" "FAILED (left no result file)"
+            ran=$((ran + 1))
+            fail=1
+        fi
+    done < "$PAR_DIR/list"
+    rm -rf "$PAR_DIR"
+    PAR_DIR=""
 }
 
 # skip_on <rc> <cmd...> : run <cmd...>, turning its own "skipped" exit code
@@ -515,6 +563,11 @@ gemit java "backend-java (emit goldens)" backends/java/test_emit_java.py
 # gate, but it must not read as "ok" either (issue #2209). `--strict` makes the
 # driver exit 3 (its SKIPPED code) only when a target skipped and nothing
 # drifted or broke, and `skip_on 3` turns that into a SKIPPED line here.
+# issue #4451: the read-only checks from here to `par_end` run as one batch —
+# each starts in the background and `par_end` replays the verdicts in order,
+# so this stretch costs the slowest check, not the sum. The site-wheel check
+# and the formal build write in the tree and stay outside the batch.
+par_begin
 step "goldens      (drift, all targets)" skip_on 3 "$PYTHON" tools/regen_goldens.py --check --strict
 
 # Host-line ratchet (docs/host-ratchet.md): host-language lines only go down
@@ -525,10 +578,7 @@ step "host-line ratchet" "$PYTHON" -m revl test tools/host_ratchet.rvl
 
 # 4. Generated-artifact gates (pure Python, always run): the README conformance
 #    matrix must match a fresh generation, the same contract the frontend CI job
-#    enforces. The playground wheel is not committed (pages.yml builds it into
-#    the published artifact), so its gate checks the deploy contract instead:
-#    that pages.yml still builds it, under the name the two playground pages
-#    fetch, from what git tracks.
+#    enforces.
 if want gate conformance; then
     step "conformance matrix (--check-readme)" "$PYTHON" tools/conformance.py --check-readme
 else
@@ -547,11 +597,6 @@ if want gate conformance; then
     step "self-host emit ledger (--check)"    "$PYTHON" tools/selfhost_matrix.py --check --base "${AFF_BASE:-origin/main}"
 else
     note "self-host emit ledger (--check)"
-fi
-if want gate site-wheel; then
-    step "site wheel deploy contract"        "$PYTHON" tools/check_site_wheel.py
-else
-    note "site wheel deploy contract"
 fi
 
 # issue #255: the source-derived doc blocks (the MCP verb table, the CLI verb
@@ -644,6 +689,18 @@ if want gate census; then
     step "census artifact (--verify --strict)" "$PYTHON" tools/census_artifact.py --verify --strict
 else
     note "census artifact (--verify --strict)"
+fi
+par_end
+
+# The playground wheel is not committed (pages.yml builds it into the
+# published artifact), so its gate checks the deploy contract instead: that
+# pages.yml still builds it, under the name the two playground pages fetch.
+# It builds in a .wheelcheck dir INSIDE the tree, so it runs outside the
+# batch — a concurrent whole-tree scanner must never see its scratch files.
+if want gate site-wheel; then
+    step "site wheel deploy contract"        "$PYTHON" tools/check_site_wheel.py
+else
+    note "site wheel deploy contract"
 fi
 
 # 7. The formal backbone (formal/STATUS.md): lake build, then the axioms
