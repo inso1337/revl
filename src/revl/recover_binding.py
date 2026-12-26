@@ -225,6 +225,41 @@ def _provider_closure(ir: dict, keys: set) -> list:
     return [name for name in order if name in wanted]
 
 
+def _spawn_closure(ir: dict, names: list, *, activation_only: bool) -> set:
+    """``names`` plus every component one of them spawns, transitively.
+
+    Booting a provider runs its activation, and a call through it runs its
+    provide methods, and both can `spawn` a template — so the sub-composition
+    recover loads must DEFINE the templates those bodies name. Without them
+    the emitted module has no binding for the spawn and the boot fails with
+    a NameError (issue #4293). With ``activation_only`` only activation-body
+    spawns count (a provide-method spawn runs only when the method is
+    called): that is the set whose activations booting re-runs, which is what
+    the would-reactivate refusal must see. Templates stay out of the
+    manifest's load order, so they are defined but never plugged standalone —
+    their config comes from the spawner, exactly as in a live run. The walk
+    over-approximates toward MORE templates (a config literal shaped like a
+    spawn node would define one extra component), never fewer."""
+    from .lower import _activation_spawn_sites, _find_spawn_nodes  # noqa: PLC0415
+
+    components = {c["name"]: c for c in ir.get("components") or []}
+    reached: set = set()
+    pending = list(names)
+    while pending:
+        name = pending.pop()
+        if name in reached:
+            continue
+        reached.add(name)
+        comp = components.get(name)
+        if comp is None:
+            continue
+        sites = (_activation_spawn_sites(comp) if activation_only
+                 else _find_spawn_nodes(comp.get("body") or []))
+        pending.extend({s.get("component") for s in sites
+                        if isinstance(s.get("component"), str)} - reached)
+    return reached
+
+
 def _sub_composition(ir: dict, names: list) -> dict:
     """``ir`` restricted to the components in ``names``."""
     from .fault import subset_composition  # noqa: PLC0415 - one subsetter
@@ -281,6 +316,9 @@ class CompositionWorld(World):
         #: {(receiver, method)}, see `declared_deferred`: the only calls a
         #: `deferred-emission` record is re-fired for
         self.deferred = frozenset(deferred)
+        #: seq -> "Type: message" for each call the last replay failed, the
+        #: residue record's own scrubbed error (issue #4293)
+        self.replay_errors: dict = {}
 
     def describe(self) -> dict:
         """What the verdict says about the binding it ran through."""
@@ -319,7 +357,9 @@ class CompositionWorld(World):
 
     def replay_descriptors(self, descriptors: list) -> dict:
         """The runtime's outcomes for the calls this binding makes, and the
-        :meth:`declined` outcome for each call it does not hand over."""
+        :meth:`declined` outcome for each call it does not hand over. The
+        failed calls' own error texts are kept on :attr:`replay_errors` (issue
+        #4293), keyed by seq, so the verdict can name the reason."""
         mine, outcome = self._calls(descriptors)
         # issue #3149: the runtime resolves a call's name to any callable the
         # emitted module binds, so a descriptor naming a forward extern (or a
@@ -329,8 +369,11 @@ class CompositionWorld(World):
             mine.remove(descriptor)
             outcome[descriptor.get("seq")] = "undeclared"
         if mine:
+            errors: dict = {}
             outcome.update(self.runtime.replay_descriptors(
-                self.module, self.wal_path, mine, services=self.services))
+                self.module, self.wal_path, mine, services=self.services,
+                errors=errors))
+            self.replay_errors = errors
         return outcome
 
     def reissue_deferred(self, descriptors: list) -> dict:
@@ -566,15 +609,19 @@ def activation_crossings(ir: dict, name: str) -> list:
 
 def reactivation_refusals(ir: dict, keys: set) -> dict:
     """``{key: {component, crossings}}`` for each key whose provider recover
-    must not boot: booting a provider runs its activation, and the activation
-    of each component it requires, so any crossing among them would be made a
-    second time. The WAL already holds the first."""
+    must not boot: booting a provider runs its activation, the activation of
+    each component it requires, and — issue #4293 — the activation of every
+    template an activation body spawns, so any crossing among them would be
+    made a second time. The WAL already holds the first."""
     refused: dict = {}
     for key in sorted(keys):
         for name in _provider_closure(ir, {key}):
-            crossings = activation_crossings(ir, name)
-            if crossings:
-                refused[key] = {"component": name, "crossings": crossings}
+            for boot in _spawn_closure(ir, [name], activation_only=True):
+                crossings = activation_crossings(ir, boot)
+                if crossings:
+                    refused[key] = {"component": boot, "crossings": crossings}
+                    break
+            if key in refused:
                 break
     return refused
 
@@ -757,7 +804,14 @@ def boot_providers(ir: dict, module: Any, keys: set, config: dict, *,
     session = Session()
     session._admit_host_config = lambda ir, _config: ir   # `_unbootable` has asked
     try:
-        session.load(_sub_composition(ir, booted), config)
+        # issue #4293: the sub-composition must also DEFINE every template a
+        # booted component's bodies spawn (activation and provide-method
+        # bodies alike), or the emitted module has no binding for the spawn
+        # and the boot fails with a NameError. The templates stay out of the
+        # load order, so they are defined but never plugged standalone.
+        session.load(_sub_composition(ir, _spawn_closure(ir, booted,
+                                                        activation_only=False)),
+                     config)
     except Exception as error:
         if session.loaded:
             session.unload()

@@ -2135,6 +2135,9 @@ def _replay_through_binding(world: World, descriptors: list, *,
             hint="finish this call by hand; recovery never guesses an argument"))
     outcome = (world.replay_descriptors([handed(d) for d in replayable])
                if replayable else {})
+    # issue #4293: a call that failed keeps its own error text, so the residue
+    # names the reason and not just the fact
+    replay_errors = getattr(world, "replay_errors", None) or {}
     for d in replayable:
         seq = d.get("seq")
         call = d.get("call") or {}
@@ -2159,7 +2162,9 @@ def _replay_through_binding(world: World, descriptors: list, *,
         note = getattr(world, "generation_note", lambda _seq: "")(seq)
         refusal = _reactivation_note(world, call)
         message, kind, hint = {
-            "failed": (f"{named} raised when the runtime replayed it",
+            "failed": (f"{named} raised when the runtime replayed it"
+                       + (f": {replay_errors[seq]}" if replay_errors.get(seq)
+                          else ""),
                        "restore-residue" if transactional else "compensation-residue",
                        "the host body raised; check the referent and finish it "
                        "by hand"),
@@ -2979,9 +2984,13 @@ def render(report: dict) -> str:
                          f"best-effort — still out: {entry['referent']}{tag}")
         for rec in (report.get("residue") or {}).get("outstanding") or []:
             # issue #1477: the binding's own refusals, named by their call.
+            # issue #4293: a call the runtime replayed and that RAISED is
+            # named here too, with its error — it was previously only counted
+            # in the proof, never printed.
             if rec.get("kind") in ("unresolved-residue", "stranded-residue",
                                    "unbound-residue", "generation-residue",
-                                   "reactivation-residue"):
+                                   "reactivation-residue", "compensation-residue",
+                                   "restore-residue"):
                 lines.append(f"  RESIDUE  {rec.get('referent')} - "
                              f"{(rec.get('error') or {}).get('message')}")
         for entry in report.get("fencedDeferred") or []:

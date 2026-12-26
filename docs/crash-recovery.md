@@ -642,7 +642,14 @@ run`, and `--config` the config it ran with. Recover then:
    when booting them crosses nothing.** A descriptor whose `call.receiver` is
    a required-service key needs the live provider. Recover boots the
    components that provide those keys, and what they require, and names them
-   in the verdict (`binding.booted`). Booting a component runs its
+   in the verdict (`binding.booted`). Booting a component can also `spawn` a
+   template — in its activation body, or in a provide method a replayed call
+   runs — so the sub-composition recover loads DEFINES those templates too,
+   transitively (issue #4293): they stay out of the load order, so they are
+   defined but never plugged standalone, and their config still comes from
+   the spawner, exactly as in a live run. Without them the emitted module
+   has no binding for the spawn and the boot fails with a `NameError`.
+   Booting a component runs its
    activation, so a provider whose activation crosses the boundary (a
    non-pure extern it reaches, directly or through functions, or an emission
    method of a service it requires; teardown-position crossings count, since
@@ -650,8 +657,9 @@ run`, and `--config` the config it ran with. Recover then:
    and the WAL already holds the first. Recover reads each provider's
    activation crossings off the IR with `revl audit`'s boundary walk, its
    provided methods and compensations left out because booting runs neither,
-   and does not boot a provider that has any, or whose required components
-   have any. Each such key is listed in `binding.refused` (`key`,
+   and does not boot a provider that has any, whose required components have
+   any, or whose activation-body-spawned templates have any (booting runs
+   those activations too). Each such key is listed in `binding.refused` (`key`,
    `component`, `crossings`), and every call through it is declined by name
    (`would-reactivate`). A second recover with nothing open boots nothing.
 4. **Hands the runtime only the calls the composition declares as
@@ -676,7 +684,11 @@ run`, and `--config` the config it ran with. Recover then:
    path** (`runtime.replay_descriptors`): witnessed inverses newest first with
    their fences, then compensations newest first under the Phase-2 budget.
    The runtime appends an `aborted` record naming every seq that ran, which
-   settles it: a later recover, real or model, finds it settled.
+   settles it: a later recover, real or model, finds it settled. A call that
+   RAISES is `failed`, and the verdict names it with its error — the residue
+   record carries the host error, scrubbed like every recorded one (issue
+   #4293); before, a failed compensation was only counted in the residue
+   proof, naming neither the call nor the reason.
 
 The verdict carries `"world": "real"` and a `binding` object (`composition`,
 `digest`, `booted`). Per descriptor:

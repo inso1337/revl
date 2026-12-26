@@ -108,7 +108,8 @@ class _Runtime:
     def __init__(self) -> None:
         self.handed: list = []
 
-    def replay_descriptors(self, module, wal_path, descriptors, *, services):
+    def replay_descriptors(self, module, wal_path, descriptors, *, services,
+                           errors=None):
         self.handed.extend(d["seq"] for d in descriptors)
         return {d["seq"]: "ran" for d in descriptors}
 
