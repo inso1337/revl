@@ -173,8 +173,12 @@ def _member_name(name: str) -> str:
             f"the release archive names {name!r} with a backslash; an archive "
             "entry is a POSIX path, and a backslash is how a Windows host "
             "reads a traversal")
-    head, colon, tail = name.partition(":")
-    if colon and len(head) == 1 and head.isalpha() and tail.startswith(("/", "\\")):
+    head, colon, _tail = name.partition(":")
+    # A drive path is refused whatever follows the colon: `C:/x` is absolute
+    # and `C:x` is drive-RELATIVE (resolved against the process's current
+    # directory on that drive), and both escape the staging directory on a
+    # Windows host. Refusing only the absolute form left the relative one open.
+    if colon and len(head) == 1 and head.isalpha():
         raise _error("STAGE_ARCHIVE_PATH",
                      f"the release archive names a drive path {name!r}")
     parts = name.split("/")
