@@ -3795,6 +3795,37 @@ _ESTOP_LATCH_ENV = "REVL_ESTOP_LATCH"
 #: response. An explicit path may also be armed with `arm_read_only_latch`.
 _READ_ONLY_LATCH_ENV = "REVL_READ_ONLY_LATCH"
 
+#: PERF-9 (issue #4359): the public `os.environ.get` re-encodes the key and
+#: walks the `_Environ` method chain on every call — ~540 ns here and 1449 ns
+#: on the audit's Darwin arm, which measured the latch-path read at 87% of
+#: the E-Stop gate. CPython keeps the same live data in a plain dict keyed by
+#: the encoded name, and one lookup there costs ~40 ns. Both read the same
+#: dict, so an in-process change (a test's `monkeypatch.setenv`, an embedder
+#: setting `os.environ` directly) is visible on the very next call either
+#: way; an interpreter without the private `_data` falls back to the public
+#: call, with identical semantics.
+_ENVIRON_DATA = getattr(os.environ, "_data", None)
+
+
+def _encoded_env_name(name: str) -> bytes:
+    encodekey = getattr(os.environ, "encodekey", None)
+    if callable(encodekey):
+        return encodekey(name)
+    return os.fsencode(name)
+
+
+def _env_value(encoded: bytes, name: str) -> Optional[str]:
+    """The live value of an environment variable, or None when unset."""
+    data = _ENVIRON_DATA
+    if data is None:
+        return os.environ.get(name)
+    raw = data.get(encoded)
+    return None if raw is None else os.fsdecode(raw)
+
+
+_ESTOP_LATCH_ENV_B = _encoded_env_name(_ESTOP_LATCH_ENV)
+_READ_ONLY_LATCH_ENV_B = _encoded_env_name(_READ_ONLY_LATCH_ENV)
+
 #: The merged residue schema's two E-Stop `kind` discriminators (docs/design/
 #: teardown-contract.md, "The merged residue schema"). `estop-stranded` is a
 #: registered entry whose inverse or compensation was NEVER ATTEMPTED;
@@ -3937,7 +3968,7 @@ def arm_estop_latch(path: Optional[str]) -> None:
 
 def estop_latch_path() -> Optional[str]:
     """The latch file this process watches, or None."""
-    return _ESTOP_LATCH or (os.environ.get(_ESTOP_LATCH_ENV) or None)
+    return _ESTOP_LATCH or _env_value(_ESTOP_LATCH_ENV_B, _ESTOP_LATCH_ENV) or None
 
 
 def arm_read_only_latch(path: Optional[str]) -> None:
@@ -3954,7 +3985,61 @@ def arm_read_only_latch(path: Optional[str]) -> None:
 
 def read_only_latch_path() -> Optional[str]:
     """The read-only latch file this process watches, or None."""
-    return _READ_ONLY_LATCH or (os.environ.get(_READ_ONLY_LATCH_ENV) or None)
+    return (_READ_ONLY_LATCH
+            or _env_value(_READ_ONLY_LATCH_ENV_B, _READ_ONLY_LATCH_ENV) or None)
+
+
+#: PERF-9 (issue #4359): while a latch is armed, every crossing re-opened and
+#: re-parsed it — ~108 µs a read here, stacked up to four deep across the
+#: `extern_emit`, `estop_gated` and registration seams. The parsed record is
+#: now cached per (kind, path) and validated on every call against the file's
+#: stat signature (mtime and ctime in nanoseconds, size, inode), so an
+#: unchanged latch costs one stat (~1.5 µs) and any write, replace-by-rename
+#: or metadata change re-parses. Only a genuinely absent file reads as no
+#: latch; every other stat, open or parse failure keeps failing CLOSED with
+#: the same record the open() path returned. An open() that fails with an
+#: OSError is NOT cached — a transient resource error (EMFILE, a permission
+#: change) must be retried on the next call, exactly as the uncached path
+#: did. Callers receive a fresh shallow copy, as they did from `json.load`;
+#: the seams only ever `.get()` the record, so the shared nested values are
+#: never mutated.
+_LATCH_RECORD_CACHE: dict = {}
+
+_ESTOP_LATCH_UNREADABLE = {"reason": "operator halt (unreadable latch file)",
+                           "operator": "unknown"}
+_READ_ONLY_LATCH_UNREADABLE = {"readOnly": True,
+                               "reason": "read-only latch (unreadable)",
+                               "operator": "unknown"}
+
+
+def _latch_record_cached(kind: str, path: str, unreadable: dict) -> Optional[dict]:
+    """The latch record at `path`, parsed at most once per file version."""
+    key = (kind, path)
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return dict(unreadable)
+    signature = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+    cached = _LATCH_RECORD_CACHE.get(key)
+    if cached is not None and cached[0] == signature:
+        return dict(cached[1])
+    try:
+        with open(path, encoding="utf-8") as handle:
+            record = json.load(handle)
+    except FileNotFoundError:
+        # removed between the stat and the open: genuinely absent
+        _LATCH_RECORD_CACHE.pop(key, None)
+        return None
+    except OSError:
+        return dict(unreadable)
+    except (ValueError, TypeError):
+        record = unreadable
+    if not isinstance(record, dict):
+        record = unreadable
+    _LATCH_RECORD_CACHE[key] = (signature, record)
+    return dict(record)
 
 
 def _read_only_latch_record() -> Optional[dict]:
@@ -3964,25 +4049,12 @@ def _read_only_latch_record() -> Optional[dict]:
     read_read_only`: a latch that exists but does not parse, or cannot be read,
     still narrows authority. Only a genuinely absent latch (FileNotFoundError)
     reads as absent; a corrupted hold that could be read as "no hold" would let
-    a drift response be switched off by damaging one file."""
+    a drift response be switched off by damaging one file. The parse is cached
+    per file version (see `_LATCH_RECORD_CACHE`)."""
     path = read_only_latch_path()
     if not path:
         return None
-    try:
-        with open(path, encoding="utf-8") as handle:
-            record = json.load(handle)
-    except FileNotFoundError:
-        return None
-    except OSError:
-        return {"readOnly": True, "reason": "read-only latch (unreadable)",
-                "operator": "unknown"}
-    except (ValueError, TypeError):
-        return {"readOnly": True, "reason": "read-only latch (unreadable)",
-                "operator": "unknown"}
-    if not isinstance(record, dict):
-        return {"readOnly": True, "reason": "read-only latch (unreadable)",
-                "operator": "unknown"}
-    return record
+    return _latch_record_cached("read-only", path, _READ_ONLY_LATCH_UNREADABLE)
 
 
 def read_only_engaged() -> bool:
@@ -4008,25 +4080,12 @@ def _latch_record() -> Optional[dict]:
     path turned into a directory): an existing-but-unreadable latch is not an
     absent one, so only a genuinely absent latch (FileNotFoundError) reads as
     not-halted — every other OSError fails CLOSED. Kept byte-for-byte in step
-    with `revl.estop.read_latch`, which the CLI and conductor read through."""
+    with `revl.estop.read_latch`, which the CLI and conductor read through.
+    The parse is cached per file version (see `_LATCH_RECORD_CACHE`)."""
     path = estop_latch_path()
     if not path:
         return None
-    try:
-        with open(path, encoding="utf-8") as handle:
-            record = json.load(handle)
-    except FileNotFoundError:
-        return None
-    except OSError:
-        return {"reason": "operator halt (unreadable latch file)",
-                "operator": "unknown"}
-    except (ValueError, TypeError):
-        return {"reason": "operator halt (unreadable latch file)",
-                "operator": "unknown"}
-    if not isinstance(record, dict):
-        return {"reason": "operator halt (unreadable latch file)",
-                "operator": "unknown"}
-    return record
+    return _latch_record_cached("estop", path, _ESTOP_LATCH_UNREADABLE)
 
 
 def estop_engaged() -> bool:
