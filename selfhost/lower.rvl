@@ -19773,12 +19773,20 @@ fn fb_one(ts: List[Token], i: Int, hi: Int, al: Map[Str, Str]) -> FbStepR {
   }
   if (t.kind == "kw" && t.text == "return") {
     let r = expr_at(ts, i + 1)
-    // a BARE `return` carries no expression to CHECK, but it is still a `return`
-    // for the returns-on-every-path rule below, so it keeps that kind and is
-    // marked `bare` in `op` — the type walk steps over it rather than checking
-    // a `null` it never wrote against the declared return.
-    if (is_bad(r.e) || r.i <= i + 1) {
+    // A GENUINELY bare `return` is the one nothing but the block end follows
+    // — the reference parses it as a ReturnStmt with no expression (any other
+    // follower is a parse error upstream: "expected an expression, found …").
+    // issue #4626 refuses it in a fn that declares a return type (fb_walk).
+    if (i + 1 >= ts.length() || ts[i + 1].text == "}") {
       return { step: fb_step7("return", "", false, t.line, NullLit, "", "bare"),
+               i: i + 1 }
+    }
+    // An expression IS written but this reader cannot parse it (a match with
+    // block arms, …): the lowering proper reads it, so the step is marked
+    // `unparsed` and the walk steps over it rather than checking a null it
+    // never wrote — the pre-#4626 behaviour for every bad-expression return.
+    if (is_bad(r.e) || r.i <= i + 1) {
+      return { step: fb_step7("return", "", false, t.line, NullLit, "", "unparsed"),
                i: i + 1 }
     }
     return { step: fb_step7("return", "", false, t.line, r.e, "", ""), i: r.i }
@@ -20030,9 +20038,24 @@ fn fb_walk(steps: List[FbStep], i: Int, scope: List[Bind], tys: List[Bind],
     return fb_walk(steps, i + 1, scope, tys, ret)
   }
   if (s.kind == "return") {
-    // a bare `return` writes no value; the reference's own bare-return-in-a-
-    // typed-fn refusal is the totality slice's, not this one's.
-    if (s.op == "bare") { return fb_walk(steps, i + 1, scope, tys, ret) }
+    // a bare `return` writes no value. Issue #4626 wires the reference's own
+    // refusal here (it was the totality slice's, not this one's): a fn that
+    // DECLARES a return type may not return bare — lower.py's statement loop
+    // raises "bare `return` in a function declared to return `<T>`" at the
+    // return's own line, with T the spelling `ret` already carries (a
+    // transparent alias erases, a type parameter marks `?T` — probe-checked
+    // against the reference on both). The design's §4.3 vocabulary files the
+    // code-less refusal under TYPE. An untyped fn (`ret == ""`) keeps stepping
+    // over: the reference admits it. A return whose written expression this
+    // reader could not parse (`unparsed`) also steps over — the lowering
+    // proper reads that value.
+    if (s.op == "bare") {
+      if (ret != "") {
+        return fb_type_refuse(tagged("TYPE", "bare `return` in a function declared to return `".concat(ret).concat("`")), s.line, scope, tys)
+      }
+      return fb_walk(steps, i + 1, scope, tys, ret)
+    }
+    if (s.op == "unparsed") { return fb_walk(steps, i + 1, scope, tys, ret) }
     if (is_try(s.value)) {
       let tv = fb_try(try_operand(s.value), tys, ret)
       if (tv.v != "") { return fb_type_refuse(tv.v, s.line, scope, tys) }
