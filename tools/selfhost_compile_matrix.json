@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "digest": "a524cb34106304363e57b60fbd8c59a4a4d59b3b62f99b8c8afe3105d822c2b2",
+ "digest": "c3402b70b1a2d40ac1045d5a4968906d61a529fe5d7e4622fa0f3a10160f038e",
  "tiers": [
   "python",
   "typescript",
@@ -10,6 +10,7 @@
   "go"
  ],
  "files": [
+  "admission.rvl",
   "audit_bounds.rvl",
   "checker.rvl",
   "compile.rvl",
@@ -31,14 +32,47 @@
   "emit_wasm.rvl",
   "emit_wasm_canonical.rvl",
   "export_area.rvl",
+  "gen_types.rvl",
+  "host_body.rvl",
+  "hostref.rvl",
+  "kernel_boundary.rvl",
   "lexer.rvl",
   "lower.rvl",
   "parser.rvl",
+  "policy.rvl",
+  "py_text.rvl",
   "schema.rvl",
+  "sourcemap.rvl",
   "types.rvl",
   "unit_cache.rvl"
  ],
  "cells": {
+  "admission.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 89252
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 92215
+   },
+   "rust": {
+    "kind": "ok",
+    "bytes": 98709
+   },
+   "java": {
+    "kind": "refused",
+    "message": "extern `value_kind` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "fld: parameter v: type 'Any' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
+   },
+   "go": {
+    "kind": "refused",
+    "message": "extern `value_kind` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+   }
+  },
   "audit_bounds.rvl": {
    "python": {
     "kind": "ok",
@@ -94,11 +128,11 @@
   "compile.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 3844818
+    "bytes": 3917549
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 3768940
+    "bytes": 3838952
    },
    "rust": {
     "kind": "refused",
@@ -276,15 +310,15 @@
   "emit_java.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 215000
+    "bytes": 231776
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 245396
+    "bytes": 261435
    },
    "rust": {
     "kind": "ok",
-    "bytes": 278182
+    "bytes": 295824
    },
    "java": {
     "kind": "refused",
@@ -302,11 +336,11 @@
   "emit_py.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 247321
+    "bytes": 249761
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 293823
+    "bytes": 297165
    },
    "rust": {
     "kind": "refused",
@@ -328,15 +362,15 @@
   "emit_py_core.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 34717
+    "bytes": 39279
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 45725
+    "bytes": 51692
    },
    "rust": {
     "kind": "ok",
-    "bytes": 58351
+    "bytes": 64662
    },
    "java": {
     "kind": "refused",
@@ -432,11 +466,11 @@
   "emit_ts.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 219311
+    "bytes": 219305
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 228973
+    "bytes": 228974
    },
    "rust": {
     "kind": "refused",
@@ -510,15 +544,15 @@
   "emit_wasm.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 189837
+    "bytes": 228415
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 175985
+    "bytes": 213674
    },
    "rust": {
     "kind": "ok",
-    "bytes": 189065
+    "bytes": 229553
    },
    "java": {
     "kind": "refused",
@@ -585,6 +619,110 @@
     "bytes": 27201
    }
   },
+  "gen_types.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 69989
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 84120
+   },
+   "rust": {
+    "kind": "ok",
+    "bytes": 91473
+   },
+   "java": {
+    "kind": "refused",
+    "message": "extern `value_kind` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "check_object: parameter value: type 'Any' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
+   },
+   "go": {
+    "kind": "refused",
+    "message": "extern `value_kind` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+   }
+  },
+  "host_body.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 62355
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 67894
+   },
+   "rust": {
+    "kind": "ok",
+    "bytes": 64870
+   },
+   "java": {
+    "kind": "ok",
+    "bytes": 72761
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "skip_rust_raw: unsupported builtin method 'repeat'"
+   },
+   "go": {
+    "kind": "ok",
+    "bytes": 52052
+   }
+  },
+  "hostref.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 71701
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 96376
+   },
+   "rust": {
+    "kind": "refused",
+    "message": "extern `sha256` has no @rs body \u2014 not portable to this backend (available: py, ts)"
+   },
+   "java": {
+    "kind": "refused",
+    "message": "extern `sha256` has no @java body \u2014 not portable to this backend (available: py, ts)"
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "body_file_memory: parameter sources: type 'Map[Str, Str]' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
+   },
+   "go": {
+    "kind": "refused",
+    "message": "extern `sha256` has no @go body \u2014 not portable to this backend (available: py, ts)"
+   }
+  },
+  "kernel_boundary.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 44470
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 45789
+   },
+   "rust": {
+    "kind": "ok",
+    "bytes": 36743
+   },
+   "java": {
+    "kind": "ok",
+    "bytes": 48212
+   },
+   "wasm": {
+    "kind": "ok",
+    "bytes": 1
+   },
+   "go": {
+    "kind": "ok",
+    "bytes": 40322
+   }
+  },
   "lexer.rvl": {
    "python": {
     "kind": "ok",
@@ -614,15 +752,15 @@
   "lower.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 2266084
+    "bytes": 2280827
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 2128366
+    "bytes": 2141013
    },
    "rust": {
     "kind": "ok",
-    "bytes": 1898891
+    "bytes": 1911040
    },
    "java": {
     "kind": "refused",
@@ -663,6 +801,58 @@
     "bytes": 81848
    }
   },
+  "policy.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 90831
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 103446
+   },
+   "rust": {
+    "kind": "ok",
+    "bytes": 106214
+   },
+   "java": {
+    "kind": "refused",
+    "message": "extern `value_kind` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "truthy: parameter v: type 'Any' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
+   },
+   "go": {
+    "kind": "refused",
+    "message": "extern `value_kind` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+   }
+  },
+  "py_text.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 38511
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 56928
+   },
+   "rust": {
+    "kind": "ok",
+    "bytes": 55887
+   },
+   "java": {
+    "kind": "refused",
+    "message": "extern `json_parse` has no @java body \u2014 not portable to this backend (available: go, py, rs, ts)"
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "py_repr: parameter v: type 'Any' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
+   },
+   "go": {
+    "kind": "refused",
+    "message": "extern `value_kind` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+   }
+  },
   "schema.rvl": {
    "python": {
     "kind": "ok",
@@ -687,6 +877,32 @@
    "go": {
     "kind": "refused",
     "message": "extern `sha256_hex` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+   }
+  },
+  "sourcemap.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 75672
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 90454
+   },
+   "rust": {
+    "kind": "ok",
+    "bytes": 94519
+   },
+   "java": {
+    "kind": "refused",
+    "message": "extern `value_kind` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "src_bad: list element: type 'Any' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
+   },
+   "go": {
+    "kind": "refused",
+    "message": "extern `value_kind` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
    }
   },
   "types.rvl": {
