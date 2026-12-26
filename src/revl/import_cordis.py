@@ -71,6 +71,7 @@ from dataclasses import dataclass, field
 
 from ._doc_text import _comment_safe
 from .errors import RevlError
+from .hostfile import _contained
 from .lexer import KEYWORDS
 
 # ---------------------------------------------------------------- type mapping
@@ -718,10 +719,20 @@ class _Records:
 
     def _resolve_module(self, from_module: str, spec: str) -> str | None:
         """A relative import `spec` from `from_module` -> an existing file, or
-        None (a package import, or an unresolvable path — never followed)."""
+        None (a package import, or an unresolvable path — never followed).
+
+        The resolved path must stay inside the entry file's directory: the
+        plugin's own local imports are followed to transcribe record
+        definitions, but a `./../../..`-bearing spec must not escape the
+        project tree and read a file the plugin never shipped (issue #4351).
+        Mirrors the containment jail `unpack_bundle` and the compiler's own
+        `use` jail enforce on the same input class."""
         if not spec.startswith(".") or not os.path.isfile(from_module):
             return None
         root = os.path.normpath(os.path.join(os.path.dirname(from_module), spec))
+        entry_dir = os.path.realpath(os.path.dirname(self.filename))
+        if not _contained(os.path.realpath(root), entry_dir):
+            return None
         # A relative import may carry an explicit extension: `./types.ts` (the
         # real source, the NodeNext/DSH spelling), or `./types.js` / `.mjs`
         # (ESM/NodeNext, whose `.js` resolves back to the `.ts` source). Try the

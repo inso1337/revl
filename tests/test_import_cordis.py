@@ -666,3 +666,40 @@ def test_cli_reports_a_refusal_and_exits_nonzero(capsys):
 def test_cli_missing_file(tmp_path, capsys):
     assert main(["import", "cordis", str(tmp_path / "absent.ts")]) == 1
     assert "cannot read" in capsys.readouterr().err
+
+
+def test_a_relative_import_escaping_the_plugin_directory_is_not_followed(
+        tmp_path):
+    """Issue #4351: the cordis importer followed a plugin's relative imports
+    gating only on `spec.startswith(".")`. A `./../../..`-bearing spec escaped
+    the plugin's directory with no containment check, reading a file outside
+    the project tree and transcribing it into the output. The resolved path
+    must now stay inside the entry file's directory."""
+    # The "project tree": a plugin directory with one plugin file.
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    # The "outside" file the escape tries to reach — entirely outside proj/.
+    outside_dir = tmp_path / "revl_secret"
+    outside_dir.mkdir()
+    secret = outside_dir / "secret.ts"
+    secret.write_text(
+        "export interface Secret { token: string }\n", encoding="utf-8")
+    plugin = proj / "plugin.ts"
+    plugin.write_text(
+        "import { Secret } from '../revl_secret/secret'\n"
+        "export const provide = 'x'\n"
+        "export class X extends Service {\n"
+        "  constructor(ctx) { super(ctx, 'x') }\n"
+        "  draw(s: Secret): void {}\n"
+        "}\n", encoding="utf-8")
+
+    # On the base tree the escape was followed: `Secret` was read from outside
+    # the project tree and transcribed. With the containment fix the import is
+    # not followed, so the nominal type is refused exactly as a package import
+    # would be.
+    with pytest.raises(RevlError) as excinfo:
+        import_cordis_file(str(plugin))
+    assert "nominal type `Secret` is not defined in this file" in \
+        str(excinfo.value)
+    # The outside file's contents must not appear anywhere in the output.
+    assert "token" not in str(excinfo.value)
