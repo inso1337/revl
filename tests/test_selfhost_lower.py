@@ -890,6 +890,71 @@ _BOX2403 = "type Box[T] = { v: T }\n"
 _G2403 = "fn g(b: Box[Int]) -> Int { return b.v }\n"
 
 
+# Issue #3985: a provide method whose body binds a name inside a block and
+# reads it where that binding is out of scope.
+_SCOPE_3985 = """service S {{ fn get(ok: Bool) -> Int }}
+component C provides s: S {{
+  let ledger = effect Map.new() undo ledger.drop()
+  provide s {{
+    fn get(ok) {{
+{body}
+    }}
+  }}
+}}
+"""
+
+_SPAWN_3985 = """service Kv {{ emission fn write(row: Str) -> Int }}
+service Task {{ emission[net] fn go() -> Int }}
+service Sup {{ emission[net] fn run(ok: Bool) -> Int }}
+component Worker requires net: Kv provides task: Task {{
+  provide task {{ fn go() {{ emit net.write("x")  return 0 }} }}
+}}
+component Supervisor requires net: Kv provides sup: Sup {{
+  provide sup {{
+    fn run(ok) {{
+{body}
+    }}
+  }}
+}}
+"""
+
+
+# Issue #4010: a component that requires two streams and subscribes to them.
+_SUB_4010 = """event Ord(key: id) {{ id: Str, n: Int }}
+service Sink {{ emission fn write(v: Str) -> Int }}
+component C requires feed: Stream[Ord], other: Stream[Ord], third: Stream[Ord], sink: Sink {{
+  let sub = subscribe {head} undo sub.close()
+  every o in sub {{ emit sink.write(o.id) }}
+}}
+"""
+
+
+# Issue #4010: the same header over a whole activation body, and under a user
+# service that happens to be named `Stream`.
+_SUB_4010_BODY = """event Ord(key: id) {{ id: Str, n: Int }}
+event Pay(key: id) {{ id: Str }}
+service Sink {{ emission fn write(v: Str) -> Int }}
+component C requires feed: Stream[Ord], other: Stream[Ord], pays: Stream[Pay], sink: Sink {{
+{body}
+}}
+"""
+
+_SUB_4010_SVC = """event Ord(key: id) {{ id: Str, n: Int }}
+service Stream {{ emission fn write(v: Str) -> Int }}
+component C requires {reqs} {{
+  let sub = subscribe {head} undo sub.close()
+  every o in sub {{ emit feed.write(o.id) }}
+}}
+"""
+
+
+# Issue #4000: an `acquire` extern with a declared `undo`, and the fn it names.
+_ACQ_4000 = """type H = { fd: Int }
+extern acquire fn open_h(p: Str) -> H undo close_h(result) = @py { return { "fd": 1 } }
+fn close_h(r: H) { return }
+"""
+
+
 ACCEPTED_PROGRAMS = [
     # issue #3485: `emission[fs.ingest]` names the one crossing `emit fs.ingest`
     ("issue 3485: key dot verb narrows the emission scope",
@@ -2070,6 +2135,128 @@ component Supervisor requires net: Kv provides sup: Sup {
     ("item 309: the checked-in deferred idempotent fixture",
      (ROOT / "tests" / "fixtures" /
       "extern_idempotent_deferred.rvl").read_text(encoding="utf-8")),
+    # issue #4010: a required stream read through a stage is admitted. The
+    # bare heads the gate still refuses are in `_SUB_4010_BARE_CASES`.
+    ("issue 4010: subscribe on a required stream through a stage",
+     _SUB_4010.format(head="feed.take(5)")),
+    ("issue 4010: subscribe on a required stream through a filter",
+     _SUB_4010.format(head="feed.filter(o => o.n > 1)")),
+    # issue #3985: what the block-scope rule must NOT refuse. A name read
+    # inside the block that binds it, the same name bound in both arms, a
+    # rebinding after the block, an arrow parameter and a match payload named
+    # like a later block-local, and a bind used inside its own block.
+    ("issue 3985: a let read inside its own if", _SCOPE_3985.format(body="""\
+      if (ok) {
+        let n = 1
+        return n
+      }
+      return 0""")),
+    ("issue 3985: the same name bound in both arms", _SCOPE_3985.format(body="""\
+      if (ok) {
+        let n = 1
+        return n
+      } else {
+        let n = 2
+        return n
+      }""")),
+    ("issue 3985: a name bound again after its if", _SCOPE_3985.format(body="""\
+      if (ok) {
+        let n = 1
+      }
+      let n = 2
+      return n""")),
+    ("issue 3985: an arrow parameter named like a later block-local",
+     _SCOPE_3985.format(body="""\
+      let f = (n: Int) => n + 1
+      if (ok) {
+        let n = f(1)
+        return n
+      }
+      return f(2)""")),
+    ("issue 3985: a loop element and a loop-local read inside the loop",
+     _SCOPE_3985.format(body="""\
+      var t = 0
+      for (x of [1, 2]) {
+        let n = x
+        t = t + n
+      }
+      return t""")),
+    ("issue 3985: a compare-and-set bind used inside its own if",
+     _SCOPE_3985.format(body="""\
+      if (ok) {
+        let fresh = effect ledger.insert_if_absent("k", 2) undo ledger.remove("k")
+        return fresh ? 1 : 0
+      }
+      return 0""")),
+    ("issue 3985: a spawn handle used inside its own if",
+     _SPAWN_3985.format(body="""\
+      if (ok) {
+        let w = effect spawn Worker with { } undo w.dispose()
+        emit w.task.go()
+      }
+      return 0""")),
+    # issue #4002: scripts the lifecycle model must NOT refuse. A defaulted
+    # config field left out, a reload after `unload` and after `abort`, and a
+    # key called while its provider is loaded, across two tests.
+    ("issue 4002: a lifecycle script that reloads a component", """
+service Counter { emission[mem] fn bump(by: Int) -> Int }
+component Box provides counter: Counter {
+  config { start: Int = 3, label: Str = "a" }
+  provide counter { fn bump(by) { return by } }
+}
+lifecycle test "t" {
+  load Box
+  unload Box
+  load Box with { label: "b" }
+  let x = call counter.bump(1)
+  assert x == 1
+  abort
+  load Box with { start: 2, label: "c" }
+  call counter.bump(2)
+  unload Box
+  assert no_residue
+}
+"""),
+    ("issue 4002: two lifecycle scripts over two components", """
+service Kv { fn get(k: Str) -> Str }
+service Front { fn ask(k: Str) -> Str }
+component Store provides kv: Kv {
+  provide kv { fn get(k) { return k } }
+}
+component Face requires kv: Kv provides front: Front {
+  provide front { fn ask(k) { return kv.get(k) } }
+}
+lifecycle test "a" {
+  load Store
+  load Face
+  let r = call front.ask("x")
+  let s = call kv.get("y")
+  assert r == "x" && s == "y"
+  unload Face
+  unload Store
+}
+lifecycle test "b" {
+  load Store
+  advance 5s
+  call kv.get("z")
+}
+"""),
+    # issue #4000: what the acquire-call rule must NOT refuse. The value read
+    # in a test body (tests keep no value rule), and a parameter that shadows
+    # the extern in a fn body.
+    ("issue 4000: an acquire extern read as a value in a test body",
+     _ACQ_4000 + """
+test "t" {
+  let f = open_h
+  assert 1 == 1
+}
+"""),
+    ("issue 4000: a parameter named like an acquire extern shadows it",
+     _ACQ_4000 + """
+fn user(open_h: Int) -> Int {
+  return open_h
+}
+"""),
     # issue #3479: a parameter / `let` / arrow parameter named like a `deferred`
     # extern is that binding, not a read of the extern — admitted on both
     # engines (the reference's `bound` test, now ported to the gate's dfr walk).
@@ -2146,6 +2333,131 @@ fn k() -> Int {
   return 0
 }
 """, "G4"),
+    # ---- issue #4000: an `acquire` extern called in a fn or test body -------
+    # The declared `undo` is registered by a teardown accumulator that a fn or
+    # test body does not have, so the reference refuses the call (G4). The gate
+    # ported only the `deferred` arm of that walk and admitted every one of
+    # these. The last three pin what the same walk did not read: an `assert`
+    # condition, and a `test` written right after another one.
+    ("issue 4000: an acquire extern called in a test body", _ACQ_4000 + """
+test "t" {
+  let h = open_h("x")
+  assert h.fd == 1
+}
+""", "G4"),
+    ("issue 4000: an acquire extern called under an if in a test body",
+     _ACQ_4000 + """
+test "t" {
+  if (1 == 1) {
+    let h = open_h("x")
+    assert h.fd == 1
+  }
+}
+""", "G4"),
+    ("issue 4000: an acquire extern called inside an arrow in a test body",
+     _ACQ_4000 + """
+test "t" {
+  let f = (p: Str) => open_h(p)
+  assert 1 == 1
+}
+""", "G4"),
+    ("issue 4000: an acquire extern called in a fn body", _ACQ_4000 + """
+fn user() -> Int {
+  let h = open_h("x")
+  return h.fd
+}
+""", "G4"),
+    ("issue 4000: an acquire extern called in an assert condition",
+     _ACQ_4000 + """
+test "t" {
+  assert open_h("x").fd == 1
+}
+""", "G4"),
+    ("issue 4000: an acquire extern called in the second of two tests",
+     _ACQ_4000 + """
+test "one" { assert 1 == 1 }
+test "two" {
+  let h = open_h("x")
+  assert h.fd == 1
+}
+""", "G4"),
+    ("issue 4000: a deferred extern called in the second of two tests", """
+extern emission deferred fn deliver(sink: Str, msg: Str) = @py { return }
+test "one" { assert 1 == 1 }
+test "two" { deliver("a", "b") }
+""", "G4"),
+    # ---- issue #4010: a subscribe head that names no stream ------------------
+    ("issue 4010: subscribe on an undeclared name",
+     _SUB_4010.format(head="nope"), "G1"),
+    # ---- issue #3985: block scope in a provide method -----------------------
+    # The gate resolved a bare name against every binding of the method body,
+    # so a name bound inside an `if` arm stayed visible after the arm. The
+    # reference resolves against the bindings in scope at the read (G1). One
+    # row per binding form the issue names, then the neighbouring shapes.
+    ("issue 3985: a plain let read after its if", _SCOPE_3985.format(body="""\
+      if (ok) {
+        let n = 1
+      }
+      return n"""), "G1"),
+    ("issue 3985: a compare-and-set bind read after its if",
+     _SCOPE_3985.format(body="""\
+      if (ok) {
+        let n = effect ledger.insert_if_absent("k", 2) undo ledger.remove("k")
+      }
+      return n ? 1 : 0"""), "G1"),
+    ("issue 3985: a spawn handle used after its if",
+     _SPAWN_3985.format(body="""\
+      if (ok) {
+        let w = effect spawn Worker with { } undo w.dispose()
+      }
+      emit w.task.go()
+      return 0"""), "G1"),
+    ("issue 3985: a let in the then arm read in the else arm",
+     _SCOPE_3985.format(body="""\
+      if (ok) {
+        let n = 1
+      } else {
+        return n
+      }
+      return 0"""), "G1"),
+    ("issue 3985: a let in a while body read after the loop",
+     _SCOPE_3985.format(body="""\
+      var i = 0
+      while (i < 1) {
+        let n = 1
+        i += 1
+      }
+      return n"""), "G1"),
+    ("issue 3985: a let in a nested if read in the outer arm",
+     _SCOPE_3985.format(body="""\
+      if (ok) {
+        if (ok) {
+          let n = 1
+        }
+        return n
+      }
+      return 0"""), "G1"),
+    ("issue 3985: a name read ahead of its own let", _SCOPE_3985.format(body="""\
+      let m = n
+      let n = 1
+      return m"""), "G1"),
+    ("issue 3985: a let read as a call argument after its if",
+     _SCOPE_3985.format(body="""\
+      if (ok) {
+        let n = 1
+      }
+      return [n].length"""), "G1"),
+    # ---- issue #4002: the type of a lifecycle `load` config value ------------
+    ("issue 4002: a config value of the wrong type in a lifecycle load", """
+service Counter { emission[mem] fn bump(by: Int) -> Int }
+component Box provides counter: Counter {
+  config { start: Int }
+  provide counter { fn bump(by) { return by } }
+}
+lifecycle test "t" {
+  load Box with { start: "s" }
+}
+""", "T1"),
     # ---- issue #1728: an unbound realm placeholder ---------------------------
     # The reference binds `realm(?<name>)` before lowering and refuses an
     # unbound one by name; the gate takes no bindings, so it refuses every one,
@@ -4944,6 +5256,16 @@ PARSE_REFUSED_PROGRAMS = [
     ("issue 2396: a return arrow with no type", "fn f() -> { }"),
     ("issue 2469: a config field type that is a structural record",
      "component C { config { h: { a: List[{ c: Int, b: (Str) -> Str }] } } }"),
+    ("issue 4002: a var binding in a lifecycle test", """
+service Counter { emission[mem] fn bump(by: Int) -> Int }
+component Box provides counter: Counter {
+  provide counter { fn bump(by) { return by } }
+}
+lifecycle test "t" {
+  load Box
+  var x = call counter.bump(1)
+}
+"""),
 ]
 
 
@@ -4972,6 +5294,34 @@ def _bounded(seconds: int):
         signal.signal(signal.SIGALRM, old)
 
 
+# Issue #4010: the fan-in's own grammar. An operand is one bare word or a
+# nested `merge`, and there are exactly two (parser.py `_stream_merge`). The
+# gate answered G1 for the required stream the head names; it now answers the
+# reference's own sentence.
+PARSE_REFUSED_PROGRAMS += [
+    ("issue 4010: merge of one stream",
+     _SUB_4010.format(head="merge(feed)")),
+    ("issue 4010: merge of three streams",
+     _SUB_4010.format(head="merge(feed, other, third)")),
+    ("issue 4010: nested merge of one stream",
+     _SUB_4010.format(head="merge(feed, merge(other))")),
+    ("issue 4010: merge of three with an undeclared operand",
+     _SUB_4010.format(head="merge(feed, nope, other)")),
+    ("issue 4010: merge of no stream",
+     _SUB_4010.format(head="merge()")),
+    ("issue 4010: stage on the second merge operand",
+     _SUB_4010.format(head="merge(feed, other.take(2))")),
+    ("issue 4010: stage on the first merge operand",
+     _SUB_4010.format(head="merge(feed.take(2), other)")),
+    ("issue 4010: stage on both merge operands",
+     _SUB_4010.format(head="merge(feed.take(2), other.take(2))")),
+    ("issue 4010: merge operands with no comma",
+     _SUB_4010.format(head="merge(feed other)")),
+    ("issue 4010: merge left open",
+     _SUB_4010.format(head="merge(feed, other")),
+]
+
+
 @pytest.mark.parametrize("case", PARSE_REFUSED_PROGRAMS,
                          ids=[n for n, _ in PARSE_REFUSED_PROGRAMS])
 def test_parse_refused_programs_agree(admit, case):
@@ -4981,6 +5331,441 @@ def test_parse_refused_programs_agree(admit, case):
         f"corpus bug: the reference does not refuse {name} at parse time"
     with _bounded(20):
         assert admit(src) == "BAD|" + ref_msg
+
+# Issue #4002: the lifecycle script model. A `lifecycle test` body is a
+# straight-line script, so the reference tracks which components are loaded and
+# which keys are provided at each step, and checks `load C with { ... }` against
+# C's `config`. The gate stepped over the body whole and admitted every row
+# below. The reference's sentences carry no code (`_classify` files them as
+# "OUT:<message>"), and the gate tags them TEST, the tag its duplicate-test
+# refusal uses, so the message is what is compared. The one coded row, the type
+# of a config value (T1), is in REJECTED_PROGRAMS.
+_LC_4002 = """service Counter {{ emission[mem] fn bump(by: Int) -> Int }}
+component Box provides counter: Counter {{
+  config {{ start: Int }}
+  provide counter {{ fn bump(by) {{ return by }} }}
+}}
+lifecycle test "t" {{
+{body}
+}}
+"""
+
+_LC_4002_LOAD = "  load Box with { start: 1 }\n"
+
+_LIFECYCLE_MODEL_CASES = [
+    ("load of an unknown component", "  load Nope"),
+    ("load of a loaded component", _LC_4002_LOAD + _LC_4002_LOAD),
+    ("unload with nothing loaded", "  unload Box"),
+    ("unload of an unknown component", "  unload Nope"),
+    ("unload twice", _LC_4002_LOAD + "  unload Box\n  unload Box"),
+    ("call before its provider is loaded",
+     "  call counter.bump(1)\n" + _LC_4002_LOAD),
+    ("call after its provider is unloaded",
+     _LC_4002_LOAD + "  unload Box\n  call counter.bump(1)"),
+    ("call through an unknown key", _LC_4002_LOAD + "  call nokey.bump(1)"),
+    ("abort with nothing loaded", "  abort"),
+    ("abort twice", _LC_4002_LOAD + "  abort\n  abort"),
+    ("call after an abort", _LC_4002_LOAD + "  abort\n  call counter.bump(1)"),
+    ("a config field the component does not declare",
+     "  load Box with { start: 1, zz: 2 }"),
+    ("a config field given twice", "  load Box with { start: 1, start: 2 }"),
+    ("load without a required config field", "  load Box"),
+    ("call of an operation the service does not declare",
+     _LC_4002_LOAD + "  call counter.nope(1)"),
+    ("call with the wrong argument count",
+     _LC_4002_LOAD + "  call counter.bump(1, 2)"),
+    ("a call binding declared twice",
+     _LC_4002_LOAD + "  let x = call counter.bump(1)\n"
+     "  let x = call counter.bump(2)"),
+    ("an assertion that names nothing in the test", _LC_4002_LOAD + "  assert zz"),
+]
+
+
+@pytest.mark.parametrize("oneline", [False, True], ids=["multiline", "oneline"])
+@pytest.mark.parametrize("case", _LIFECYCLE_MODEL_CASES,
+                         ids=[n for n, _ in _LIFECYCLE_MODEL_CASES])
+def test_lifecycle_script_refusals_agree(admit, case, oneline):
+    name, body = case
+    src = _LC_4002.format(body=body)
+    if oneline:
+        src = _oneline(src)
+    ref_tag, ref_msg = _ref(src)
+    assert ref_tag == "OUT:" + ref_msg, \
+        f"corpus bug: the reference verdict for {name} is {ref_tag!r}"
+    assert admit(src) == "TEST|" + ref_msg
+
+
+def test_lifecycle_script_model_decides_nothing_under_a_use_declaration(admit):
+    """A `use` can import the component a script loads, so a text carrying one
+    has no knowable component set and the model raises no objection (the same
+    boundary the service-existence rule keeps)."""
+    src = 'use "./box.rvl" { Box }\nlifecycle test "t" {\n  load Box\n}\n'
+    ref_tag, ref_msg = _ref(src)
+    assert ref_tag.startswith("OUT:") and "`modules=`" in ref_msg
+    assert admit(src) == ""
+
+
+# Issue #4010, rule 3.1: a required stream is consumed once, by one
+# subscription, one fan-in or one `on <Event> as <x>` handler. The reference's
+# sentences carry the `lifecycle` code, which `_classify` files as
+# "OUT:<message>"; the gate tags them LIFECYCLE and the message is compared.
+# The last field is False for a body that names a required stream as a bare
+# source: the gate refuses that head first (G1), so only the direction is held.
+_SUB_4010_TWICE = "`merge` refuses the same stream source twice"
+_SUB_4010_AGAIN = " is already subscribed"
+
+_SUB_4010_ONCE_CASES = [
+    ("two staged subscriptions to one stream",
+     "  let a = subscribe feed.take(2) undo a.close()\n"
+     "  let b = subscribe feed.take(3) undo b.close()",
+     "`feed`" + _SUB_4010_AGAIN, True),
+    ("a handler, then a staged subscription to its stream",
+     "  on Pay as q { emit sink.write(q.id) }\n"
+     "  let a = subscribe pays.take(1) undo a.close()",
+     "`pays`" + _SUB_4010_AGAIN, True),
+    ("a staged subscription, then a handler on its stream",
+     "  let a = subscribe pays.take(1) undo a.close()\n"
+     "  on Pay as q { emit sink.write(q.id) }",
+     "`pays`" + _SUB_4010_AGAIN, True),
+    ("two handlers on one stream",
+     "  on Pay as q { emit sink.write(q.id) }\n"
+     "  on Pay as r { emit sink.write(r.id) }", "`pays`" + _SUB_4010_AGAIN, True),
+    ("merge of a stream with itself",
+     "  let a = subscribe merge(feed, feed) undo a.close()", _SUB_4010_TWICE, False),
+    ("merge of a stream with itself, staged",
+     "  let a = subscribe merge(feed, feed).take(1) undo a.close()",
+     _SUB_4010_TWICE, False),
+    ("nested merge reaching a stream twice",
+     "  let a = subscribe merge(feed, merge(feed, other)) undo a.close()",
+     _SUB_4010_TWICE, False),
+    ("two nested merges reaching a stream twice",
+     "  let a = subscribe merge(merge(feed, other), merge(pays, feed)) undo a.close()",
+     _SUB_4010_TWICE, False),
+    ("two subscriptions to one stream",
+     "  let a = subscribe feed undo a.close()\n"
+     "  let b = subscribe feed undo b.close()", "`feed`" + _SUB_4010_AGAIN, False),
+    ("a subscription, then a merge over the same stream",
+     "  let a = subscribe feed undo a.close()\n"
+     "  let b = subscribe merge(other, feed) undo b.close()",
+     "`feed`" + _SUB_4010_AGAIN, False),
+    ("a merge, then a subscription to one of its streams",
+     "  let a = subscribe merge(feed, other) undo a.close()\n"
+     "  let b = subscribe other undo b.close()", "`other`" + _SUB_4010_AGAIN, False),
+    ("a staged subscription, then a second one",
+     "  let a = subscribe feed.take(2) undo a.close()\n"
+     "  let b = subscribe feed undo b.close()", "`feed`" + _SUB_4010_AGAIN, False),
+    ("a subscription, then a staged one",
+     "  let a = subscribe feed undo a.close()\n"
+     "  let b = subscribe feed.take(2) undo b.close()", "`feed`" + _SUB_4010_AGAIN, False),
+    ("a handler, then a subscription to its stream",
+     "  on Pay as q { emit sink.write(q.id) }\n"
+     "  let a = subscribe pays undo a.close()", "`pays`" + _SUB_4010_AGAIN, False),
+    ("a subscription, then a handler on its stream",
+     "  let a = subscribe pays undo a.close()\n"
+     "  on Pay as q { emit sink.write(q.id) }", "`pays`" + _SUB_4010_AGAIN, False),
+]
+
+
+@pytest.mark.parametrize("oneline", [False, True], ids=["multiline", "oneline"])
+@pytest.mark.parametrize("case", _SUB_4010_ONCE_CASES,
+                         ids=[n for n, _, _, _ in _SUB_4010_ONCE_CASES])
+def test_required_stream_is_consumed_once(admit, case, oneline):
+    name, body, marker, exact = case
+    src = _SUB_4010_BODY.format(body=body)
+    if oneline:
+        src = _oneline(src)
+    ref_tag, ref_msg = _ref(src)
+    assert ref_tag == "OUT:" + ref_msg and marker in ref_msg, \
+        f"corpus bug: the reference verdict for {name} is {ref_tag!r}"
+    if exact:
+        assert admit(src) == "LIFECYCLE|" + ref_msg
+    else:
+        assert admit(src) != ""
+
+
+# Issue #4010: the known false refusals. The reference admits a required
+# stream named as a bare source, alone or as an operand of `merge`; the gate
+# resolves the name as a plain value and answers G1.
+_SUB_4010_BARE_REASON = "#4010: the gate refuses a Stream[T] requirement as a bare source"
+
+_SUB_4010_BARE_CASES = [
+    ("subscribe on a required stream",
+     _SUB_4010.format(head="feed")),
+    ("subscribe on a merge of two required streams",
+     _SUB_4010.format(head="merge(feed, other)")),
+    ("subscribe on a nested merge with a stage",
+     _SUB_4010.format(head="merge(merge(feed, other), third).take(3)")),
+    ("an annotated subscription written over two lines",
+     _SUB_4010_BODY.format(body=(
+         "  let a: Stream[Ord, Active] = subscribe feed\n"
+         "    undo a.close()\n"
+         "  every o in a { fail \"stop\" }"))),
+    ("two subscriptions, one required stream each",
+     _SUB_4010_BODY.format(body=(
+         "  let a = subscribe feed undo a.close()\n"
+         "  let b = subscribe other.take(2) undo b.close()\n"
+         "  every o in a { emit sink.write(o.id) }\n"
+         "  every p in b { emit sink.write(p.id) }"))),
+    ("a handler on one required stream, a subscription on another",
+     _SUB_4010_BODY.format(body=(
+         "  on Pay as q { emit sink.write(q.id) }\n"
+         "  let a = subscribe merge(feed, other) undo a.close()\n"
+         "  every o in a { emit sink.write(o.id) }"))),
+    ("a required stream beside a service named Stream",
+     """event Ord(key: id) { id: Str, n: Int }
+service Stream { emission fn write(v: Str) -> Int }
+service Sink { emission fn write(v: Str) -> Int }
+component C requires feed: Stream[Ord], sink: Sink {
+  let sub = subscribe feed undo sub.close()
+  every o in sub { emit sink.write(o.id) }
+}
+"""),
+]
+
+
+@pytest.mark.parametrize("case", _SUB_4010_BARE_CASES,
+                         ids=[n for n, _ in _SUB_4010_BARE_CASES])
+def test_required_stream_bare_source_reference_admits(case):
+    name, src = case
+    assert _ref(src) == ("", ""), f"corpus bug: the reference refuses {name}"
+    assert _ref(_oneline(src)) == ("", ""), f"corpus bug: the reference refuses {name}"
+
+
+@pytest.mark.xfail(strict=True, reason=_SUB_4010_BARE_REASON)
+@pytest.mark.parametrize("oneline", [False, True], ids=["multiline", "oneline"])
+@pytest.mark.parametrize("case", _SUB_4010_BARE_CASES,
+                         ids=[n for n, _ in _SUB_4010_BARE_CASES])
+def test_required_stream_bare_source_is_admitted(admit, case, oneline):
+    name, src = case
+    assert admit(_oneline(src) if oneline else src) == ""
+
+
+# Issue #4010: where a required stream is NOT a source. The reference refuses
+# each of these with a sentence of its own that carries no code; the gate
+# answers G1 (G4 in a provide method). What is held here is the direction:
+# neither admits.
+_SUB_4010_MISUSE_CASES = [
+    ("a merge with an undeclared operand",
+     _SUB_4010.format(head="merge(feed, nope)")),
+    ("a service named Stream, required without an element",
+     _SUB_4010_SVC.format(reqs="feed: Stream", head="feed")),
+    ("a service named Stream, merged with a required stream",
+     _SUB_4010_SVC.format(reqs="feed: Stream, other: Stream[Ord]",
+                          head="merge(feed, other)")),
+    ("a required service as a head",
+     _SUB_4010.format(head="sink")),
+    ("a required service as a merge operand",
+     _SUB_4010.format(head="merge(feed, sink)")),
+    ("a parenthesised head",
+     _SUB_4010.format(head="(feed)")),
+    ("a parenthesised merge operand",
+     _SUB_4010.format(head="merge(feed, (other))")),
+    ("a merge operand that is no stream",
+     _SUB_4010.format(head="merge(feed, 3)")),
+    ("a required stream as a stage argument",
+     _SUB_4010.format(head="merge(feed, other).take(third)")),
+    ("a subscription written as an effect",
+     _SUB_4010_BODY.format(body="  let a = effect subscribe feed undo a.close()")),
+    ("a subscription inside a guard",
+     _SUB_4010_BODY.format(body=(
+         "  if (true) {\n"
+         "    let a = subscribe feed undo a.close()\n"
+         "  }"))),
+    ("a subscription inside an iteration body",
+     _SUB_4010_BODY.format(body=(
+         "  let a = subscribe other undo a.close()\n"
+         "  every o in a {\n"
+         "    let b = subscribe feed undo b.close()\n"
+         "    emit sink.write(o.id)\n"
+         "  }"))),
+    ("a subscription inside a timer body",
+     _SUB_4010_BODY.format(body=(
+         "  every 5s {\n"
+         "    let b = subscribe feed undo b.close()\n"
+         "  }"))),
+    ("a subscription inside a provide method",
+     """event Ord(key: id) { id: Str, n: Int }
+service Api { fn go() -> Int }
+component C requires feed: Stream[Ord] provides api: Api {
+  provide api {
+    fn go() -> Int {
+      let a = subscribe feed undo a.close()
+      return 1
+    }
+  }
+}
+"""),
+]
+
+
+_SUB_4010_MISUSE_CASES += [
+    ("an emit on an operation that is no emission",
+     """event Ord(key: id) { id: Str, n: Int }
+service Sink { fn read() -> Int }
+component C requires feed: Stream[Ord], sink: Sink {
+  let a = subscribe feed undo a.close()
+  emit sink.read()
+}
+"""),
+    ("a handler on an alias of the event",
+     """event Ord(key: id) { id: Str, n: Int }
+type P = Ord
+service Sink { emission fn write(v: Str) -> Int }
+component C requires feed: Stream[Ord], p2: Stream[P], sink: Sink {
+  let a = subscribe feed undo a.close()
+  on P as q { emit sink.write(q.id) }
+}
+"""),
+    ("a stream requirement with two elements",
+     """event Ord(key: id) { id: Str, n: Int }
+component C requires feed: Stream[Ord, Ord] {
+  let a = subscribe feed undo a.close()
+}
+"""),
+    ("a stream requirement declared twice",
+     """event Ord(key: id) { id: Str, n: Int }
+component C requires feed: Stream[Ord], feed: Stream[Ord] {
+  let a = subscribe feed undo a.close()
+}
+"""),
+]
+
+
+@pytest.mark.parametrize("oneline", [False, True], ids=["multiline", "oneline"])
+@pytest.mark.parametrize("case", _SUB_4010_MISUSE_CASES,
+                         ids=[n for n, _ in _SUB_4010_MISUSE_CASES])
+def test_required_stream_outside_a_source_is_refused(admit, case, oneline):
+    name, src = case
+    if oneline:
+        src = _oneline(src)
+    ref_tag, _ = _ref(src)
+    assert ref_tag != "", f"corpus bug: the reference admits {name}"
+    assert admit(src) != ""
+
+
+# Issue #4010: a subscription to a required stream beside one thing the
+# reference refuses. The gate answers G1 for the bare source; what is held is
+# that neither admits, so a later rule that reads the source as a stream has
+# to check each of these first.
+_SUB_4010_EVERY = "\n  every o in a { emit sink.write(o.id) }"
+
+_SUB_4010_CLOSED_CASES = [
+    ("a second subscription after a semicolon",
+     "  let a = subscribe merge(feed, other) undo a.close();"
+     " let b = subscribe feed undo b.close()" + _SUB_4010_EVERY),
+    ("a subscription after a semicolon on a later line",
+     "  let a = subscribe feed undo a.close()" + _SUB_4010_EVERY +
+     "\n  emit sink.write(\"x\"); let b = subscribe feed undo b.close()"),
+    ("a statement the body grammar refuses",
+     "  let a = subscribe feed undo a.close()" + _SUB_4010_EVERY + "\n  break"),
+    ("a return in the activation body",
+     "  let a = subscribe feed undo a.close()" + _SUB_4010_EVERY + "\n  return 1"),
+    ("an unbound subscription beside a bound one",
+     "  let a = subscribe feed undo a.close()" + _SUB_4010_EVERY +
+     "\n  subscribe other undo other.close()"),
+    ("a second subscription inside a match arm",
+     "  let a = subscribe feed undo a.close()" + _SUB_4010_EVERY +
+     "\n  let x = match 1 {\n    1 => { let b = subscribe feed undo b.close()\n"
+     "           2 },\n    _ => 3,\n  }"),
+    ("a subscription with no undo",
+     "  let a = subscribe feed" + _SUB_4010_EVERY),
+    ("an undo that closes another stream",
+     "  let a = subscribe feed undo other.close()" + _SUB_4010_EVERY),
+    ("an undo that reaches next",
+     "  let a = subscribe feed undo a.next()" + _SUB_4010_EVERY),
+    ("an unknown policy",
+     "  let a = subscribe feed policy bogus undo a.close()" + _SUB_4010_EVERY),
+    ("a take of zero on a merge",
+     "  let a = subscribe merge(feed, other).take(0) undo a.close()" + _SUB_4010_EVERY),
+    ("an unknown combinator on a merge",
+     "  let a = subscribe merge(feed, other).bogus(1) undo a.close()" + _SUB_4010_EVERY),
+    ("a malformed replay",
+     "  let a = subscribe feed replay(cursor: nope) undo a.close()" + _SUB_4010_EVERY),
+    ("a drain with no block policy",
+     "  let a = subscribe feed drain 5s undo a.close()" + _SUB_4010_EVERY),
+    ("a local named like a requirement, merged with a required stream",
+     "  let other = effect Stream.source() undo other.close()\n"
+     "  let a = subscribe merge(feed, other) undo a.close()" + _SUB_4010_EVERY),
+    ("an iteration over no subscription",
+     "  let a = subscribe feed undo a.close()\n"
+     "  every o in nosub { emit sink.write(o.id) }"),
+    ("a subscription iterated twice",
+     "  let a = subscribe feed undo a.close()" + _SUB_4010_EVERY +
+     "\n  every p in a { emit sink.write(p.id) }"),
+    ("two subscriptions bound to one name",
+     "  let a = subscribe feed undo a.close()\n"
+     "  let a = subscribe other undo a.close()" + _SUB_4010_EVERY),
+    ("a handler whose event two requirements carry",
+     "  let a = subscribe pays undo a.close()\n"
+     "  on Ord as q { emit sink.write(q.id) }"),
+    ("a required stream read as a value",
+     "  let a = subscribe feed undo a.close()\n  fail feed"),
+    ("a required stream called as a service",
+     "  let a = subscribe feed undo a.close()\n  emit feed.write(\"x\")"),
+    ("a required stream acquired as a resource",
+     "  let a = subscribe feed undo a.close()\n"
+     "  let h = effect feed.open() undo feed.close()"),
+    ("an empty annotation",
+     "  let a: = subscribe feed undo a.close()" + _SUB_4010_EVERY),
+    ("a subscription to a subscription",
+     "  let a = subscribe feed undo a.close()\n"
+     "  let b = subscribe a undo b.close()"),
+    ("a merge over a subscription",
+     "  let a = subscribe feed undo a.close()\n"
+     "  let b = subscribe merge(other, a) undo b.close()"),
+    ("an empty iteration body",
+     "  let a = subscribe feed undo a.close()\n  every o in a { }"),
+    ("a subscription closed as a step",
+     "  let a = subscribe feed undo a.close()\n  emit a.close()"),
+    ("an iteration binding named like its subscription",
+     "  let a = subscribe feed undo a.close()\n"
+     "  every a in a { emit sink.write(a.id) }"),
+    ("a handler reading a field its event does not have",
+     "  let a = subscribe feed undo a.close()\n"
+     "  on Pay as q { emit sink.write(q.nope) }"),
+    ("a step in a guard beside the subscription",
+     "  let a = subscribe feed undo a.close()\n"
+     "  if (true) { emit sink.write(\"x\") }"),
+]
+
+
+@pytest.mark.parametrize("oneline", [False, True], ids=["multiline", "oneline"])
+@pytest.mark.parametrize("case", _SUB_4010_CLOSED_CASES,
+                         ids=[n for n, _ in _SUB_4010_CLOSED_CASES])
+def test_required_stream_source_fails_closed(admit, case, oneline):
+    name, body = case
+    src = _SUB_4010_BODY.format(body=body)
+    if oneline:
+        src = _oneline(src)
+    ref_tag, _ = _ref(src)
+    assert ref_tag != "", f"corpus bug: the reference admits {name}"
+    assert admit(src) != ""
+
+
+# Issue #4010: a subscription to a required stream written on its own lines
+# between the parentheses of a condition. The reference refuses the condition
+# at parse time; the gate answers G1 for the bare source.
+_SUB_4010_CONDITION_CASES = [
+    ("a subscription inside a condition",
+     "  if (\n  let a = subscribe feed undo a.close()\n  true) { fail \"x\" }"),
+    ("a subscription and its iteration inside a condition",
+     "  if (\n  let a = subscribe feed undo a.close()" + _SUB_4010_EVERY +
+     "\n  true) { fail \"x\" }"),
+    ("a subscription and a handler inside a condition",
+     "  if (\n  let a = subscribe feed undo a.close()\n"
+     "  on Pay as q { emit sink.write(q.id) }\n  true) { fail \"x\" }"),
+]
+
+
+@pytest.mark.parametrize("case", _SUB_4010_CONDITION_CASES,
+                         ids=[n for n, _ in _SUB_4010_CONDITION_CASES])
+def test_required_stream_source_inside_a_condition_is_refused(admit, case):
+    name, body = case
+    src = _SUB_4010_BODY.format(body=body)
+    ref_tag, _ = _ref(src)
+    assert ref_tag != "", f"corpus bug: the reference admits {name}"
+    assert admit(src) != ""
+
 
 # #3401, #3446: the reference has no `_lower_pure_expr` arm for an `emit`, so a
 # module fn holding one in a brace body is refused. The gate used to read the
