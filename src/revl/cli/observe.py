@@ -123,6 +123,61 @@ def _run_why(args) -> int:
     return 0
 
 
+def _dash_watch_refresh(args, board, load_json):
+    """Re-read the dash's file inputs when they changed, for `--watch`.
+
+    Each input is re-read only when its (mtime, size) moved since the last
+    read, so an idle tick costs one `stat` per input and no parse; a file
+    caught mid-write (unreadable or unparseable) keeps its previous value and
+    is retried on the next tick. Changed values are pushed into the board,
+    whose caches rebuild only on a real change (issue #4398, PERF-49). The
+    composition sources themselves are not recompiled here.
+    """
+    from .. import why_runtime  # noqa: PLC0415
+    from ..policy import PolicyError, load_policy  # noqa: PLC0415
+
+    readers = []
+    if args.trace:
+        readers.append(("trace", args.trace, why_runtime.read_trace))
+    if args.timeline:
+        readers.append(("timeline", args.timeline, load_json))
+    if args.live_state:
+        readers.append(("live_state", args.live_state, load_json))
+    if args.against:
+        readers.append(("prev_audit", args.against, load_json))
+    if args.policy:
+        readers.append(("policy", args.policy, load_policy))
+
+    stats = {}
+    for name, path, _read in readers:
+        try:
+            st = os.stat(path)
+            stats[name] = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stats[name] = None
+
+    def refresh() -> None:
+        changed = {}
+        for name, path, read in readers:
+            try:
+                st = os.stat(path)
+                stat = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                continue  # deleted for now: keep the last good value
+            if stats.get(name) == stat:
+                continue
+            try:
+                value = read(path)
+            except (OSError, ValueError, PolicyError):
+                continue  # mid-write: keep the old value, retry next tick
+            stats[name] = stat
+            changed[name] = value
+        if changed:
+            board.update(**changed)
+
+    return refresh
+
+
 def _run_dash(args) -> int:
     """`revl dash <files...>` — the supervisor's cockpit (item 63). A READ-ONLY
     live view: the dependency graph (realms, seams), the causal trace, and the
@@ -213,10 +268,16 @@ def _run_dash(args) -> int:
     color = (not args.no_color) and sys.stdout.isatty()
     if args.watch:
         import time  # noqa: PLC0415
+        refresh = _dash_watch_refresh(args, board, _load_json)
+        last = None
         try:
             while True:
-                sys.stdout.write("\033[2J\033[H" if color else "\n")
-                print(board.render(color=color), flush=True)
+                refresh()
+                frame = board.render(color=color)
+                if frame != last:
+                    sys.stdout.write("\033[2J\033[H" if color else "\n")
+                    print(frame, flush=True)
+                    last = frame
                 time.sleep(max(0.1, args.interval))
         except KeyboardInterrupt:
             return 0
