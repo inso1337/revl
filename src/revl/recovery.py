@@ -57,14 +57,24 @@ from .taint import REDACTED_SECRET
 
 def _has_redacted_arg(call: dict) -> bool:
     """Whether a durable named-call descriptor has an argument the recorder
-    redacted because the author declared it `Secret[T]` (item 256 Slice 3).
+    redacted because the author declared it `Secret[T]` (item 256 Slice 3): the
+    placeholder stands in a text, a list, a map key or value, or a record field.
 
     A redacted argument is not a value: re-issuing the call with the placeholder
     would address the WRONG referent (`World.key` is `receiver:args[0]`) and let
     recovery report a miss as a clean rollback. So it is refused and surfaced as
     residue instead — recovery loses the ability to re-issue THAT inverse, and
     says so, rather than pretending it ran."""
-    return any(arg == REDACTED_SECRET for arg in (call.get("args") or []))
+    todo = [call.get("args")]
+    while todo:
+        value = todo.pop()
+        if isinstance(value, dict):
+            todo += [*value, *value.values()]
+        elif isinstance(value, (list, tuple)):
+            todo += value
+        elif isinstance(value, str) and REDACTED_SECRET in value:
+            return True
+    return False
 
 
 class RecoveryError(RuntimeError):
