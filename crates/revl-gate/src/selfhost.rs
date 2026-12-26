@@ -1375,6 +1375,13 @@ pub struct Scan {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct QScan {
+    j: i64,
+    out: String,
+    bad: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BinN {
     op: String,
     l: Expr,
@@ -22386,7 +22393,7 @@ fn tb_gen(t: &str, prop: &str, env: &[Bind], al: std::collections::HashMap<Strin
             if contains__m2(rstack, &head) {
                 return tagged("TEST", &((((((String::from("prop test `").revl_concat(&prop)).revl_concat("`: record type `")).revl_concat(&head)).revl_concat("` contains itself (")).revl_concat(&(rstack.revl_push(head.clone())).revl_join(" -> "))).revl_concat(") and cannot be generated")));
             }
-            return tb_gen_each(&(rf.revl_split("\\n")), 0i64, prop, env, al, &(rstack.revl_push(head.clone())), vseen);
+            return tb_gen_each(&(rf.revl_split(&sc_nl())), 0i64, prop, env, al, &(rstack.revl_push(head.clone())), vseen);
         }
         let cs = tenv_get(env, &(String::from("cases ").revl_concat(&head)));
         if (cs != "") {
@@ -22421,7 +22428,7 @@ fn tb_gen_fields(h: &str, env: &[Bind]) -> String {
         }
         k = (k).checked_add(1i64).expect("revl: Int overflow");
     }
-    return out.revl_join("\\n");
+    return out.revl_join(&sc_nl());
 }
 
 fn tb_gen_each(fs: &[String], k: i64, prop: &str, env: &[Bind], al: std::collections::HashMap<String, String>, rstack: &[String], vseen: &[String]) -> String {
@@ -27153,6 +27160,9 @@ fn lex_dollar_scan(ts: &[Token]) -> Verd {
         let t = tkc(ts, i);
         if ((t.kind == "error") && (t.text == "plain string does not interpolate")) {
             return mk_verd(tagged("BAD", &((String::from("a plain `\"...\"` string does not interpolate ").revl_concat("— a complete `$")).revl_concat("{...}` in it is refused, not emitted literally (issue #3502)"))), t.line);
+        }
+        if ((t.kind == "error") && (t.text.revl_index_of("a plain string holds `") == 0i64)) {
+            return mk_verd(tagged("FALSE_ESCAPE", &t.text), t.line);
         }
         i = (i).checked_add(1i64).expect("revl: Int overflow");
     }
@@ -43311,10 +43321,11 @@ fn radix_value(digits: &str, base: i64) -> i64 {
     return v;
 }
 
-fn scan_quoted(source: &str, i: i64, q: i64, source_revl_cs: &[char]) -> Scan {
+fn scan_quoted(source: &str, i: i64, q: i64, source_revl_cs: &[char]) -> QScan {
     let mut j = i;
     let n = (source_revl_cs.len() as i64);
     let mut out = String::from("");
+    let mut bad = (0i64).checked_sub(1i64).expect("revl: Int overflow");
     while (j < n) {
         let cc = { source_revl_cs[(j) as usize] as u32 as i64 };
         if ((cc == 92i64) && ((j).checked_add(1i64).expect("revl: Int overflow") < n)) {
@@ -43323,6 +43334,9 @@ fn scan_quoted(source: &str, i: i64, q: i64, source_revl_cs: &[char]) -> Scan {
                 out.push_str(&({ source_revl_cs[((j).checked_add(1i64).expect("revl: Int overflow")) as usize].to_string() }));
                 j = (j).checked_add(2i64).expect("revl: Int overflow");
             } else {
+                if ((bad == (0i64).checked_sub(1i64).expect("revl: Int overflow")) && (((ncc == 110i64) || (ncc == 116i64)) || (ncc == 114i64))) {
+                    bad = j;
+                }
                 out.push_str(&({ source_revl_cs[(j) as usize].to_string() }));
                 j = (j).checked_add(1i64).expect("revl: Int overflow");
             }
@@ -43330,16 +43344,35 @@ fn scan_quoted(source: &str, i: i64, q: i64, source_revl_cs: &[char]) -> Scan {
             if (cc == q) {
                 let jj = j;
                 let text = out.clone();
-                return Scan { j: (jj).checked_add(1i64).expect("revl: Int overflow"), out: text, nl: 0i64 };
+                let at = bad;
+                return QScan { j: (jj).checked_add(1i64).expect("revl: Int overflow"), out: text, bad: at };
             }
             if (cc == 10i64) {
-                return Scan { j: (0i64).checked_sub(1i64).expect("revl: Int overflow"), out: String::from(""), nl: 0i64 };
+                return QScan { j: (0i64).checked_sub(1i64).expect("revl: Int overflow"), out: String::from(""), bad: (0i64).checked_sub(1i64).expect("revl: Int overflow") };
             }
             out.push_str(&({ source_revl_cs[(j) as usize].to_string() }));
             j = (j).checked_add(1i64).expect("revl: Int overflow");
         }
     }
-    return Scan { j: (0i64).checked_sub(1i64).expect("revl: Int overflow"), out: String::from(""), nl: 0i64 };
+    return QScan { j: (0i64).checked_sub(1i64).expect("revl: Int overflow"), out: String::from(""), bad: (0i64).checked_sub(1i64).expect("revl: Int overflow") };
+}
+
+fn false_escape_msg(source: &str, at: i64, source_revl_cs: &[char]) -> String {
+    let mut k = (at).checked_sub(1i64).expect("revl: Int overflow");
+    while ((k >= 0i64) && ({ source_revl_cs[(k.clone()) as usize] as u32 as i64 } != 10i64)) {
+        k = (k).checked_sub(1i64).expect("revl: Int overflow");
+    }
+    let letter = { source_revl_cs[((at).checked_add(1i64).expect("revl: Int overflow")) as usize].to_string() };
+    let mut meant = String::from("a line break");
+    let mut article = String::from("an");
+    if (letter == "t") {
+        meant = String::from("a tab");
+        article = String::from("a");
+    }
+    if (letter == "r") {
+        meant = String::from("a carriage return");
+    }
+    return ((((((((String::from("a plain string holds `\\").revl_concat(&letter)).revl_concat("` at column ")).revl_concat(&(((at).checked_sub(k).expect("revl: Int overflow"))).to_string())).revl_concat(", which is a backslash and ")).revl_concat(&article)).revl_concat(" `")).revl_concat(&letter)).revl_concat("`, not ")).revl_concat(&meant);
 }
 
 fn is_triple_at(source: &str, j: i64, source_revl_cs: &[char]) -> bool {
@@ -43776,6 +43809,9 @@ fn step(source: &str, i: i64, line: i64, source_revl_cs: &[char]) -> Step {
         if dollar_interp(&ss.out) {
             return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("plain string does not interpolate"), line: line } };
         }
+        if (ss.bad != (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
+            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: false_escape_msg(source, ss.bad, source_revl_cs), line: line } };
+        }
         return Step { i: ss.j, line: line, tok: Tok { kind: String::from("string"), text: ss.out.clone(), line: line } };
     }
     if (cc == 96i64) {
@@ -43797,6 +43833,9 @@ fn step(source: &str, i: i64, line: i64, source_revl_cs: &[char]) -> Step {
         }
         if dollar_interp(&sq.out) {
             return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("plain string does not interpolate"), line: line } };
+        }
+        if (sq.bad != (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
+            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: false_escape_msg(source, sq.bad, source_revl_cs), line: line } };
         }
         return Step { i: sq.j, line: line, tok: Tok { kind: String::from("string"), text: sq.out.clone(), line: line } };
     }
@@ -48450,8 +48489,10 @@ fn a_____escape_does_not_close_the_string__item_183_() {
 fn a______escape_yields_one_backslash__and_no_other_escape_is_processed() {
     let toks = lex_src(String::from("let a = \"a\\\\b\""));
     assert!(((toks)[(3i64) as usize].text == "a\\b"));
-    let raw = lex_src(String::from("let a = \"tab\\there\""));
-    assert!(((raw)[(3i64) as usize].text == "tab\\there"));
+    let raw = lex_src(String::from("let a = \"dig\\dit\""));
+    assert!(((raw)[(3i64) as usize].text == "dig\\dit"));
+    let tab = lex_src(String::from("let a = \"tab\\there\""));
+    assert!(((tab)[(3i64) as usize].kind == "error"));
 }
 
 #[test]

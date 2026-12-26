@@ -242,7 +242,8 @@ LITERAL_FORM_CASES = [
     "'a'", "'hello'", "''", "'a b c'",
     r"'it\'s'",       # \' escapes the closing quote
     r"'back\\slash'",  # \\ is a literal backslash
-    r"'not\nnewline'",  # \n is a literal backslash + n (no escape processing)
+    r"'not\\nnewline'",  # \\n is a literal backslash + n (`\n` is refused, #3434)
+    r'"\d+"',            # a backslash outside `n t r` stays verbatim
     "let s = 'x' + 'y'",
 ]
 
@@ -252,6 +253,29 @@ def test_selfhosted_lexer_literal_forms_match_reference(lex_src, src):
     got = _canon_emitted(lex_src(src))
     assert "error" not in {k for k, _, _ in got}, got
     assert got == _canon_reference(reference_lex(src, "literal_form_case.rvl"))
+
+
+# Issue #3434: a plain string holding `\n`, `\t` or `\r` is refused by the
+# reference lexer with the column of the backslash. The self-host lexer stops
+# at an `error` token whose text is the reference's message, byte for byte.
+FALSE_ESCAPE_CASES = [
+    r'let s = "a\nb"',
+    r"let s = 'a\tb'",
+    r'f("x", "a\rb")',
+    "// one\n  let s = \"ok\\\\n then \\n\"",
+    r'"\t\n"',
+]
+
+
+@pytest.mark.parametrize("src", FALSE_ESCAPE_CASES)
+def test_selfhosted_lexer_refuses_a_false_escape_like_the_reference(lex_src, src):
+    from revl.errors import RevlError
+    with pytest.raises(RevlError) as excinfo:
+        reference_lex(src, "false_escape_case.rvl")
+    assert excinfo.value.code == "FALSE_ESCAPE"
+    got = _canon_emitted(lex_src(src))
+    errors = [t for t in got if t[0] == "error"]
+    assert errors == [("error", excinfo.value.message, excinfo.value.line)], got
 
 
 # The Int32 bitwise operators (item 366): the two-char shifts `<<`/`>>` and the

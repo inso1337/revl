@@ -109,7 +109,7 @@ def test_single_quote_empty():
 def test_single_quote_escapes():
     assert _one_string(r"'it\'s'") == "it's"     # \' escapes the quote
     assert _one_string(r"'a\\b'") == "a\\b"        # \\ is one backslash
-    assert _one_string(r"'a\nb'") == "a\\nb"       # \n stays literal (no escape)
+    assert _one_string(r"'a\\nb'") == "a\\nb"      # \\n is a backslash and an n
 
 
 def test_single_quote_can_hold_double():

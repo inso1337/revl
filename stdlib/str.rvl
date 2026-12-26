@@ -386,7 +386,8 @@ fn ascii_printable() -> Str {
 // The tab, the newline and printable ASCII U+0020..U+007E are built in pure
 // revl; every other code point (CR, NUL and the other control characters,
 // and everything above U+007E) has no pure-revl spelling, because the source
-// reader folds a CR byte to LF and `"..."` carries no escapes, so it goes
+// reader folds a CR byte to LF and `"..."` has only the escapes `\"` and `\\`
+// (a `\r` there is refused), so it goes
 // through the per-tier `Int.to_char` primitive (issue #2285), which covers
 // EVERY scalar value - CR included, so `str_char(13).length() == 1` (issue
 // #3452).
