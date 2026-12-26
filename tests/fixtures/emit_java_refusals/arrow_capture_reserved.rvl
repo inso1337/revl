@@ -1,0 +1,8 @@
+// An arrow that captures a `var` whose name the emitted module's scaffolding
+// occupies.
+fn shifted(a: Int) -> Int {
+  var frame = 1
+  let add = (n: Int) => n + frame
+  frame = 2
+  return add(a)
+}
