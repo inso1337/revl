@@ -10,14 +10,14 @@ The verb set, in the order the parser declares it:
 
 <!-- docgen:cli-verbs begin -->
 ```text
-compile  explain  context  grammar  idiom  adapt  doctor  scaffold
-composition  layer  audit  goal  policy  simulate  diff  changelog
-update  version  migrate  contract  erase-report  retention-receipt
-receipts  plan  apply  undo  canary  promote  query  fmt  quarantine
-analyze  test  mcp  gen-types  docs  import  export  sourcemap  serve
-run  dev  recover  act  estop  slo  branch  compare  replay  why
-metrics  trace  profile  pool  attest  dash  repair  bundle  emit
-verify  deploy  deploy-admit  federation-apply  truc
+compile  explain  context  split  grammar  idiom  adapt  doctor
+scaffold  composition  layer  audit  goal  policy  simulate  diff
+changelog  update  version  migrate  contract  erase-report
+retention-receipt  receipts  plan  apply  undo  canary  promote  query
+fmt  quarantine  analyze  test  mcp  gen-types  docs  import  export
+sourcemap  serve  run  dev  recover  act  estop  slo  branch  compare
+replay  why  metrics  trace  profile  pool  attest  dash  repair  bundle
+emit  verify  deploy  deploy-admit  federation-apply  truc
 ```
 <!-- docgen:cli-verbs end -->
 
@@ -3282,6 +3282,12 @@ resolve only to loopback start, with a warning that any token is accepted.
 The ts,
 rust, go, java and wasm tiers have no validator body, so emitting a composition
 that composes `stdlib/auth.rvl` for them is refused at compile time.
+
+An address the face or the operator listener cannot bind (the port is in use or
+needs privileges, the host is not this machine's or does not resolve), and TLS
+files that cannot be loaded, are one `error:` line naming the address and port or
+the files, and exit 1. Nothing was served by then, so the composition is rolled
+back as after a failed activation: its undos and compensations run (issue #4184).
 
 - `FILES` (required).
 - One transport (mutually exclusive; required):

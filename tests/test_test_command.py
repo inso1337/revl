@@ -54,6 +54,40 @@ def test_default_backend_is_py(tmp_path):
     assert "FAIL fails" in result.stdout
 
 
+@pytest.mark.parametrize("body", [
+    "return false",
+    "return true",
+    "if (!chk(1, 2)) { return false }\n  return true",
+    "if (true) {\n    return false\n  }",
+])
+def test_test_body_returning_a_value_is_refused(tmp_path, body):
+    """A test fails only when an `assert` fails, so a value its body returned
+    was discarded and `return false` passed: such a body is refused, naming
+    `assert`."""
+    source = _write_rvl(
+        tmp_path, "x.rvl",
+        'fn chk(a: Int, b: Int) -> Bool { return a == b }\n'
+        'test "returns" {\n  ' + body + '\n}\n')
+    result = _cli(tmp_path, str(source))
+    assert result.returncode != 0, result.stdout
+    assert "PASS" not in result.stdout
+    assert "`assert`" in result.stdout + result.stderr, result.stdout + result.stderr
+
+def test_prop_test_body_returning_a_value_is_refused(tmp_path):
+    source = _write_rvl(
+        tmp_path, "x.rvl",
+        'prop test "p" (a: Int) {\n  assert a == a\n  return false\n}\n')
+    result = _cli(tmp_path, str(source))
+    assert result.returncode != 0, result.stdout
+    assert "`assert`" in result.stdout + result.stderr, result.stdout + result.stderr
+
+def test_test_body_bare_return_still_passes(tmp_path):
+    source = _write_rvl(
+        tmp_path, "x.rvl", 'test "early" {\n  assert true\n  return\n}\n')
+    result = _cli(tmp_path, str(source))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "[py] pass: 1 test(s) passed" in result.stdout
+
 @needs_wasmtime
 def test_backend_wasm_runs_tests(tmp_path):
     source = _write_rvl(
@@ -668,7 +702,7 @@ def test_summary_of_a_backend_that_emitted_nothing_still_states_collected(
     # matters most: tests were collected and none ran
     source = _write_rvl(tmp_path, "two.rvl",
                         'test "a" { assert true }\ntest "b" { assert true }\n')
-    ir = compile_source(source.read_text(), str(source))
+    ir = compile_source(source.read_text(encoding="utf-8"), str(source))
     monkeypatch.setattr(test_module._emitter("python"), "emit",
                         lambda _ir: "REVL_TESTS = []\n")
     verdict, line = test_module.run_py(ir)
