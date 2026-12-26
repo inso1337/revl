@@ -4582,6 +4582,23 @@ component C provides ops: Ops { provide ops { async fn invoke(x) {
   return f(x)
 } } }
 """, "A1"),
+    # ---- assert cond, msg: the message must be a Str (the PR's own feature) --
+    # The reference's `_assert_types` checks the message at compile time even
+    # though it is evaluated only on failure. The self-host gate's type walk
+    # (`fb_walk`) must refuse the same program with the same T1 wire, or the
+    # census's false-admission bucket is blind to the divergence.
+    ("a non-Str assert message in a test body", """
+fn code() -> Int { return 1 }
+test "non-str msg" {
+  assert code() == 0, 3
+}
+""", "T1"),
+    ("a non-Str assert message in a fn body", """
+fn f(x: Int) -> Int {
+  assert x > 0, 42
+  return x
+}
+""", "T1"),
 ]
 
 

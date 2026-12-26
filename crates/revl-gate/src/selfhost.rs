@@ -612,6 +612,7 @@ pub struct FbStep {
     value: Expr,
     declTy: String,
     op: String,
+    msg: Expr,
     then_: Vec<FbStep>,
     els: Vec<FbStep>,
     body: Vec<FbStep>,
@@ -21350,15 +21351,15 @@ fn ba_walk_arm(a: ArmN, env: &[Bind], ov: Vec<Bind>) -> String {
 }
 
 fn fb_step(kind: String, name: String, mutable: bool, line: i64, v: Expr) -> FbStep {
-    return fb_step7(kind, name, mutable, line, v, String::from(""), String::from(""));
+    return fb_step7(kind, name, mutable, line, v, String::from(""), String::from(""), Expr::NullLit);
 }
 
-fn fb_step7(kind: String, name: String, mutable: bool, line: i64, v: Expr, declTy: String, op: String) -> FbStep {
-    return FbStep { kind: kind, name: name, mutable: mutable, line: line, value: v, declTy: declTy, op: op, then_: vec![], els: vec![], body: vec![] };
+fn fb_step7(kind: String, name: String, mutable: bool, line: i64, v: Expr, declTy: String, op: String, msg: Expr) -> FbStep {
+    return FbStep { kind: kind, name: name, mutable: mutable, line: line, value: v, declTy: declTy, op: op, msg: msg, then_: vec![], els: vec![], body: vec![] };
 }
 
 fn fb_block(kind: String, name: String, line: i64, v: Expr, thenS: Vec<FbStep>, elseS: Vec<FbStep>, bodyS: Vec<FbStep>) -> FbStep {
-    return FbStep { kind: kind, name: name, mutable: false, line: line, value: v, declTy: String::from(""), op: String::from(""), then_: thenS, els: elseS, body: bodyS };
+    return FbStep { kind: kind, name: name, mutable: false, line: line, value: v, declTy: String::from(""), op: String::from(""), msg: Expr::NullLit, then_: thenS, els: elseS, body: bodyS };
 }
 
 fn fb_bail() -> FbStep {
@@ -21451,7 +21452,7 @@ fn fb_one(ts: Vec<Token>, i: i64, hi: i64, al: std::collections::HashMap<String,
             if (is_bad(r.e.clone()) || (r.i <= (pr.i).checked_add(2i64).expect("revl: Int overflow"))) {
                 return FbStepR { step: fb_bail(), i: hi };
             }
-            return FbStepR { step: fb_step7(String::from("letpat"), pr.names.revl_join(","), (t.text == "var"), t.line, r.e.clone(), String::from(""), String::from("")), i: hi };
+            return FbStepR { step: fb_step7(String::from("letpat"), pr.names.revl_join(","), (t.text == "var"), t.line, r.e.clone(), String::from(""), String::from(""), Expr::NullLit), i: hi };
         }
         if atk(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), "[") {
             return FbStepR { step: fb_bail(), i: hi };
@@ -21474,14 +21475,14 @@ fn fb_one(ts: Vec<Token>, i: i64, hi: i64, al: std::collections::HashMap<String,
             return FbStepR { step: fb_bail(), i: hi };
         }
         let ve = expr_at(ts.clone(), (j).checked_add(1i64).expect("revl: Int overflow"));
-        return FbStepR { step: fb_step7(String::from("let"), name, (t.text == "var"), t.line, ve.e, dty, String::from("")), i: r.i };
+        return FbStepR { step: fb_step7(String::from("let"), name, (t.text == "var"), t.line, ve.e, dty, String::from(""), Expr::NullLit), i: r.i };
     }
     if ((t.kind == "kw") && (t.text == "return")) {
         let r = expr_at(ts.clone(), (i).checked_add(1i64).expect("revl: Int overflow"));
         if (is_bad(r.e.clone()) || (r.i <= (i).checked_add(1i64).expect("revl: Int overflow"))) {
-            return FbStepR { step: fb_step7(String::from("return"), String::from(""), false, t.line, Expr::NullLit, String::from(""), String::from("bare")), i: (i).checked_add(1i64).expect("revl: Int overflow") };
+            return FbStepR { step: fb_step7(String::from("return"), String::from(""), false, t.line, Expr::NullLit, String::from(""), String::from("bare"), Expr::NullLit), i: (i).checked_add(1i64).expect("revl: Int overflow") };
         }
-        return FbStepR { step: fb_step7(String::from("return"), String::from(""), false, t.line, r.e.clone(), String::from(""), String::from("")), i: r.i };
+        return FbStepR { step: fb_step7(String::from("return"), String::from(""), false, t.line, r.e.clone(), String::from(""), String::from(""), Expr::NullLit), i: r.i };
     }
     if ((t.kind == "kw") && (t.text == "assert")) {
         let r = expr_at(ts.clone(), (i).checked_add(1i64).expect("revl: Int overflow"));
@@ -21493,9 +21494,9 @@ fn fb_one(ts: Vec<Token>, i: i64, hi: i64, al: std::collections::HashMap<String,
             if (is_bad(m.e.clone()) || (m.i <= (r.i).checked_add(1i64).expect("revl: Int overflow"))) {
                 return FbStepR { step: fb_bail(), i: hi };
             }
-            return FbStepR { step: fb_step7(String::from("assert"), String::from(""), false, t.line, r.e.clone(), String::from(""), String::from("")), i: m.i };
+            return FbStepR { step: fb_step7(String::from("assert"), String::from(""), false, t.line, r.e.clone(), String::from(""), String::from(""), m.e.clone()), i: m.i };
         }
-        return FbStepR { step: fb_step7(String::from("assert"), String::from(""), false, t.line, r.e.clone(), String::from(""), String::from("")), i: r.i };
+        return FbStepR { step: fb_step7(String::from("assert"), String::from(""), false, t.line, r.e.clone(), String::from(""), String::from(""), Expr::NullLit), i: r.i };
     }
     if ((t.kind == "kw") && ((t.text == "break") || (t.text == "continue"))) {
         return FbStepR { step: fb_step(if (t.text == "break") { String::from("break") } else { String::from("other") }, String::from(""), false, t.line, Expr::NullLit), i: (i).checked_add(1i64).expect("revl: Int overflow") };
@@ -21552,20 +21553,20 @@ fn fb_one(ts: Vec<Token>, i: i64, hi: i64, al: std::collections::HashMap<String,
         if (is_bad(r.e.clone()) || (r.i <= (i).checked_add(2i64).expect("revl: Int overflow"))) {
             return FbStepR { step: fb_bail(), i: hi };
         }
-        return FbStepR { step: fb_step7(String::from("assign"), t.text.clone(), false, t.line, r.e.clone(), String::from(""), String::from("=")), i: r.i };
+        return FbStepR { step: fb_step7(String::from("assign"), t.text.clone(), false, t.line, r.e.clone(), String::from(""), String::from("="), Expr::NullLit), i: r.i };
     }
     if (((t.kind == "ident") && is_compound_op(&ts, &tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).kind)) && atk(&ts, (i).checked_add(2i64).expect("revl: Int overflow"), "=")) {
         let r = expr_at(ts.clone(), (i).checked_add(3i64).expect("revl: Int overflow"));
         if (is_bad(r.e.clone()) || (r.i <= (i).checked_add(3i64).expect("revl: Int overflow"))) {
             return FbStepR { step: fb_bail(), i: hi };
         }
-        return FbStepR { step: fb_step7(String::from("assign"), t.text.clone(), false, t.line, r.e.clone(), String::from(""), tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).kind), i: r.i };
+        return FbStepR { step: fb_step7(String::from("assign"), t.text.clone(), false, t.line, r.e.clone(), String::from(""), tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).kind, Expr::NullLit), i: r.i };
     }
     let r = expr_at(ts.clone(), i);
     if (is_bad(r.e.clone()) || (r.i <= i)) {
         return FbStepR { step: fb_bail(), i: hi };
     }
-    return FbStepR { step: fb_step7(String::from("expr"), String::from(""), false, t.line, r.e.clone(), String::from(""), String::from("")), i: r.i };
+    return FbStepR { step: fb_step7(String::from("expr"), String::from(""), false, t.line, r.e.clone(), String::from(""), String::from(""), Expr::NullLit), i: r.i };
 }
 
 fn fb_scan(ts: Vec<Token>, lo: i64, hi: i64, al: std::collections::HashMap<String, String>) -> Vec<FbStep> {
@@ -21751,6 +21752,20 @@ fn fb_walk(steps: &[FbStep], i: i64, scope: Vec<Bind>, tys: Vec<Bind>, ret: Stri
         let lo = tk_low(s.value.clone(), tys.clone());
         if (lo != "") {
             return fb_type_refuse(lo, s.line, scope, tys);
+        }
+        let hasMsg = match s.msg.clone() {
+    Expr::NullLit => false,
+    _ => true,
+};
+        if hasMsg {
+            let mr = tk_check(s.msg.clone(), String::from("Str"), tys.clone(), "`assert` message");
+            if (mr.v != "") {
+                return fb_type_refuse(mr.v.clone(), s.line, scope, tys);
+            }
+            let mlo = tk_low(s.msg.clone(), tys.clone());
+            if (mlo != "") {
+                return fb_type_refuse(mlo, s.line, scope, tys);
+            }
         }
         return fb_walk(steps, (i).checked_add(1i64).expect("revl: Int overflow"), scope, tys, ret);
     }
@@ -35819,6 +35834,13 @@ fn own_one(ts: Vec<Token>, i: i64, hi: i64) -> OStepR {
         let r = expr_at(ts.clone(), (i).checked_add(1i64).expect("revl: Int overflow"));
         if (is_bad(r.e.clone()) || (r.i <= (i).checked_add(1i64).expect("revl: Int overflow"))) {
             return OStepR { step: ostep_simple(String::from("other"), Expr::NullLit), i: hi };
+        }
+        if atk(&ts, r.i, ",") {
+            let m = expr_at(ts.clone(), (r.i).checked_add(1i64).expect("revl: Int overflow"));
+            if (is_bad(m.e.clone()) || (m.i <= (r.i).checked_add(1i64).expect("revl: Int overflow"))) {
+                return OStepR { step: ostep_simple(String::from("other"), Expr::NullLit), i: hi };
+            }
+            return OStepR { step: ostep_simple(String::from("other"), r.e.clone()), i: m.i };
         }
         return OStepR { step: ostep_simple(String::from("other"), r.e.clone()), i: r.i };
     }
