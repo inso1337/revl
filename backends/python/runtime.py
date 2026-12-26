@@ -5932,6 +5932,57 @@ def _settled_seqs(wal_path: str) -> tuple:
 _HOST_RECEIVERS = ("Stream",)
 
 
+_EMIT_FOR_NAMES = None
+
+
+def _emit_for_names():
+    """This backend's `emit` module for the identifier rename, or None.
+
+    Every backend ships its own `emit.py`, so the bare name is trusted only
+    when its file is this directory's; otherwise the sibling is loaded by
+    path under a private name — registered in `sys.modules` before exec —
+    and cached. Recover replays in whatever process it runs, so the rename
+    must not depend on which backend won the bare name there (the
+    roadmap-419a hazard `backends/python/tests/conftest.py` pins against).
+    Mirrors the `confidential.py` sibling fallback at the top of this file.
+    """
+    global _EMIT_FOR_NAMES
+    if _EMIT_FOR_NAMES is not None:
+        return _EMIT_FOR_NAMES
+    import sys as _sys  # noqa: PLC0415
+    here = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(here, "emit.py")
+    mod = _sys.modules.get("emit")
+    if mod is None or os.path.abspath(getattr(mod, "__file__", "") or "") != path:
+        try:
+            import importlib.util as _importlib_util  # noqa: PLC0415
+            spec = _importlib_util.spec_from_file_location(
+                "_revl_py_emit_for_names", path)
+            mod = _importlib_util.module_from_spec(spec)
+            _sys.modules["_revl_py_emit_for_names"] = mod
+            spec.loader.exec_module(mod)
+        except Exception:
+            mod = None
+    _EMIT_FOR_NAMES = mod
+    return mod
+
+
+def _emitted_binding_name(name: str) -> str:
+    """The module-level binding name the py emitter gives the revl identifier
+    `name` — `_ident(name, "extern name")` at the def site — or `name` itself
+    when the emitter cannot be loaded. The rename is injective, so it is
+    applied exactly once: a naive "try `name + "_"`" fallback would resolve a
+    revl `del_` call to the `del` body when both exist — the wrong host body.
+    """
+    emit = _emit_for_names()
+    if emit is None:
+        return name
+    try:
+        return emit._ident(name, "extern name")
+    except Exception:
+        return name
+
+
 def _resolve_call(module: Any, services: dict, call: dict) -> Optional[Callable]:
     """The host body a WAL call names, in a fresh process.
 
@@ -5954,7 +6005,21 @@ def _resolve_call(module: Any, services: dict, call: dict) -> Optional[Callable]
         owner = globals().get(receiver)
     else:
         owner = None
-    target = getattr(owner, method, None) if owner is not None else None
+    if owner is module:
+        # issue #4292: the WAL records the revl spelling of the method, but
+        # the emitter binds every module-level user name under its injective
+        # append-`_` rename (`del` -> `del_`, `del_` -> `del__`), so the raw
+        # lookup both misses keyword-named externs (recover reports the call
+        # as residue on every run) AND can capture the wrong body (a revl
+        # `del_` call raw-looked-up finds the `del` binding when both exist).
+        # The def site always applies the rename, so the mangled spelling is
+        # the lookup for module owners unconditionally — identical to the raw
+        # spelling for every name that collides with nothing. Service
+        # providers are not affected: a provided method keeps its contract
+        # name as an alias.
+        target = getattr(owner, _emitted_binding_name(method), None)
+    else:
+        target = getattr(owner, method, None) if owner is not None else None
     return target if callable(target) else None
 
 
