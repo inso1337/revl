@@ -60,7 +60,8 @@ from .synthesize import (
     HOST_SHIMS, OBSERVER_METHOD, cap_token, check_address, check_remotable,
     synthesize_provider)
 from .tls_pin import check_pin
-from .typecheck import compatible, parse_type
+from .typecheck import (_INT64_MAX, _INT64_MIN, compatible, parse_type,
+                        substitute)
 
 # The project's own origin. Reserved and unmintable by anyone else: a third
 # party's rows are scoped to its `[trucs]` key, never to `.` (426 §1.2).
@@ -611,6 +612,67 @@ def _row_value_type(value: object, declared: str | None,
     return f"List[{elem or '?'}]"
 
 
+#: The sentence tail every out-of-range config `Int` refusal ends with.
+INT_RANGE_TEXT = ("the 64-bit Int range "
+                  f"[{_INT64_MIN}, {_INT64_MAX}] (docs/arithmetic.md)")
+
+
+def int_range_escape(value: object, declared: str | None, name: str,
+                     types: dict | None = None) -> str | None:
+    """Where a config value holds an `Int` outside the 64-bit range, or None
+    (issue #4034).
+
+    `Int` is 64-bit on every tier (docs/arithmetic.md), so a host-supplied
+    value past it reads differently per tier and never reaches one, the same
+    rule an `Int` literal follows. Walks `value` along its `declared` type:
+    `Int`, `Opt[T]`, `Secret[T]`, `List[T]`, `Map[K, V]` (values), and a
+    record or variant payload from the IR `types` table, generic ones with
+    their arguments substituted. Every step goes into a smaller part of the
+    value, so a recursive type terminates. Returns the path of the first
+    escape (`name`, `name[1]`, `name.cap`, `name[entry 0]` for a map), never a
+    value or a map key: a config field may be a credential. A shape that
+    does not match is left to the type check."""
+    head, args = parse_type(declared)
+    if head in ("Opt", "Secret") and len(args) == 1:
+        return int_range_escape(value, args[0], name, types)
+    if head == "Int":
+        if (isinstance(value, int) and not isinstance(value, bool)
+                and not _INT64_MIN <= value <= _INT64_MAX):
+            return name
+        return None
+    if head == "List" and len(args) == 1 and isinstance(value, list):
+        for i, item in enumerate(value):
+            where = int_range_escape(item, args[0], f"{name}[{i}]", types)
+            if where:
+                return where
+        return None
+    if head == "Map" and len(args) == 2 and isinstance(value, dict):
+        for i, item in enumerate(value.values()):
+            where = int_range_escape(item, args[1], f"{name}[entry {i}]",
+                                     types)
+            if where:
+                return where
+        return None
+    entry = (types or {}).get(head)
+    if not isinstance(entry, dict) or not isinstance(value, dict):
+        return None
+    bind = dict(zip(entry.get("params") or [], args))
+    if entry.get("kind") == "record":
+        for field, ftype in (entry.get("fields") or {}).items():
+            if field in value:
+                where = int_range_escape(value[field], substitute(ftype, bind),
+                                         f"{name}.{field}", types)
+                if where:
+                    return where
+    elif entry.get("kind") == "variant" and "$value" in value:
+        for case in entry.get("cases") or []:
+            if case.get("name") == value.get("$kind") and case.get("payload"):
+                return int_range_escape(value["$value"],
+                                        substitute(case["payload"], bind),
+                                        f"{name}.{case['name']}", types)
+    return None
+
+
 def _check_config(row: RowDecl, header: _Header, doc: str,
                   rel: str, *, rowless: bool = False,
                   required: bool = True,
@@ -650,6 +712,16 @@ def _check_config(row: RowDecl, header: _Header, doc: str,
                 f"`{actual}`",
                 hint="a config typo is a refusal here, not a runtime surprise "
                      "(426 §3.2)")
+        where = int_range_escape(value, cfg.type, name, types)
+        if where is not None:
+            at = "" if where == name else f" at `{where}`"
+            raise RevlError(
+                doc, line,
+                f"config field `{name}` of {owner} is declared `{cfg.type}` "
+                f"and the {'host config' if rowless else 'composition'} "
+                f"supplies an Int{at} outside {INT_RANGE_TEXT}",
+                hint="the value reads differently per tier past that range, "
+                     "so it never reaches one (issue #4034)")
         given[name] = value
     if rowless:
         missing = [cfg for name, cfg in header.config.items()

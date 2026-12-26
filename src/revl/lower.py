@@ -33,6 +33,9 @@ from .typecheck import (
     CASES_KEY,
     DECODE_ERROR_TYPE,
     _reject_float_literal_range,
+    _INT64_MAX,
+    _INT64_MIN,
+    int_literal_range_error,
     FN_HEAD,
     FNS_KEY,
     PRINCIPAL,
@@ -6197,6 +6200,7 @@ def _lower_externs(program: Program, filename: str, types: dict,
                 raise mismatch(filename, cfg.line,
                                f"config field `{cfg.name}` default of extern `{decl.name}`",
                                cfg.type, lit_type)
+            _reject_config_default_range(filename, cfg)  # issue #4034
         # item 395 / Stage-5 TIER GATE (Fable review, before ts/go/rust/java
         # config injection): option (b)'s config coeffect binds `_revl_config` in
         # the extern body ONLY on a tier whose emitter has the injection seam
@@ -12399,6 +12403,19 @@ def _lower_component_if(stmt: IfStmt, env: Env, callables: set) -> dict:
     return step
 
 
+def _reject_config_default_range(filename: str, cfg) -> None:
+    """Issue #4034: an `Int` config default follows the `Int` literal rule
+    (64-bit on every tier), and the refusal names the field."""
+    value = cfg.default
+    if (_config_default_type(value) != "Int"
+            or _INT64_MIN <= value <= _INT64_MAX):
+        return
+    err = int_literal_range_error(filename, cfg.line, value=value)
+    raise RevlError(filename, cfg.line,
+                    f"config field `{cfg.name}` default: {err.message}",
+                    hint=err.hint)
+
+
 def _config_default_type(value) -> str | None:
     """Surface type of a config-default literal (bool before int: bool is an
     int subclass)."""
@@ -15974,6 +15991,7 @@ def _lower_component(comp: ComponentDecl, services: dict[str, ServiceDecl], file
         if lit_type is not None and not compatible(cfg.type, lit_type):
             raise mismatch(filename, cfg.line,
                            f"config field `{cfg.name}` default", cfg.type, lit_type)
+        _reject_config_default_range(filename, cfg)  # issue #4034
 
     provides = {}
     for key, svc, line in comp.provides:

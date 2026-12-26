@@ -2768,7 +2768,7 @@ class Session:
         if boot is None:
             return
         supplied = (config or {}).get(boot["name"]) or {}
-        problems = _contract_violations(boot, supplied)
+        problems = _contract_violations(boot, supplied, ir.get("types"))
         if problems:
             rendered = "; ".join(problems)
             raise SessionError(
