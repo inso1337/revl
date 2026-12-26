@@ -16,6 +16,7 @@ use "../../stdlib/str.rvl" { contains }
 //   session, swap                            `revl_load`, then `revl_swap` to `next`
 //   reseat                                   a placement's `swap` of `C`, onto the edited file `next`
 //   watch                                    a `--watch` reload onto `source`
+//   gauntlet                                 `gauntlet.run`, answering its lifecycle grade
 //   row                                      a composition row holding `next`, then the table over it
 // `plan`, `env` and `reseat` take a backend after a space: "plan ts".
 // "placement env" sends the table through `--env` beside the placement `next`.
@@ -26,6 +27,7 @@ extern emission fn boot(route: Str, source: Str, given: Str, next: Str) -> Str =
   from revl.__main__ import main
   from revl.composition import admit_composition, configure_rows_from_host
   from revl.errors import RevlError
+  from revl.mcp import gauntlet
   from revl.mcp.session import Session
   from revl.placement import swap_admission
   from revl.run import _Driver
@@ -50,6 +52,8 @@ extern emission fn boot(route: Str, source: Str, given: Str, next: Str) -> Str =
           if route == "reseat":
               module.write_text(next)
               return swap_admission([str(module)], compile_source(source), "C", tier or "py", config=json.loads(text))[1] or "ok"
+          if route == "gauntlet":
+              return json.dumps(gauntlet.run(Session(), {"source": source, "config": json.loads(text)})["tested"]["lifecycle"])
           if route in ("session", "swap"):
               session = Session()
               try:
@@ -377,6 +381,21 @@ test "a required field the table leaves out is refused at load" {
 test "a correct table loads and no table keeps the defaults" {
   assert boot("session", full(), "{'SqliteDatabase': {'pool': 9, 'url': 'sqlite://host'}}", "") == "ok 9"
   assert boot("session", full(), "null", "") == "ok 4"
+}
+
+test "a session given no table loads a component that declares a required field" {
+  assert boot("session", full() + " component Needs { config { f: Int } }", "null", "") == "ok 4"
+}
+
+test "the gauntlet grades a refused table instead of raising" {
+  let module = database("url: Str, pool: Int = 4", "config.pool")
+  for (c of [["{'SqliteDatabase': {'pool': 5}}", "component `SqliteDatabase` is missing required config `url` (`Str`)"],
+             ["{'SqliteDatabase': {'url': 'u', 'pool': 'big'}}", "config field `pool` of component `SqliteDatabase` is declared `Int`"]]) {
+    let grade = boot("gauntlet", module, c[0], "")
+    assert contains(grade, "\"status\": \"unavailable\"")
+    assert contains(grade, "\"ran\": false")
+    assert contains(grade, c[1])
+  }
 }
 
 test "a swap whose successor drops a host config field is refused" {
