@@ -1,0 +1,31 @@
+// Issue #4232: a variant case named `Void` (or `Object`) collides with the
+// emitter's `_EMITTER_RESERVED` set, and the java reference REFUSES the whole
+// document by name:
+//
+//   case name identifier collides with Java/reserved name: 'Void'
+//
+// A case name is keyed by its raw spelling in the emitter's `case_owners`
+// table, so the reference will not rename it — `case name` is deliberately
+// NOT in `_JAVA_SCAFFOLDING_RENAMABLE_ROLES` — it refuses, at the variant
+// declaration, the match pattern and the construction alike.
+//
+// This is not a byte-agreement case — the reference has no bytes to agree
+// with — so it cannot live in tests/fixtures/emit_java_corpus/. It lives here,
+// where the line-coverage gate drives both halves over every refusal document.
+//
+// The port has no refusal channel (a pure self-host emitter fn cannot fail),
+// so selfhost/emit_java.rvl names the collision with a
+// `<<UNSUPPORTED-CASE-NAME:Void>>` marker in place of the name at the
+// declaration, the match pattern and the construction — the same channel as
+// `<<UNSUPPORTED-fn-type>>` — instead of silently emitting `T.Void`, which is
+// what it did before this fixture existed. The construction below is what
+// reaches the port's raw-spelling site (`render_adt`), so the line-coverage
+// gate sees the marker arm run there too. Pinned by
+// tests/test_selfhost_emit_java.py::test_a_reserved_case_name_is_refused_by_name
+// and by the JAVA_NAMED_REFUSALS entry below.
+
+type T = Full(Int) | Void
+
+fn f(t: T) -> Int { return match t { Full(n) => n, Void => 0 } }
+
+fn g() -> T { return Void }
