@@ -11857,7 +11857,7 @@ fn a6_param_msg(pm: ProvM, decl: MSig, svcName: &str, i: i64, gtys: &[Bind]) -> 
     if ((i >= pm.ps.revl_length()) || (i >= decl.ps.revl_length())) {
         return String::from("");
     }
-    let ann = tk_solid(taint_strip((pm.ps)[(i) as usize].ty.clone()), gtys);
+    let ann = tk_solid((pm.ps)[(i) as usize].ty.clone(), gtys);
     let dt = tk_solid(taint_strip((decl.ps)[(i) as usize].ty.clone()), gtys);
     if (((ann != "") && (dt != "")) && (!(tk_compatible(dt.clone(), ann.clone()) && tk_compatible(ann.clone(), dt.clone())))) {
         return (((((((((String::from("parameter `").revl_concat(&(pm.ps)[(i) as usize].name)).revl_concat("` of `")).revl_concat(&pm.name)).revl_concat("` (from service `")).revl_concat(&svcName)).revl_concat("`) expects `")).revl_concat(&tk_render(dt))).revl_concat("`, got `")).revl_concat(&tk_render(ann))).revl_concat("`");
