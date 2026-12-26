@@ -686,6 +686,9 @@ JAVA_NAMED_REFUSALS = [
      "<<UNSUPPORTED-VALIDATED:Model.complete>>"),
     ("emit_java_refusals/required_stream_coeffect.rvl",
      "<<UNSUPPORTED-REQUIRED-STREAM:Fulfiller.feed>>"),
+    # issue #4191: a document with nothing to lower, named as the wasm port does.
+    ("emit_java_refusals/no_components.rvl",
+     "<<UNSUPPORTED-EMPTY-DOCUMENT>>"),
 ]
 
 

@@ -344,9 +344,7 @@
 
 ["function", "validated-ir-and-scalar-formatting-fallbacks-these-statement", "_string", 5, 5]
 
-["reason", "version-and-document-shape-guards-emit-rejects-malformed", "Version and document-shape guards: emit rejects malformed/unknown IR, _emit_v1/_emit_v2 are legacy paths outside the mirrored v3 contract, and the residual _emit_v3 statements handle empty documents plus test/lifecycle sections delegated to their explicit boundaries. emit_rust_corpus/intercept_metadata.rvl (item 391, the intercept port) reaches more of this group: `_emit_v2` 6 -> 1, `emit` 3 -> 2."]
-
-["function", "version-and-document-shape-guards-emit-rejects-malformed", "_emit_v1", 1, 1]
+["reason", "version-and-document-shape-guards-emit-rejects-malformed", "Version and document-shape guards: emit rejects malformed/unknown IR, _emit_v1/_emit_v2 are legacy paths outside the mirrored v3 contract, and the residual _emit_v3 statements handle empty documents plus test/lifecycle sections delegated to their explicit boundaries. emit_rust_corpus/intercept_metadata.rvl (item 391, the intercept port) reaches more of this group: `_emit_v2` 6 -> 1, `emit` 3 -> 2. Issue #4191: emit_rust_refusals/no_components.rvl drives `_emit_v1`'s no-components guard, the last residual statement there, so its record is retired (1 -> 0)."]
 
 ["function", "version-and-document-shape-guards-emit-rejects-malformed", "_emit_v2", 1, 1]
 
