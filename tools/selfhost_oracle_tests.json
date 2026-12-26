@@ -90,7 +90,8 @@
   ],
   "lower": [
    "tests/test_selfhost_lower_ir.py",
-   "tests/test_oracle_construct_reach.py"
+   "tests/test_oracle_construct_reach.py",
+   "tests/test_selfhost_forof_4425.py"
   ],
   "parser": [
    "tests/test_selfhost_parser.py"
