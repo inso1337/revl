@@ -568,6 +568,15 @@ NOT_A_RULE = {
     "plain": "the author-facing sentence a refusal carries beside its "
              "message (issue #3498). The raise site has already decided the "
              "refusal; this table only words it.",
+    "compile_cache": "the opt-in whole-compile cache (issue #3508 item 3; "
+                      "also the placement boot door of issue #4394). It "
+                      "replays the IR `compile_files` already gave for "
+                      "byte-identical inputs — keyed by the compiler digest, "
+                      "the named files' hashes and the admission flags, and "
+                      "served only while every read it recorded re-hashes "
+                      "unchanged — and any miss compiles cold. A refusal "
+                      "raises before any store, so it is never cached: no "
+                      "verdict it serves is one the compiler did not give.",
     "unit_cache": "the opt-in on-disk cache of parsed units (issue #3429). "
                   "It is keyed by a digest over every revl module source, so "
                   "it replays parser output and decides nothing.",
