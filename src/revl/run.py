@@ -359,19 +359,26 @@ def _under_violation(value, prefix: str) -> str | None:
 
 
 def _env_contract_problem(ir: dict, env: dict, config: dict,
-                          native=()) -> str | None:
+                          native=(), *,
+                          config_door: str = "--config",
+                          lead: str = "invalid env:") -> str | None:
     """The environment-contract violations, as one diagnostic, or ``None``.
 
     Enforces rules 1, 2 and 4 above (rule 3 is the existing
     :func:`_required_config_problem`, which sees the merged config). Never
     echoes an injected value: a contract field may be a credential, and a
     diagnostic is the one place a preflight could leak one. Field names, types
-    and author-written bounds are source, so they are named freely."""
+    and author-written bounds are source, so they are named freely.
+
+    `config_door` names the OTHER door rule 1 refuses — `--config` for a
+    single run, the placement file's own `[config.<boot>]` table for a
+    placement run (issue #4186: the refusal must name the door that was
+    actually used, not a flag nobody passed). `lead` heads the diagnostic."""
     boot = _boot_component(ir)
     if boot is None:
         if env:
             return (
-                "invalid env:\n"
+                f"{lead}\n"
                 "  - this composition declares no `boot` component, so it has no "
                 "environment contract to inject into\n"
                 "  declare one (`boot component <Name> { config { … } }`) or drop "
@@ -391,14 +398,15 @@ def _env_contract_problem(ir: dict, env: dict, config: dict,
     # rule 1 — one door.
     if config.get(name):
         problems.append(
-            f"{name} is the boot component: its values arrive through --env, not --config"
+            f"{name} is the boot component: its values arrive through --env, "
+            f"not {config_door}"
         )
     problems.extend(_contract_violations(boot, env))
     if not problems:
         return None
     rendered = "\n".join(f"  - {entry}" for entry in problems)
     return (
-        "invalid env:\n"
+        f"{lead}\n"
         f"{rendered}\n"
         f"  `boot component {name}` is this composition's environment contract — "
         "the exhaustive, typed list of what the host must inject (item 350)."
@@ -494,8 +502,15 @@ def _env_seating(env_path: str | None):
             return config, f"cannot read config: {exc}"
         # issue #4253: which tier hosts the boot component is not known here, so
         # a variant's tag is left to the conductor's check of the seated table
+        # issue #4186 item 4: rule 1's refusal named "--config", but no --config
+        # was given — the other door here is the placement file's own
+        # [config.<boot>] table, and the message must name it.
+        boot = _boot_component(ir)
+        door = (f"the placement file's [config.{boot['name']}] table"
+                if boot is not None else "--config")
         problem = _env_contract_problem(
-            ir, env, config, {c["name"] for c in ir.get("components") or []})
+            ir, env, config, {c["name"] for c in ir.get("components") or []},
+            config_door=door)
         if problem:
             return config, problem
         return _merge_env(ir, env, config), None
@@ -503,7 +518,51 @@ def _env_seating(env_path: str | None):
     return seat
 
 
-def _required_config_problem(ir: dict, config: dict) -> str | None:
+def _placement_config_preflight(env_path: str | None):
+    """The config preflight of a `revl run --placement` (issue #4186): the
+    checks a single `revl run` applies that the conductor skipped, as a
+    callable `(ir, config, where) -> problem | None` for `run_placement` to
+    run after the placement's config table is final and before anything
+    spawns. `env_path` is the run's `--env` flag (None without it); `where`
+    is the placement file's path, named in the diagnostics.
+
+    Two gaps close here:
+
+    * item 3 — without `--env`, the placement file's own `[config.<boot>]`
+      table is the environment door (docs/environment-binding.md), so its
+      values take the contract's rules 2 and 4 — an undeclared key, a wrong
+      type, a value outside a declared `under`/`in` bound refuses the run —
+      exactly as `--env` values do. With `--env` given, `_env_seating`'s step
+      already ran those checks and rule 1 over the pair, so this skips them.
+    * item 2 — required config (contract rule 3 and the ordinary
+      required-config rule) is refused here, before any process boots, where
+      before a component whose required field no table supplied failed its
+      load inside a child and the run still exited 0.
+    """
+
+    def check(ir: dict, config: dict, where: str) -> str | None:
+        boot = _boot_component(ir)
+        if boot is not None and not env_path and config.get(boot["name"]):
+            name = boot["name"]
+            # issue #4253: which tier hosts the boot component is not known
+            # here, so a variant's tag is left to the conductor's own check
+            # of the table (`_unfit_placed`), as `_env_seating` does.
+            problem = _env_contract_problem(
+                ir, config[name], {},
+                {c["name"] for c in ir.get("components") or []},
+                lead=f"invalid config in {where}:")
+            if problem:
+                return problem
+        try:
+            return _required_config_problem(ir, config, placement_path=where)
+        except RevlError as exc:
+            return str(exc)
+
+    return check
+
+
+def _required_config_problem(ir: dict, config: dict,
+                             placement_path: str | None = None) -> str | None:
     """The mis-hosted required-config fields, as a diagnostic, or ``None``.
 
     A component's IR ``config`` list is the schema it runs against: a field
@@ -520,7 +579,10 @@ def _required_config_problem(ir: dict, config: dict) -> str | None:
     The runtime stays the authority for everything else (type mismatches,
     mid-body failures); the preflight only mirrors the deterministic
     required-ness carried in the IR itself.
-    """
+
+    `placement_path` is set when the run is a `revl run --placement`: the
+    config door then is the placement file's own `[config.<component>]`
+    table, not `--config`, and the tail says so (issue #4186 item 2)."""
     by_name = {c["name"]: c for c in _components(ir)}
     boot = _boot_component(ir)
     boot_name = boot["name"] if boot else None
@@ -554,11 +616,21 @@ def _required_config_problem(ir: dict, config: dict) -> str | None:
     if not missing:
         return None
     rendered = "\n".join(f"  - {entry}" for entry in missing)
-    tail = (
-        "  components are declarations — supply their config with --config <file>"
-        + (f"; `boot component {boot_name}` is the environment contract, so its "
-           "fields are injected with --env <file> (item 350)." if boot_name else ".")
-    )
+    if placement_path is not None:
+        tail = (
+            "  components are declarations — supply their config in the "
+            f"placement file's [config.<component>] table ({placement_path})"
+            + (f"; `boot component {boot_name}` is the environment contract, so "
+               "its fields are injected with --env <file> or the placement "
+               f"file's [config.{boot_name}] table (item 350)."
+               if boot_name else ".")
+        )
+    else:
+        tail = (
+            "  components are declarations — supply their config with --config <file>"
+            + (f"; `boot component {boot_name}` is the environment contract, so its "
+               "fields are injected with --env <file> (item 350)." if boot_name else ".")
+        )
     return "invalid config:\n" + rendered + "\n" + tail
 
 
@@ -3623,6 +3695,22 @@ def run_command(args, hold_once: bool = False) -> int:
                   "there is no single --backend for the whole composition; drop "
                   "--backend, or run without --placement", file=sys.stderr)
             return 2
+        # issue #4186 item 1: `--config` was silently dropped on the placement
+        # path — the file was never read, so a component that needed a value
+        # failed its load inside a child and the run still exited 0. A
+        # placement file carries its own `[config.<component>]` tables and
+        # each process is cut only its own components' tables, so one
+        # host-wide file has no meaning here; refuse the pair and name the
+        # door (item 363's pattern, the same reason as `--backend` above).
+        if getattr(args, "config", None):
+            print("error: --config and --placement are mutually exclusive — a "
+                  "placement file carries its own [config.<component>] tables, "
+                  "and each process is cut only its own components' tables, so "
+                  "there is no one host-wide config file for the whole "
+                  "composition; put the values in the placement file's "
+                  "[config] table, or run without --placement",
+                  file=sys.stderr)
+            return 2
         if getattr(args, "policy", None):
             # issue #3185: the policy binds the composition, whatever process
             # each component lands in; refuse before any process starts.
@@ -3647,7 +3735,9 @@ def run_command(args, hold_once: bool = False) -> int:
                              estop_latch=getattr(args, "estop_latch", None),
                              wal=getattr(args, "wal", None),
                              providers=getattr(args, "providers", None),
-                             seat_env=_env_seating(getattr(args, "env", None)))
+                             seat_env=_env_seating(getattr(args, "env", None)),
+                             config_preflight=_placement_config_preflight(
+                                 getattr(args, "env", None)))
 
     backend = getattr(args, "backend", "py")
     if backend not in KNOWN_BACKENDS:

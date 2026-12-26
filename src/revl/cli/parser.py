@@ -2070,7 +2070,9 @@ def build_parser() -> argparse.ArgumentParser:
                           "seam; --once for the boot/teardown round-trip; a missing "
                           "runtime is a skip with a reason and a nonzero exit")
     run.add_argument("--config", default=None,
-                     help="TOML/JSON file of `component-name = { ... }` config tables")
+                     help="TOML/JSON file of `component-name = { ... }` config "
+                          "tables (refused with --placement: the placement "
+                          "file's own [config] table is the door, issue #4186)")
     run.add_argument("--env", default=None,
                      help="TOML/JSON file of flat `name = value` environment values, injected into the composition's `boot` component — its `config {}` block is the environment contract, and an undeclared key, a missing required field or a value outside a declared `under`/`in` bound refuses the boot (item 350)")
     run.add_argument("--providers", default=None, metavar="FILE",

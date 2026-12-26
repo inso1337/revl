@@ -74,7 +74,7 @@ regenerated rather than edited.
 | census-artifact.md | current | 0 |  |
 | closures.md | needs-work | 7 |  |
 | collections.md | needs-work | 34 | yes |
-| commands-reference.md | current | 0 |  |
+| commands-reference.md | current | 1 |  |
 | component-leases.md | needs-work | 33 |  |
 | composition-bootstrap.md | needs-work | 0 |  |
 | composition-layers.md | needs-work | 21 |  |
@@ -90,7 +90,7 @@ regenerated rather than edited.
 | design-v2-instances.md | needs-work | 0 |  |
 | design-v2-realms.md | needs-work | 17 |  |
 | distribution-model.md | stale-fixed | 7 |  |
-| environment-binding.md | needs-work | 0 |  |
+| environment-binding.md | needs-work | 4 |  |
 | erase-report.md | needs-work | 22 |  |
 | eval-protocol.md | needs-work | 0 |  |
 | evolve-loop.md | current | 14 |  |

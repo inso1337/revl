@@ -1456,6 +1456,9 @@ Holds and opens a REPL by default; `--watch`, `--once`, or `--plan` change that.
   process over the bridge seam. A missing runtime is a skip with a reason and
   a nonzero exit.
 - `--config FILE` - TOML/JSON file of `component-name = { ... }` config tables.
+  Refused with `--placement` (issue #4186): a placement cuts each process only
+  its own components' tables, so the placement file's own `[config]` table is
+  the one door there.
 - `--env FILE` - TOML/JSON file of flat `name = value` environment values,
   injected into the composition's `boot` component. Its `config {}` block is the
   ENVIRONMENT CONTRACT (item 350): a `--config` table naming the boot component,
@@ -1543,7 +1546,11 @@ Holds and opens a REPL by default; `--watch`, `--once`, or `--plan` change that.
 - `--placement FILE` - TOML/JSON placement map: split components across
   processes and wire the seams. Opens a `swap>` prompt whose
   `swap <component> --to <backend>` migrates a live component across tiers
-  ([swap.md](swap.md)).
+  ([swap.md](swap.md)). The config checks a single run applies run in the
+  conductor before anything boots (issue #4186): required config is refused
+  up front, and without `--env` the placement's own `[config.<boot>]` table
+  takes the environment contract's rules — see
+  [environment-binding.md](environment-binding.md).
 - `--once` - bring the composition up, then tear down LIFO and exit (with
   `--placement`, run probes across processes first; with a non-py backend,
   boot the tier's process, prove no residue, exit).
