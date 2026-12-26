@@ -2211,6 +2211,11 @@ jobs:
       # what keeps the gap from reopening one file at a time.
       - run: cd backends/typescript && node scripts/typecheck-handwritten.mjs
       - run: cd backends/typescript && npx tsc --noEmit
+      # Issue #4113: a Map read as a Value answers the same on py and ts. A
+      # revl test file, run through `revl test`; `npm ci` above gives it vitest,
+      # so the ts run cannot be a skip.
+      - run: python -m revl test tests/rvl/map_as_value.rvl --backend py
+      - run: python -m revl test tests/rvl/map_as_value.rvl --backend ts
       # the tier's acceptance demo (R1-R4 self-checks, exit code reflects them).
       # `tsc --noEmit` above type-checks demo.ts but never RUNS it, so its
       # assertions were dead text: the R2 "fresh store" check compared against
@@ -2412,6 +2417,7 @@ jobs:
           tests/test_wasm_confined_default_2729.py
           tests/test_wasm_crash_recovery.py
           tests/test_run_wasm_enforcement_3189.py
+          tests/test_wasm_kernel.py
           -q --junitxml=/tmp/wasm-junit.xml
         env:
           # turns "wasmtime not installed" from a silent skip into a failure;
@@ -3025,6 +3031,7 @@ jobs:
           tests/test_kdf_stdlib.py
           tests/test_model_evidence_517.py
           tests/test_net_stdlib.py
+          tests/test_placement_async_forward.py
           tests/test_run_go.py
           tests/test_run_ts_stdlib_fs_root.py
           tests/test_stdlib_version.py

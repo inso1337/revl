@@ -1,0 +1,146 @@
+// The revl stdlib DERIVED module (stale derived values, slice 1).
+//
+// A value computed from other values records WHICH inputs and WHICH versions it
+// was computed from. When one of those inputs is superseded the value reads as
+// `Stale`, with the old and new versions of each changed input; when one is
+// retracted it reads as `Retracted` and its value is not returned at all.
+//
+// It is a LIBRARY: no syntax, no checker rule. The check is by recorded input
+// versions only; it never guesses what a function read. Staleness is
+// information for the reader and grants or removes no authority. Taint is not
+// re-derived here: a derived value is an ordinary value, so the flow walk that
+// carries an input's origin into whatever is computed from it carries it into
+// `Derived.value` and out of `derived_get` unchanged.
+//
+// Adding, removing or changing a `pub` symbol here bumps `stdlib/version.rvl`.
+
+// One version of one input. Version numbers start at 1 and only grow; a
+// retraction is a version of its own whose `retracted` is true.
+pub type InputVersion = { key: Str, version: Int, value: Str, retracted: Bool }
+
+// Every version ever recorded, oldest first.
+pub type InputStore = { versions: List[InputVersion] }
+
+// One input a derived value used, at the version it used.
+pub type InputUse = { key: Str, version: Int }
+
+// One used input that has moved on since the derived value was computed.
+pub type InputChange = { key: Str, old_version: Int, new_version: Int,
+                         old_value: Str, new_value: Str }
+
+// A derived value and the input versions it was computed from.
+pub type Derived = { value: Str, uses: List[InputUse] }
+
+// What reading a derived value answers: its value while every used input is
+// at the version it used; the changed inputs when one was superseded; the
+// retracted keys, and no value, when one was withdrawn.
+pub type Reading = Current(Str) | Stale(List[InputChange]) | Retracted(List[Str])
+
+pub fn inputs_empty() -> InputStore {
+  return { versions: [] }
+}
+
+// The latest version recorded for `key`, or 0 when it has none.
+pub fn input_version(store: InputStore, key: Str) -> Int {
+  var n = 0
+  for (v of store.versions) {
+    if (v.key == key) { n = v.version }
+  }
+  return n
+}
+
+fn version_entry(store: InputStore, key: Str, version: Int) -> List[InputVersion] {
+  var out = []
+  for (v of store.versions) {
+    if (v.key == key && v.version == version) { out = out.push(v) }
+  }
+  return out
+}
+
+fn append_version(store: InputStore, key: Str, value: Str, retracted: Bool) -> InputStore {
+  let next = input_version(store, key) + 1
+  return { versions: store.versions.push({ key: key, version: next, value: value,
+                                           retracted: retracted }) }
+}
+
+// Record `value` as the next version of `key` (the first version when new).
+pub fn supersede_in(store: InputStore, key: Str, value: Str) -> InputStore {
+  return append_version(store, key, value, false)
+}
+
+// Withdraw `key`: the next version is a retraction.
+pub fn retract_in(store: InputStore, key: Str) -> InputStore {
+  return append_version(store, key, "", true)
+}
+
+// The inverse of `supersede_in` and `retract_in`: drop the latest version of
+// `key`, so the version before it is current again.
+pub fn unsupersede_in(store: InputStore, key: Str) -> InputStore {
+  let last = input_version(store, key)
+  var out = []
+  for (v of store.versions) {
+    if (!(v.key == key && v.version == last)) { out = out.push(v) }
+  }
+  return { versions: out }
+}
+
+// Compute-time record: `value` was derived from `keys` at their current versions.
+pub fn derive(store: InputStore, keys: List[Str], value: Str) -> Derived {
+  var uses = []
+  for (k of keys) {
+    uses = uses.push({ key: k, version: input_version(store, k) })
+  }
+  return { value: value, uses: uses }
+}
+
+// Read a derived value against the store as it is now.
+pub fn derived_get(store: InputStore, d: Derived) -> Reading {
+  var retracted = []
+  var changes = []
+  for (u of d.uses) {
+    let now = input_version(store, u.key)
+    if (now != u.version) {
+      for (cur of version_entry(store, u.key, now)) {
+        if (cur.retracted) {
+          retracted = retracted.push(u.key)
+        } else {
+          var old_value = ""
+          for (old of version_entry(store, u.key, u.version)) { old_value = old.value }
+          changes = changes.push({ key: u.key, old_version: u.version,
+                                   new_version: now, old_value: old_value,
+                                   new_value: cur.value })
+        }
+      }
+    }
+  }
+  if (retracted.length() > 0) { return Retracted(retracted) }
+  if (changes.length() > 0) { return Stale(changes) }
+  return Current(d.value)
+}
+
+test "a derived record reads current, stale after a supersede, current after its undo" {
+  let s1 = supersede_in(inputs_empty(), "a", "10")
+  let d = derive(s1, ["a"], "20")
+  assert d.uses == [{ key: "a", version: 1 }]
+  assert derived_get(s1, d) == Current("20")
+  let s2 = supersede_in(s1, "a", "11")
+  assert derived_get(s2, d) == Stale([{ key: "a", old_version: 1, new_version: 2,
+                                        old_value: "10", new_value: "11" }])
+  let s3 = unsupersede_in(s2, "a")
+  assert derived_get(s3, d) == Current("20")
+}
+
+test "a retracted input makes the derived record refuse its value" {
+  let s1 = supersede_in(supersede_in(inputs_empty(), "a", "10"), "b", "5")
+  let d = derive(s1, ["a", "b"], "15")
+  let s2 = retract_in(supersede_in(s1, "b", "6"), "a")
+  assert derived_get(s2, d) == Retracted(["a"])
+  assert derived_get(unsupersede_in(s2, "a"), d) == Stale([{ key: "b", old_version: 1,
+    new_version: 2, old_value: "5", new_value: "6" }])
+}
+
+test "an input the record did not use does not make it stale" {
+  let s1 = supersede_in(supersede_in(inputs_empty(), "a", "1"), "z", "x")
+  let d = derive(s1, ["a"], "v")
+  assert derived_get(supersede_in(s1, "z", "y"), d) == Current("v")
+}

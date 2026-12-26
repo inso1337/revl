@@ -1522,7 +1522,14 @@ def _record_emission_outcome(ref: dict, outcome: str,
         # that matches the value inside that sentence. Both match exact
         # registered values, never a pattern, so an ordinary diagnostic is
         # recorded verbatim.
-        message = confidential.redact_text(_describe(str(error)))
+        # A provider error offers `record_message`: its status and a short
+        # fixed reason, without the provider's own error body, which may echo
+        # the credential in a form no redaction recognises (2026-11-07
+        # review). The console keeps the redacted body; the WAL does not.
+        recorded = getattr(error, "record_message", None)
+        if not isinstance(recorded, str):
+            recorded = str(error)
+        message = confidential.redact_text(_describe(recorded))
         detail = {"type": type(error).__name__, "message": message}
         # A ceiling fault carries the token, kind, limit and observed count;
         # name them individually so a reader does not parse the message.

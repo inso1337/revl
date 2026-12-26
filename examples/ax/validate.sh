@@ -16,6 +16,18 @@ set -eu
 
 AX_COMMIT=9edb7b1b0ca55f71670da02674b5cd6adeb49b7e
 here=$(cd "$(dirname "$0")" && pwd)
+# An optional argument names another manifest to check, such as the output of
+# `revl emit --target ax --experimental` (docs/design/ax-task-manifest.md).
+# Without it this checks the example's own ax.yaml, including its proxy route.
+target=${1:-$here/ax.yaml}
+manifest=$(cd "$(dirname "$target")" && pwd)/$(basename "$target")
+if [ -z "${1:-}" ]; then example=1; else example=0; fi
+# An optional argument names another manifest to check, such as the output of
+# `revl emit --target ax --experimental` (docs/design/ax-task-manifest.md).
+# Without it this checks the example's own ax.yaml, including its proxy route.
+target=${1:-$here/ax.yaml}
+manifest=$(cd "$(dirname "$target")" && pwd)/$(basename "$target")
+if [ -z "${1:-}" ]; then example=1; else example=0; fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -141,6 +153,12 @@ func TestManifestDecodesAndValidates(t *testing.T) {
 		t.Fatalf("revl-gate does not run `revl mcp serve`: %v", gate.GetArgs())
 	}
 
+	// The proxy route is the example's own; a manifest from
+	// `revl emit --target ax` carries the gate only.
+	if os.Getenv("AX_EXAMPLE") != "1" {
+		return
+	}
+
 	var proxy *v1alpha1.MCPServer
 	for _, s := range ws.GetSpec().GetMcp().GetServers() {
 		if s.GetName() == "revl-proxy" {
@@ -216,7 +234,11 @@ func TestWorkspaceSurvivesTheRunnerHandoff(t *testing.T) {
 
 // A control: the decoder above must be strict, or passing it proves nothing.
 func TestAMisspelledFieldIsRejected(t *testing.T) {
+	// the example is block YAML; `revl emit --target ax` writes JSON, which is YAML
 	bad := strings.Replace(string(manifest(t)), "command: sh", "commnad: sh", 1)
+	if bad == string(manifest(t)) {
+		bad = strings.Replace(bad, `"command": "sh"`, `"commnad": "sh"`, 1)
+	}
 	if bad == string(manifest(t)) {
 		t.Fatal("control did not change the manifest")
 	}
@@ -245,4 +267,4 @@ EOF
 cd "$work"
 go get "github.com/google/ax@${AX_COMMIT}"
 go mod tidy
-AX_MANIFEST="$here/ax.yaml" go test -count=1 -v ./...
+AX_MANIFEST="$manifest" AX_EXAMPLE="$example" go test -count=1 -v ./...

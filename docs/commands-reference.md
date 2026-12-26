@@ -1508,6 +1508,13 @@ Holds and opens a REPL by default; `--watch`, `--once`, or `--plan` change that.
   seam.
 - `--trace FILE` - write a causal lifecycle trace (JSONL); every transition
   carries the cause chain, queryable with `revl why` ([why-runtime.md](why-runtime.md)).
+- `--quiet-trace` - leave the host trace (the `host` channel: every host
+  resource call, config line, timer fire, stream item) out of stdout, so a
+  long-running program's log holds its own output (issue #4025). One printed
+  host line is bounded in any case: a detail longer than 300 characters is cut
+  with its original length shown. The event itself is untouched; recording
+  (`--wal`/`--record`) and trace observers still see it in full. Single-process
+  py backend only; refused with `--placement` or another `--backend`.
 - `--withdraw COMPONENT` - one-shot: boot, withdraw this live component while
   recording the causal cascade, diff the actual cascade against the static
   `withdraw` prediction (the runtime oracle), then tear down.
@@ -2454,6 +2461,14 @@ Compile and run in-file `test` blocks (and `prop test` / `fault test` /
   end contained (py tier; section 11 of [fault-tests.md](fault-tests.md)).
 - `--fault-profile-events N` - with `--fault-profile`, how many events to draw
   (default 8).
+
+Between calls, `revl test` reuses the compile: the IR, and each tier's emitted
+module, are kept in a per-user cache keyed by a hash of every source the
+compilation read, the compiler's own digest and the flags that change the
+output, so a repeated call over unchanged sources skips parse, check, lower
+and emit. A changed file is a miss, never a stale hit. The cache lives under
+`REVL_CACHE_DIR` (default `$XDG_CACHE_HOME/revl` or `~/.cache/revl`), never
+inside the project; set `REVL_COMPILE_CACHE=off` to disable it.
 
 SIGTERM and SIGINT stop the run by unwinding it. On the py tier the running
 `lifecycle test` tears its composition down (each loaded component's `undo`

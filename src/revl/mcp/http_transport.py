@@ -970,7 +970,10 @@ class HttpTransport:
 
     def _result(self, request_id, payload: dict) -> dict:
         return self._shape({"jsonrpc": "2.0", "id": request_id, "result": {
-            "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+            # issue #2847: compact like the stdio answer; nothing reads the
+            # whitespace, and the model pays for every byte of it
+            "content": [{"type": "text", "text": json.dumps(
+                payload, separators=(",", ":"))}],
             "isError": not payload.get("ok", False),
             "structuredContent": payload}})
 

@@ -8565,6 +8565,16 @@ _NR_LATER_SLICES = (
     # which is a true refusal of the same program and not a gate error. Owned by
     # the type layer, like `payload expects` above.
     "ternary branches disagree",
+    # the call-callee rule (`typecheck.py`, `_infer_ast`'s ExprCall arm): a
+    # call whose callee's type is definitely not a function — the draw is
+    # `_nr_expr` calling a parameter (`a(list_map)`, `c(nobody)`). The
+    # reference raises it while TYPING the call, ahead of the lowering walk
+    # this slice runs in, so the gate reports a LATER refusal instead — the
+    # undeclared name read inside the argument, a true refusal of the same
+    # program and not a gate error. Owned by the type layer, like
+    # `payload expects` above; the self-hosted checker names the same
+    # divergence in tests/test_selfhost_checker.py.
+    "the callee of this call has type",
 )
 
 _NR_TAGS = ("G1", "T1", "T2", "TYPE", "HOST-METHOD", "HOST-ARITY")

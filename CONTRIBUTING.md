@@ -74,7 +74,14 @@ whole suite: it runs a defined core subset (`CORE_TESTS` in
 wall-clock ceiling (`REVL_HOOK_FULL_BUDGET`, default 60s), and says the full
 suite did not run. If that subset fails, passes no test, or exceeds the
 ceiling, the commit is refused with the selector's reason and the
-`--no-verify` instruction. The hook never escalates to the whole suite. An
+`--no-verify` instruction. The affected selection has its own wall-clock
+ceiling (`REVL_HOOK_AFFECTED_BUDGET`, default 300s): a run past it is killed
+and the commit is refused with the selector line (`FULL 0 <reason>`), the
+staged paths and the budget, exactly like a failing affected run. The hook
+never escalates to the whole suite, silently or otherwise; running it is an
+explicit escalation (`make pre-merge`), and a commit made past the hook with
+`--no-verify` carries the selector line the hook printed in its message, so
+the reason for the escalation is recorded. An
 affected selection whose every test skips (a machine without a backend's
 toolchain) does not block the commit, but the step prints `SKIPPED` and the
 hook ends with "ok, but the affected tests verified nothing". The full suite
