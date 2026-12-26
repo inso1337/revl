@@ -295,7 +295,8 @@ type FnD = { name: Str, isEmExtern: Bool, isAsyncExtern: Bool,
              params: List[ParamN], body: List[Stmt], cachePure: Bool,
              cacheCls: Str, cacheInv: Bool, cacheTtl: Bool,
              line: Int, caps: List[Str],
-             inv: Str, isVerified: Bool, totCalls: List[Str], totOpaque: Bool }
+             inv: Str, isVerified: Bool, totCalls: List[Str], totOpaque: Bool,
+             reads: List[Str] }
 
 // A service method signature: enough to be an upper bound. `caps` is the
 // `emission[a, b]` scope list ([] when the method is plain or uncapped-
@@ -1346,7 +1347,7 @@ fn mk_fnd(nm: Str, em: Bool, asy: Bool, cs: List[Str], slots: List[Int],
            asyncSlots: slots, asyncParams: aps, params: ps, body: bd, cachePure: false,
            cacheCls: "", cacheInv: false, cacheTtl: false,
            line: ln, caps: cps, inv: "", isVerified: ver, totCalls: [],
-           totOpaque: false }
+           totOpaque: false, reads: [] }
 }
 
 fn fnd_with_inv(f: FnD, inv: Str) -> FnD {
@@ -1356,7 +1357,7 @@ fn fnd_with_inv(f: FnD, inv: Str) -> FnD {
            cachePure: f.cachePure, cacheCls: f.cacheCls,
            cacheInv: f.cacheInv, cacheTtl: f.cacheTtl,
            line: f.line, caps: f.caps, inv: inv, isVerified: f.isVerified,
-           totCalls: f.totCalls, totOpaque: f.totOpaque }
+           totCalls: f.totCalls, totOpaque: f.totOpaque, reads: f.reads }
 }
 
 // The same declaration seeded as a crossing (`isEmExtern`) or not, with the
@@ -1370,7 +1371,7 @@ fn fnd_seeded(f: FnD, seed: Bool) -> FnD {
            cachePure: f.cachePure, cacheCls: f.cacheCls,
            cacheInv: f.cacheInv, cacheTtl: f.cacheTtl,
            line: f.line, caps: [], inv: f.inv, isVerified: f.isVerified,
-           totCalls: f.totCalls, totOpaque: f.totOpaque }
+           totCalls: f.totCalls, totOpaque: f.totOpaque, reads: f.reads }
 }
 
 fn mk_msig(nm: Str, em: Bool, cs: List[Str], asy: Bool,
@@ -1666,16 +1667,32 @@ fn p_effect_block(ts: List[Token], b: Int, bn: Str, ann: Str, hi: Int) -> SRun {
   if (tail.kind != "expr" || tail.bind != "") {
     return mk_srun([mkstmt("skip", int_lit0())], hi)
   }
-  var run: List[Stmt] = scoped(append_stmts(drop_last(inner),
-    [mkstmt_aw("effect", tail.e, bn, false, ann)]))
-  if (atw(ts, ce, "undo")) {
-    let u = operand_at(ts, ce + 1)
+  // the scope is marked as an effect block's: its setup `let`s close with it,
+  // but the binding the tail acquisition makes is the enclosing body's
+  let open: List[Stmt] = [effect_block_open()]
+  var run: List[Stmt] = append_stmts(open, append_stmts(drop_last(inner),
+    [mkstmt_aw("effect", tail.e, bn, false, ann)])).push(scope_stmt("scope_close"))
+  let ri = past_replay_decl(ts, ce)
+  if (ri == 0 - 1) { return mk_srun(run, hi) }
+  if (atw(ts, ri, "undo")) {
+    let u = operand_at(ts, ri + 1)
     if (!is_bad(u.e)) {
       return mk_srun(run.push(mkstmt_aw("undo", u.e, "", u.aw, "")), u.i)
     }
     return mk_srun(run, hi)
   }
-  return mk_srun(run, ce)
+  return mk_srun(run, ri)
+}
+
+// The index past a stream provider's `replay(…)` declaration at `k` (item 130
+// §4.5), `k` itself when there is none and -1 when its `(` never closes. The
+// declaration sits between an acquisition and its `undo` and names nothing
+// this reader resolves (the lowering admits only a literal cursor), so it is
+// stepped over; read as a statement of its own, `replay` was an undeclared
+// call.
+fn past_replay_decl(ts: List[Token], k: Int) -> Int {
+  if (!ati(ts, k, "replay") || !atk(ts, k + 1, "(")) { return k }
+  return close_paren(ts, k + 1)
 }
 
 // Every statement of `ss` but the last.
@@ -1752,6 +1769,9 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
       if (is_bad(fr.e)) { return mk_srun([mkstmt("skip", fr.e)], hi) }
       return mk_srun([mkstmtb("expr", fr.e, bn)], fr.i)
     }
+    // `let x = verified effect …`: the marker sits between `=` and `effect`
+    // and changes nothing the checker reads, so the binding is the effect's
+    if (atw(ts, j, "verified") && atw(ts, j + 1, "effect")) { j += 1 }
     if (atw(ts, j, "emit")) {
       kd = "emit"
       j += 1
@@ -1823,14 +1843,16 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
     let r = operand_at(ts, j)
     if (is_bad(r.e)) { return mk_srun([mkstmt("skip", r.e)], hi) }
     let out: List[Stmt] = [mkstmt_aw(kd, r.e, bn, r.aw, kd == "effect" ? annW : ann)]
-    if (atw(ts, r.i, "undo")) {
-      let u = operand_at(ts, r.i + 1)
+    let ri = kd == "effect" ? past_replay_decl(ts, r.i) : r.i
+    if (ri == 0 - 1) { return mk_srun(out, hi) }
+    if (atw(ts, ri, "undo")) {
+      let u = operand_at(ts, ri + 1)
       if (!is_bad(u.e)) {
         return mk_srun(out.push(mkstmt_aw("undo", u.e, "", u.aw, "")), u.i)
       }
       return mk_srun(out, hi)
     }
-    return mk_srun(out, r.i)
+    return mk_srun(out, ri)
   }
   // A plain local assignment is an expression statement in the reference's
   // method IR, but its target still replaces an earlier local value. Keep the
@@ -2000,6 +2022,11 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
       }
     }
   }
+  // `verified effect …` unbound: the marker heads the statement and leaves the
+  // bracket's shape alone, as `let x = verified effect …` does above
+  if (atw(ts, lo, "verified") && atw(ts, lo + 1, "effect")) {
+    return p_stmt_run(ts, lo + 1, hi)
+  }
   if (t.kind == "kw" && (t.text == "effect" || t.text == "undo"
                         || t.text == "compensate")) {
     // issue #2044: a bare `effect { …setup…; acq }` (no binding).
@@ -2058,6 +2085,15 @@ type StmtBlk = { ss: List[Stmt], i: Int, ok: Bool }
 fn blk_no() -> StmtBlk { return { ss: [], i: 0, ok: false } }
 
 fn scope_stmt(kind: Str) -> Stmt { return mkstmt(kind, expr_bind_only()) }
+
+// The `scope_open` of an effect block, told apart by its `edge` so a walk that
+// tracks bindings can keep the block's own binding past its close.
+fn effect_block_open() -> Stmt {
+  let o = scope_stmt("scope_open")
+  return { kind: o.kind, e: o.e, bind: o.bind, spawnTarget: o.spawnTarget,
+           awaited: o.awaited, line: o.line, inTimer: o.inTimer, bindTy: o.bindTy,
+           edge: "effect-block" }
+}
 
 fn scoped(ss: List[Stmt]) -> List[Stmt] {
   let open: List[Stmt] = [scope_stmt("scope_open")]
@@ -3112,7 +3148,7 @@ fn p_fn_v(ts: List[Token], i: Int, pg: Prog, ver: Bool) -> PStep {
                                 params: ps.ps, body: ebody, cachePure: cachePure, cacheCls: cacheCls, cacheInv: cacheInv, cacheTtl: cacheTtl,
                                 line: tkc(ts, i).line, caps: [], inv: "",
                                 isVerified: ver, totCalls: calls_in(sh.e, []),
-                                totOpaque: false }), sh.i)
+                                totOpaque: false, reads: ba_reads(sh.e, []) }), sh.i)
   }
   if (!atk(ts, rti, "{")) {
     return mk_step(bad_prog(pg, "expected { after fn signature"), rti)
@@ -3125,7 +3161,7 @@ fn p_fn_v(ts: List[Token], i: Int, pg: Prog, ver: Bool) -> PStep {
   if (stmts_have_emit(body, 0)) {
     return mk_step(bad_prog(pg, "unexpected expression in fn body"), bend)
   }
-  let tot = tot_block(ts, rti, [])
+  let tot = tot_block(ts, rti, { called: [], read: [] })
   return mk_step(push_fn(pg, { name: nm, isEmExtern: false,
                               isAsyncExtern: false,
                               callees: body_callees(body, 0, []),
@@ -3133,8 +3169,8 @@ fn p_fn_v(ts: List[Token], i: Int, pg: Prog, ver: Bool) -> PStep {
                               asyncParams: async_params_of(ps.ps),
                               params: ps.ps, body: body, cachePure: cachePure, cacheCls: cacheCls, cacheInv: cacheInv, cacheTtl: cacheTtl,
                               line: tkc(ts, i).line, caps: [], inv: "",
-                              isVerified: ver, totCalls: tot.calls,
-                              totOpaque: !tot.ok }), bend)
+                              isVerified: ver, totCalls: tot.calls.called,
+                              totOpaque: !tot.ok, reads: tot.calls.read }), bend)
 }
 
 // `_cache_clause`'s refusal of a class word it does not know, for a `cache` at
@@ -3262,18 +3298,22 @@ fn stmts_have_emit(ss: List[Stmt], i: Int) -> Bool {
 // the named callees of every expression it holds. `ok` is false where a
 // statement or an expression could not be read: the edges are then a lower
 // bound, which `verified_totality_refusal` never takes for an answer.
-type TotR = { calls: List[Str], i: Int, ok: Bool }
+// `read` is every name those expressions mention, called or not: the
+// first-class values `_emitting_capabilities` counts beside the calls.
+type TotN = { called: List[Str], read: List[Str] }
+type TotR = { calls: TotN, i: Int, ok: Bool }
 
-fn tot_no(acc: List[Str]) -> TotR { return { calls: acc, i: 0, ok: false } }
+fn tot_no(acc: TotN) -> TotR { return { calls: acc, i: 0, ok: false } }
 
-fn tot_expr(ts: List[Token], i: Int, acc: List[Str]) -> TotR {
+fn tot_expr(ts: List[Token], i: Int, acc: TotN) -> TotR {
   let r = expr_at(ts, i)
   if (is_bad(r.e)) { return tot_no(acc) }
-  return { calls: calls_in(r.e, acc), i: r.i, ok: true }
+  return { calls: { called: calls_in(r.e, acc.called), read: ba_reads(r.e, acc.read) },
+           i: r.i, ok: true }
 }
 
 // `( <expr> )` at `i`: an `if` or `while` condition.
-fn tot_cond(ts: List[Token], i: Int, acc: List[Str]) -> TotR {
+fn tot_cond(ts: List[Token], i: Int, acc: TotN) -> TotR {
   if (!atk(ts, i, "(")) { return tot_no(acc) }
   let c = tot_expr(ts, i + 1, acc)
   if (!c.ok || !atk(ts, c.i, ")")) { return tot_no(c.calls) }
@@ -3281,7 +3321,7 @@ fn tot_cond(ts: List[Token], i: Int, acc: List[Str]) -> TotR {
 }
 
 // A `{ stmt* }` block at `i`, or one statement.
-fn tot_block(ts: List[Token], i: Int, acc: List[Str]) -> TotR {
+fn tot_block(ts: List[Token], i: Int, acc: TotN) -> TotR {
   if (!atk(ts, i, "{")) { return tot_stmt(ts, i, acc) }
   var j = i + 1
   var calls = acc
@@ -3297,7 +3337,7 @@ fn tot_block(ts: List[Token], i: Int, acc: List[Str]) -> TotR {
   return tot_no(calls)
 }
 
-fn tot_if(ts: List[Token], i: Int, acc: List[Str]) -> TotR {
+fn tot_if(ts: List[Token], i: Int, acc: TotN) -> TotR {
   let c = tot_cond(ts, i + 1, acc)
   if (!c.ok) { return c }
   let th = tot_block(ts, c.i, c.calls)
@@ -3308,7 +3348,7 @@ fn tot_if(ts: List[Token], i: Int, acc: List[Str]) -> TotR {
 
 // `let`/`var` at `i`: a record or list pattern, or a name with an optional
 // `: Type`, then `= <expr>`.
-fn tot_let(ts: List[Token], i: Int, acc: List[Str]) -> TotR {
+fn tot_let(ts: List[Token], i: Int, acc: TotN) -> TotR {
   var j = i + 1
   if (atk(ts, j, "{") || atk(ts, j, "[")) {
     j = sg_group_end(ts, j)
@@ -3326,7 +3366,7 @@ fn tot_let(ts: List[Token], i: Int, acc: List[Str]) -> TotR {
   return tot_expr(ts, j + 1, acc)
 }
 
-fn tot_stmt(ts: List[Token], i: Int, acc: List[Str]) -> TotR {
+fn tot_stmt(ts: List[Token], i: Int, acc: TotN) -> TotR {
   if (atw(ts, i, "let") || atw(ts, i, "var")) { return tot_let(ts, i, acc) }
   if (atw(ts, i, "return")) {
     if (atk(ts, i + 1, "}")) { return { calls: acc, i: i + 1, ok: true } }
@@ -4577,12 +4617,13 @@ fn reached_caps(called: List[Str], caps: CapsT, i: Int,
 }
 
 fn emit_caps(fs: List[FnD]) -> CapsT {
-  return emit_caps_reach(fs, false)
+  return emit_caps_reach(fs, false, false)
 }
 
-fn emit_caps_reach(fs: List[FnD], include_values: Bool) -> CapsT {
+fn emit_caps_reach(fs: List[FnD], include_values: Bool, reads: Bool) -> CapsT {
   var caps: CapsT = Map.empty()
   let names = fn_names_of(fs)
+  var known: Map[Str, Str] = Map.empty()
   var i = 0
   while (i < fs.length()) {
     // `capabilities or (name,)`, the reference's seed (`_emitting_capabilities`)
@@ -4592,6 +4633,17 @@ fn emit_caps_reach(fs: List[FnD], include_values: Bool) -> CapsT {
       caps = caps.set(fs[i].name,
                       fs[i].caps.length() > 0 ? fs[i].caps : [fs[i].name])
     }
+    known = known.set(fs[i].name, "1")
+    i += 1
+  }
+  // what each fn refers to; with `reads`, every name its whole body mentions
+  // too, of which only those that name one of `fs` carry a capability
+  var refs: List[List[Str]] = []
+  i = 0
+  while (i < fs.length()) {
+    let f = fs[i]
+    let vals = include_values ? col_values_body(f.body, 0, names, f.callees) : f.callees
+    refs = refs.push(reads ? names_known(f.reads, known, 0, vals) : vals)
     i += 1
   }
   var changed = true
@@ -4600,8 +4652,7 @@ fn emit_caps_reach(fs: List[FnD], include_values: Bool) -> CapsT {
     i = 0
     while (i < fs.length()) {
       let f = fs[i]
-      let refs = include_values ? col_values_body(f.body, 0, names, f.callees) : f.callees
-      let reached = reached_caps(refs, caps, 0, [])
+      let reached = reached_caps(refs[i], caps, 0, [])
       let cur = caps_of(caps, f.name)
       if (reached.length() > 0 && !subset_of(reached, cur)) {
         caps = caps.set(f.name, union_into(cur, reached))
@@ -4611,6 +4662,11 @@ fn emit_caps_reach(fs: List[FnD], include_values: Bool) -> CapsT {
     }
   }
   return caps
+}
+
+fn names_known(xs: List[Str], known: Map[Str, Str], i: Int, acc: List[Str]) -> List[Str] {
+  if (i >= xs.length()) { return acc }
+  return names_known(xs, known, i + 1, known.has(xs[i]) ? union_into(acc, [xs[i]]) : acc)
 }
 
 // The `Async[T]` parameter-index table: callable name -> the slots an arrow
@@ -4951,7 +5007,7 @@ fn not_a_method_msg(what: Str, svcName: Str) -> Str {
 fn host_emit_head(e: Expr, cx: Ctx) -> Bool {
   return match e {
     Call(c) => match c.target {
-      Var(n) => contains(cx.emittingNames, n),
+      Var(n) => whole_caps(cx, n).length() > 0,
       _      => false,
     },
     _ => false,
@@ -5008,7 +5064,126 @@ fn walk_one_stmt(s: Stmt, cx: Ctx, a: Ac) -> Ac {
   let rcx = is_wit_root(s, scx) ? ctx_acq_root(scx, true) : scx
   // an `emit` step's marker covers its head call alone (issue #1175); a
   // compensate slot is a teardown region and stays marked throughout
-  return walk_expr(s.e, marked, s.kind == "emit" ? ctx_emit_pos(rcx, "head") : rcx, na)
+  let wa = walk_expr(s.e, marked, s.kind == "emit" ? ctx_emit_pos(rcx, "head") : rcx, na)
+  if (s.kind != "emit") { return wa }
+  return emit_head_check(s.bind == "" ? s.e : bound_emit_head(s.e), cx, wa)
+}
+
+// What the marker of `let x = emit …` covers: `emit` binds there as a prefix
+// operator does, and the reader keeps the whole right-hand side as its operand.
+fn bound_emit_head(e: Expr) -> Expr {
+  return match e {
+    Bin(b) => b.paren ? e : bound_emit_head(b.l),
+    If(x)  => bound_emit_head(x.cond),
+    _      => e,
+  }
+}
+
+// The head under an `emit`, judged once its expression is walked, as the
+// reference reads `_is_emission_call` off the lowered node. Three answers: a
+// known crossing is admitted, a head known not to be one is refused with
+// `_node_desc`'s name for it, and one the gate cannot tell is left as it was.
+fn emit_head_check(e: Expr, cx: Ctx, a: Ac) -> Ac {
+  let d = a.msg != "" ? "" : emit_head_desc(e, cx)
+  return d == "" ? a
+    : ac_refuse(a, "G4", "`emit` on ".concat(d).concat(", which is not declared `emission`"))
+}
+
+// The head is judged on a lowered node, so a type refusal inside its own
+// statement, or an earlier one, is the reference's first.
+fn typed_before_head(a: Ac, tv: Verd, line: Int) -> Bool {
+  return tv.v != "" && tv.line <= line && starts_with(a.msg, "`emit` on ")
+}
+
+// What the head is, when it is known not to cross; "" otherwise. A nested
+// `emit` and the forms refused on their own account have no name here.
+fn emit_head_desc(e: Expr, cx: Ctx) -> Str {
+  return match e {
+    Call(c) => match c.target {
+      Var(f)    => emit_fn_desc(f, cx),
+      Field(fl) => emit_op_desc(fl.target, fl.name, cx),
+      _         => "a call to `None`",
+    },
+    Var(v)      => emit_name_desc(v, cx),
+    IntLit(_)   => "a lit expression",
+    FloatLit(_) => "a lit expression",
+    StrLit(_)   => "a lit expression",
+    BoolLit(_)  => "a lit expression",
+    Bin(_)      => "a bin expression",
+    Un(_)       => "a un expression",
+    Field(f)    => match f.target {
+                     Var(v) => v == "config" ? "a config expression"
+                       : (starts_with(tenv_get(cx.svcTys, v), "@spawn:")
+                           ? "a instance-get expression" : "a field expression"),
+                     _ => "a field expression",
+                   },
+    OptField(_) => "a optfield expression",
+    OptCall(_)  => "a optcall expression",
+    Index(_)    => "a index expression",
+    If(_)       => "a if expression",
+    Rec(_)      => "a record expression",
+    RecUpd(_)   => "a record_update expression",
+    Lst(_)      => "a list expression",
+    Arrow(_)    => "a arrow expression",
+    Match(_)    => "a match expression",
+    Templ(_)    => "a format expression",
+    Decode(_)   => "a decode expression",
+    Encode(_)   => "a encode expression",
+    _           => "",
+  }
+}
+
+fn emit_name_desc(v: Str, cx: Ctx) -> Str {
+  if (contains(cx.scopeNames, v) || !contains(cx.fnNames, v)) { return "a name expression" }
+  return is_upper_name(v) && v != "None" ? "a adt expression" : "a var expression"
+}
+
+// A bare-name call. A fn is known not to emit only when neither its calls nor
+// the names it mentions reach an emission and every body it reaches was read.
+fn emit_fn_desc(f: Str, cx: Ctx) -> Str {
+  if (contains(cx.scopeNames, f) || f == "Some") { return "a call to `".concat(f).concat("`") }
+  if (whole_caps(cx, f).length() > 0
+      || mget_str(cx.provKeySvc, whole_key(f)) != "") { return "" }
+  if (is_upper_head(f) || !contains(cx.fnNames, f)) { return "" }
+  return is_upper_name(f) ? "a adt expression" : "a fn expression"
+}
+
+// A method call, by what its receiver resolves to: a requirement, a provision
+// read off a spawn handle (written out or through a local alias), a value of a
+// service type, or a value of a type that holds no service.
+fn emit_op_desc(recv: Expr, op: Str, cx: Ctx) -> Str {
+  let k = match recv { Var(v) => v, _ => "" }
+  if (cx.reqMap.has(k)) {
+    let d = find_msig(svc_of(cx, mget_str(cx.reqMap, k)), op, 0)
+    return d.name == "" || d.isEm || contains(cx.scopeNames, k) ? ""
+      : "`".concat(k).concat(".").concat(op).concat("`")
+  }
+  if (is_upper_head(k)) {
+    return k == "Map" && op == "empty" ? "a maplit expression" : "a host expression"
+  }
+  let ref = match recv {
+    Var(v)   => mget_str(cx.provAlias, v),
+    Field(f) => match f.target {
+                  Var(h) => starts_with(tenv_get(cx.svcTys, h), "@spawn:")
+                    ? h.concat("#").concat(f.name) : "",
+                  _ => "",
+                },
+    _        => "",
+  }
+  let cut = ref.indexOf("#")
+  if (cut != 0 - 1) {
+    let key = ref.slice(cut + 1, ref.length())
+    let d = handle_msig(ref.slice(0, cut), key, op, cx)
+    return d.name == "" || d.isEm ? ""
+      : "`".concat(key).concat(".").concat(op).concat("`")
+  }
+  let sd = svc_recv_msig(recv, op, cx)
+  if (sd.name != "") { return sd.isEm ? "" : "a call to `".concat(op).concat("`") }
+  let ty = infer(recv, cx.svcTys)
+  let vals = ["Str", "Int", "Int32", "Float", "Bool", "Bytes", "List", "Map", "Opt", "Result"]
+  return is_builtin_method(op)
+      && contains(vals, parse_head(ty == "" ? tenv_get(cx.svcTys, "param ".concat(k)) : ty))
+    ? "a builtin expression" : ""
 }
 
 // ---- the emission-crossing rules of issue #1437 ----------------------------
@@ -5067,9 +5242,25 @@ fn appr_info(ts: List[Token], pg: Prog) -> ApprI {
     }
     i += 1
   }
-  return { req: approval_req_tokens(ts), vcaps: emit_caps_reach(pg.fns, true),
+  var vcaps = emit_caps_reach(pg.fns, true, false)
+  let whole = emit_caps_reach(pg.fns, true, true)
+  i = 0
+  while (i < pg.fns.length()) {
+    let n = pg.fns[i].name
+    vcaps = vcaps.set(whole_key(n), caps_of(whole, n))
+    i += 1
+  }
+  return { req: approval_req_tokens(ts), vcaps: vcaps,
            wit: wit, exts: exts, edges: approval_edges_of(ts) }
 }
+
+// What a call of `n` crosses over its WHOLE body: the statements `p_stmts` keeps
+// no expression of (`assert`, `+=`, a pattern `let`) count too, and a mention
+// counts as a call. An `emit` head and the provider upper bound read it; it
+// rides in `ApprI.vcaps` under `fn#<name>`, for the reason `ext_inv_key` gives.
+fn whole_caps(cx: Ctx, n: Str) -> List[Str] { return caps_of(cx.appr.vcaps, whole_key(n)) }
+
+fn whole_key(n: Str) -> Str { return "fn#".concat(n) }
 
 // The capability tokens an extern declaring `requires approval` makes
 // unreachable without an edge: its `[caps]` scope when it declares one, else
@@ -5233,7 +5424,7 @@ fn appr_req_caps(key: Str, op: Str, cx: Ctx) -> List[Str] {
 }
 
 fn appr_name_caps(n: Str, cx: Ctx) -> List[Str] {
-  let reach = caps_of(cx.appr.vcaps, n)
+  let reach = whole_caps(cx, n)
   if (reach.length() == 0) { return [] }
   // a direct emission extern keeps its declared order; a helper's reach is
   // `sorted(env.emitting_caps[name])`
@@ -5427,11 +5618,12 @@ fn nested_emit_msg() -> Str {
   return "`emit` nested in the arguments of an `emit`: one marker admits one crossing (G4)"
 }
 
-fn walk_stmts(ss: List[Stmt], i: Int, cx: Ctx, a: Ac) -> Ac {
+fn walk_stmts(ss: List[Stmt], i: Int, cx: Ctx, a: Ac, o1: O1Hit) -> Ac {
   if (i >= ss.length() || a.msg != "") { return a }
   let j = group_end(ss, i)
-  return walk_stmts(ss, j, cx,
-    release_group(ss, i, cx, appr_group(ss, i, cx, walk_span(ss, i, j, cx, a))))
+  let w = o1_refuse(walk_span(ss, i, j, cx, a), o1, i, 0)
+  let r = release_group(ss, i, cx, o1_refuse(appr_group(ss, i, cx, w), o1, i, 1))
+  return walk_stmts(ss, j, cx, o1_refuse(r, o1, i, 2), o1)
 }
 
 // ---- a host acquisition's inverse is its release (issue #1859) ------------
@@ -6121,6 +6313,262 @@ fn release_group(ss: List[Stmt], i: Int, cx: Ctx, a: Ac) -> Ac {
   return m == "" ? a : ac_refuse(a, "G4", m)
 }
 
+// ---- O1: no hand-call of a declared inverse (item 308, issue #3876) -------
+//
+// lower.py `_o1_check`: the `undo` callee of every `acquire` or `witnessed`
+// extern is a declared inverse, and teardown calls it on its handle exactly
+// once, so a call of one on a resource-typed argument is a double-close (G7).
+// The one exemption is the acquiring binding's own `undo` naming its own
+// handle, which IS the bracket. The handle is `owned` when the argument is a
+// name an activation `let x = effect <acq>` bound to a resource, else
+// `borrowed`.
+//
+// The reference judges an activation bracket while it lowers the statement:
+// the `undo`, then the release rule, then the acquisition (`body`), and a
+// `compensate` before the emit's approval. So the activation hit is located
+// (`at`, the walk group it belongs to) and staged (`phase` 0, 1 or 2: before
+// the approval floor, before the release rule, after it), and `walk_stmts`
+// raises it there. A provide-method body is judged once it is lowered
+// (`_ownership_walk_method`), every statement in order, at the method's line.
+type O1Cx = { closers: List[Str], handles: List[Str], owned: List[Str] }
+
+type O1Hit = { at: Int, phase: Int, line: Int, msg: Str }
+
+type O1Run = { hit: O1Hit, ox: O1Cx }
+
+fn no_o1() -> O1Hit { return { at: 0 - 1, phase: 0, line: 0, msg: "" } }
+
+fn o1_hit(at: Int, phase: Int, line: Int, msg: Str) -> O1Hit {
+  return { at: at, phase: phase, line: line, msg: msg }
+}
+
+// `o1` when it is raised before `v`: on an earlier line, since a statement is
+// typed and its async composition judged before its O1.
+fn o1_before(o1: Verd, v: Verd) -> Verd {
+  return o1.v != "" && (v.v == "" || o1.line < v.line) ? o1 : v
+}
+
+fn o1_refuse(a: Ac, o1: O1Hit, i: Int, phase: Int) -> Ac {
+  if (a.msg != "" || o1.at != i || o1.phase != phase) { return a }
+  return ac_refuse(a, "G7", o1.msg)
+}
+
+// `_resource_ctx`: the declared inverses (`closing_ops`) and the frontend
+// taint, which is the handle types plus the delegated reference `Delegate`.
+fn o1_cx(ts: List[Token], cases: List[Bind]) -> O1Cx {
+  return { closers: declared_closers(ts),
+           handles: handle_types(ts, cases).push("Delegate"), owned: [] }
+}
+
+fn o1_own(ox: O1Cx, name: Str) -> O1Cx {
+  return { closers: ox.closers, handles: ox.handles, owned: ox.owned.push(name) }
+}
+
+// `resources.closing_ops`: the `undo` callee of every `acquire` and
+// `witnessed` extern.
+fn declared_closers(ts: List[Token]) -> List[Str] {
+  var out: List[Str] = []
+  var i = 0
+  while (i < ts.length() && !atk(ts, i, "eof")) {
+    if (atw(ts, i, "extern")) {
+      var j = i + 1
+      var closes = false
+      while (j < ts.length() && !atw(ts, j, "fn") && !atk(ts, j, "eof")) {
+        if (atw(ts, j, "acquire") || ati(ts, j, "witnessed")) { closes = true }
+        j += 1
+      }
+      if (closes && atw(ts, j, "fn")) {
+        let inv = declared_inverse_at(ts, ret_at(ts, params_at(ts, j + 3).i))
+        let bar = inv.indexOf("|")
+        if (bar > 0 && !contains(out, inv.slice(0, bar))) { out = out.push(inv.slice(0, bar)) }
+      }
+      i = j + 1
+    } else { i += 1 }
+  }
+  return out
+}
+
+fn o1_msg(name: Str, mode: Str, rt: Str, position: Str) -> Str {
+  return "`".concat(name).concat("(...)` is a declared inverse (a close) of a resource; the ")
+    .concat(mode).concat(" handle `").concat(rt)
+    .concat("` is closed exactly once by the acquiring activation's teardown (G7), so hand-calling it here (in ")
+    .concat(position).concat(" position) would double-close (item 308, O1)")
+}
+
+// The first refusal in `e`, in `_walk_call_nodes` order: a call before what it
+// contains, and the contained expressions last first, since that walk pops a
+// stack. `exempt` is the acquiring binding's own handle, "" for none.
+fn o1_expr(e: Expr, env: List[Bind], ox: O1Cx, exempt: Str, pos: Str) -> Str {
+  let own = match e {
+    Call(c) => o1_call(c.target, c.args, 0, env, ox, exempt, pos),
+    _       => "",
+  }
+  if (own != "") { return own }
+  let ks = o1_kids(e)
+  return o1_rev(ks, ks.length() - 1, env, ox, exempt, pos)
+}
+
+fn o1_rev(xs: List[Expr], i: Int, env: List[Bind], ox: O1Cx, exempt: Str,
+          pos: Str) -> Str {
+  if (i < 0) { return "" }
+  let m = o1_expr(xs[i], env, ox, exempt, pos)
+  return m != "" ? m : o1_rev(xs, i - 1, env, ox, exempt, pos)
+}
+
+fn o1_call(tg: Expr, args: List[Expr], i: Int, env: List[Bind], ox: O1Cx,
+           exempt: Str, pos: Str) -> Str {
+  let name = match tg { Var(v) => v, _ => "" }
+  if (i >= args.length() || name == "" || !contains(ox.closers, name)) { return "" }
+  let a = args[i]
+  let rt = handle_in(tk_infer(a, env).ty, ox.handles)
+  if (rt == "" || (exempt != "" && is_var_named(a, exempt))) {
+    return o1_call(tg, args, i + 1, env, ox, exempt, pos)
+  }
+  let local = match a { Var(v) => v, _ => "" }
+  let owned = local != "" && contains(ox.owned, local)
+  return o1_msg(name, owned ? "owned" : "borrowed", rt, pos)
+}
+
+// The sub-expressions of `e` in source order.
+fn o1_kids(e: Expr) -> List[Expr] {
+  let none: List[Expr] = []
+  return match e {
+    Bin(b)      => none.push(b.l).push(b.r),
+    Un(u)       => none.push(u.e),
+    Emit(u)     => none.push(u.e),
+    Call(c)     => append_exprs(none.push(c.target), c.args),
+    Field(f)    => none.push(f.target),
+    OptField(f) => none.push(f.target),
+    OptCall(c)  => append_exprs(none.push(c.target), c.args),
+    Index(x)    => none.push(x.target).push(x.idx),
+    If(x)       => none.push(x.cond).push(x.then_).push(x.els),
+    Rec(r)      => o1_init_exprs(r.fields, 0, none),
+    Lst(l)      => l.items,
+    Arrow(a)    => none.push(a.body),
+    Match(m)    => o1_arm_exprs(m.arms, 0, none.push(m.scrut)),
+    Templ(t)    => o1_part_exprs(t.parts, 0, none),
+    RecUpd(r)   => o1_init_exprs(r.upds, 0, none.push(r.base)),
+    _           => none,
+  }
+}
+
+fn append_exprs(a: List[Expr], b: List[Expr]) -> List[Expr] {
+  var out = a
+  var i = 0
+  while (i < b.length()) { out = out.push(b[i]) i += 1 }
+  return out
+}
+
+fn o1_init_exprs(xs: List[InitN], i: Int, acc: List[Expr]) -> List[Expr] {
+  if (i >= xs.length()) { return acc }
+  return o1_init_exprs(xs, i + 1, acc.push(xs[i].value))
+}
+
+fn o1_arm_exprs(xs: List[ArmN], i: Int, acc: List[Expr]) -> List[Expr] {
+  if (i >= xs.length()) { return acc }
+  return o1_arm_exprs(xs, i + 1, acc.push(xs[i].body))
+}
+
+fn o1_part_exprs(xs: List[PartN], i: Int, acc: List[Expr]) -> List[Expr] {
+  if (i >= xs.length()) { return acc }
+  return o1_part_exprs(xs, i + 1, acc.push(xs[i].e))
+}
+
+// An acquisition O1 judges: a plain or block `effect`, bound or not, or a bound
+// `spawn` (a let-effect step whose acquisition is the spawn), and not a
+// `subscribe` or a timer body's, which the reference lowers apart.
+fn o1_effect(s: Stmt) -> Bool {
+  return s.kind == "effect" && s.edge != "subscribe" && !s.inTimer
+}
+
+// The acquisition the `undo` at `i` closes: the statement before it, or for an
+// effect block the tail before the block's close. -1 for none.
+fn o1_acq(ss: List[Stmt], i: Int) -> Int {
+  if (ss[i].kind != "undo") { return 0 - 1 }
+  if (i >= 1 && o1_effect(ss[i - 1])) { return i - 1 }
+  if (i >= 2 && ss[i - 1].kind == "scope_close" && o1_effect(ss[i - 2])) { return i - 2 }
+  return 0 - 1
+}
+
+fn o1_has_undo(ss: List[Stmt], i: Int) -> Bool {
+  if (i + 1 < ss.length() && ss[i + 1].kind == "undo") { return true }
+  return i + 2 < ss.length() && ss[i + 1].kind == "scope_close" && ss[i + 2].kind == "undo"
+}
+
+// The first O1 refusal over an activation body, and the owned handles it
+// binds. `env` types each statement as `mth_body_tys` does.
+fn act_o1(ss: List[Stmt], i: Int, env: List[Bind], cx: Ctx, ox: O1Cx) -> O1Run {
+  if (i >= ss.length()) { return { hit: no_o1(), ox: ox } }
+  let s = ss[i]
+  let a = o1_acq(ss, i)
+  if (a >= 0) {
+    let um = o1_expr(s.e, env, ox, ss[a].bind, "undo")
+    if (um != "") { return { hit: o1_hit(i, 1, ss[a].line, um), ox: ox } }
+    let am = o1_expr(ss[a].e, env, ox, "", "body")
+    if (am != "") { return { hit: o1_hit(i, 2, ss[a].line, am), ox: ox } }
+  }
+  if (o1_effect(s) && !o1_has_undo(ss, i)) {
+    let bm = o1_expr(s.e, env, ox, "", "body")
+    if (bm != "") { return { hit: o1_hit(i, 2, s.line, bm), ox: ox } }
+  }
+  if (s.kind == "compensate" && i > 0) {
+    let cm = o1_expr(s.e, env, ox, "", "compensate")
+    if (cm != "") { return { hit: o1_hit(i - 1, 0, ss[i - 1].line, cm), ox: ox } }
+  }
+  let next = mth_body_ty_step(s, env, cx)
+  let owns = o1_effect(s) && s.bind != ""
+    && handle_in(tenv_get(next, s.bind), ox.handles) != ""
+  return act_o1(ss, i + 1, next, cx, owns ? o1_own(ox, s.bind) : ox)
+}
+
+// The first O1 refusal over a provide-method body. A handle a parameter
+// carries is borrowed; `ox.owned` is the activation's. Only a resource the
+// method's own bracket binds is exempt in that bracket's `undo`. `comp` asks
+// for the `compensate` slots alone: each is judged where its emit is lowered,
+// so ahead of the ownership walk over the rest. An effect block's setup is
+// not judged (the walk reads the step's `acquire`, never its `setup`); `skip`
+// is the index its tail acquisition sits at while one is being stepped over.
+fn mth_o1(ss: List[Stmt], i: Int, env: List[Bind], cx: Ctx, ox: O1Cx,
+          line: Int, comp: Bool, skip: Int) -> O1Hit {
+  if (i >= ss.length()) { return no_o1() }
+  let s = ss[i]
+  let next = mth_body_ty_step(s, env, cx)
+  if (i < skip) { return mth_o1(ss, i + 1, next, cx, ox, line, comp, skip) }
+  if (s.kind == "scope_open" && s.edge == "effect-block") {
+    return mth_o1(ss, i + 1, next, cx, ox, line, comp, o1_block_tail(ss, i + 1, 0))
+  }
+  var m = ""
+  let a = o1_acq(ss, i)
+  if (comp) {
+    if (s.kind == "compensate") {
+      let cm = o1_expr(s.e, env, ox, "", "compensate")
+      if (cm != "") { return o1_hit(i, 0, i > 0 ? ss[i - 1].line : s.line, cm) }
+    }
+  } else if (a >= 0) {
+    let ex = ss[a].bind != ""
+      && handle_in(tenv_get(env, ss[a].bind), ox.handles) != "" ? ss[a].bind : ""
+    m = o1_expr(s.e, env, ox, ex, "undo")
+    if (m == "") { m = o1_expr(ss[a].e, env, ox, "", "body") }
+  } else if (s.kind != "undo" && s.kind != "compensate" && s.spawnTarget == ""
+             && !(o1_effect(s) && o1_has_undo(ss, i))) {
+    m = o1_expr(s.e, env, ox, "", "body")
+  }
+  if (m != "") { return o1_hit(i, 0, line, m) }
+  return mth_o1(ss, i + 1, next, cx, ox, line, comp, skip)
+}
+
+// The index of the tail acquisition of the effect block opened just before
+// `i`: the statement before the block's own `scope_close`.
+fn o1_block_tail(ss: List[Stmt], i: Int, depth: Int) -> Int {
+  if (i >= ss.length()) { return i }
+  if (ss[i].kind == "scope_open") { return o1_block_tail(ss, i + 1, depth + 1) }
+  if (ss[i].kind == "scope_close") {
+    if (depth == 0) { return i - 1 }
+    return o1_block_tail(ss, i + 1, depth - 1)
+  }
+  return o1_block_tail(ss, i + 1, depth)
+}
+
 // ---- an `extern acquire`'s inverse is its declared one (issue #1859) -------
 //
 // lower.py `_check_extern_release`: the site `undo` of an acquisition of an
@@ -6132,10 +6580,9 @@ fn release_group(ss: List[Stmt], i: Int, cx: Ctx, a: Ac) -> Ac {
 // be bound there, so that is the release the seam can write, and the refusal
 // names `witnessed` for the other shape.
 //
-// A site `undo` that calls the declared inverse with the right arity but
-// another value in a `result` slot is left alone here: the reference reports
-// a sibling handle there as the O1 double-close (G7), which this gate does not
-// judge, so refusing with the G4 wording would contradict it.
+// A site `undo` that calls the declared inverse on a sibling handle never
+// reaches this rule: O1 refuses it first, as the reference does (see the O1
+// section below).
 fn ext_acq_name(s: Stmt) -> Str {
   if (s.kind != "effect") { return "" }
   return match s.e {
@@ -6160,13 +6607,6 @@ fn undo_calls_inverse(u: Expr, inv: Str, slots: Str, bind: Str) -> Bool {
   return match u {
     Call(c) => is_var_named(c.target, inv) && c.args.length() == slots.length()
       && result_slots_hold(c.args, slots, bind, 0),
-    _ => false,
-  }
-}
-
-fn calls_inverse_by_arity(u: Expr, inv: Str, slots: Str) -> Bool {
-  return match u {
-    Call(c) => is_var_named(c.target, inv) && c.args.length() == slots.length(),
     _ => false,
   }
 }
@@ -6229,9 +6669,6 @@ fn extern_release_msg(acq: Stmt, u: Expr, cx: Ctx, seam: Bool) -> Str {
   if (undo_calls_inverse(u, inv, slots, bind)) { return "" }
   // a typed hole is an unfilled obligation, judged when it is filled
   if (is_hole_expr(u)) { return "" }
-  // the declared callee at its arity with another value in a `result` slot:
-  // the reference's O1 territory (see above)
-  if (inv_has_result(slots) && calls_inverse_by_arity(u, inv, slots)) { return "" }
   let head = bind != "" ? "let ".concat(bind).concat(" = effect ").concat(fnm).concat("(...)")
                         : "effect ".concat(fnm).concat("(...)")
   return "the `undo` of `".concat(head).concat("` must be the inverse `").concat(fnm)
@@ -6413,8 +6850,8 @@ fn walk_expr(e: Expr, marked: Bool, cx: Ctx, a: Ac) -> Ac {
     Encode(u)  => walk_expr(u.e, marked, cx, a),
     Emit(u)    => cx.emitPos == "args"
                     ? ac_refuse(a, "G4", nested_emit_msg())
-                    : appr_check(u.e, "", cx,
-                        walk_expr(u.e, true, ctx_emit_pos(cx, emit_head_pos(marked, cx)), a)),
+                    : appr_check(u.e, "", cx, emit_head_check(u.e, cx,
+                        walk_expr(u.e, true, ctx_emit_pos(cx, emit_head_pos(marked, cx)), a))),
     Call(c)    => call_check(c.target, c.args, marked, cx, a),
     Field(f)   => field_check(f.target, marked, cx, a),
     OptField(f) => field_check(f.target, marked, cx, a),
@@ -6915,12 +7352,14 @@ fn fn_call(name: Str, args: List[Expr], marked: Bool, cx: Ctx, a: Ac) -> Ac {
     }
     if (na.msg != "") { return na }
   }
-  if (contains(cx.emittingNames, name)) {
+  // over its whole body; a name bound here is the local's, so that is not read
+  let reach = contains(cx.scopeNames, name) ? caps_of(cx.caps, name) : whole_caps(cx, name)
+  if (reach.length() > 0) {
     // deduped, as `_method_emissions`'s `note` is — see `req_call`
     na = { msg: "", tag: "", labels: union_into(na.labels, [name.concat("()")]),
-           ecaps: union_into(na.ecaps, caps_of(cx.caps, name)),
+           ecaps: union_into(na.ecaps, reach),
            areach: na.areach, aops: na.aops, avals: na.avals,
-           unnamed: union_into(na.unnamed, caps_of(cx.caps, name)) }
+           unnamed: union_into(na.unnamed, reach) }
   }
   if (contains(cx.colored, name)) {
     na = { msg: "", tag: "", labels: na.labels, ecaps: na.ecaps,
@@ -7642,7 +8081,7 @@ fn scope_names_of(comp: CompD) -> List[Str] {
   return provs_scope(comp.provs, 0, stmt_binds(comp.setup, 0, []))
 }
 
-fn build_maps(pg: Prog) -> Ctx {
+fn build_maps(pg: Prog, ts: List[Token]) -> Ctx {
   var svcs: Map[Str, SvcD] = Map.empty()
   var si = 0
   while (si < pg.svcs.length()) {
@@ -7657,12 +8096,14 @@ fn build_maps(pg: Prog) -> Ctx {
   var emitting: List[Str] = []
   var ai: List[Str] = []
   var pks = prov_key_svc(pg)
+  let open = opaque_fns(pg.fns, used_names(ts))
   var fi = 0
   while (fi < pg.fns.length()) {
     let f = pg.fns[fi]
     if (caps_of(caps, f.name).length() > 0) { emitting = emitting.push(f.name) }
     if (f.isAsyncExtern) { ai = ai.push(f.name) }
     if (f.inv != "") { pks = pks.set(ext_inv_key(f.name), f.inv) }
+    if (contains(open, f.name)) { pks = pks.set(whole_key(f.name), "1") }
     fi += 1
   }
   return mk_ctx(svcs, Map.empty(), caps, colored, emitting, ai,
@@ -7676,6 +8117,44 @@ fn build_maps(pg: Prog) -> Ctx {
 // map in it overflowed the gate crate's at-the-bound stack test
 // (crates/revl-gate/tests/admit.rs `a_source_at_the_level_bound_is_still_decided`).
 fn ext_inv_key(name: Str) -> Str { return "extern#".concat(name) }
+
+// Every name a `use` line writes: the imported names and their local aliases.
+fn used_names(ts: List[Token]) -> List[Str] {
+  var out: List[Str] = []
+  var i = 0
+  while (i < ts.length()) {
+    if (atw(ts, i, "use")) {
+      let end = skip_line(ts, i)
+      while (i < end) {
+        if (atk(ts, i, "ident")) { out = out.push(tkc(ts, i).text) }
+        i += 1
+      }
+    } else { i += 1 }
+  }
+  return out
+}
+
+// The fns that reach a body the reader could not read, or a name a `use` brings
+// in: whether one emits is not known. They ride in `provKeySvc` too, under
+// `fn#<name>`, which only `emit_fn_desc` reads.
+fn opaque_fns(fs: List[FnD], used: List[Str]) -> List[Str] {
+  var out: List[Str] = []
+  var changed = true
+  while (changed) {
+    changed = false
+    var i = 0
+    while (i < fs.length()) {
+      let f = fs[i]
+      if (!contains(out, f.name)
+          && (f.totOpaque || any_in(f.reads, used) || any_in(f.reads, out))) {
+        out = out.push(f.name)
+        changed = true
+      }
+      i += 1
+    }
+  }
+  return out
+}
 
 // Issue #2842: the `emission` extern a callable's value refusal names
 // (`emission_value_externs`) rides in the same table under `emit#<name>`, for
@@ -7905,7 +8384,7 @@ fn svc_seed(cx: Ctx) -> List[Bind] {
   while (i < ks.length()) {
     let cut = ks[i].indexOf("#")
     let sv = match cx.provKeySvc.lookup(ks[i]) { Some(v) => v, None => "" }
-    if (cut != 0 - 1) {
+    if (cut != 0 - 1 && !starts_with(ks[i], whole_key(""))) {
       env = tenv_put(env, "field @spawn:".concat(ks[i].slice(0, cut)).concat(".")
                             .concat(ks[i].slice(cut + 1, ks[i].length())), sv)
     }
@@ -7946,7 +8425,8 @@ fn svc_shadow(env: List[Bind], names: List[Str]) -> List[Bind] {
 // mentions a service is typed at that type and marked `param <name>`, so a
 // call through it is the crossing `svc_recv_msig` resolves, and the provider
 // upper bound reads it at the op's declared scope (`svc_recv_note`). Every
-// other parameter shadows a same-named local, as before.
+// other parameter shadows a same-named local, as before, and keeps its written
+// type under `param <name>`, which only `emit_op_desc` reads.
 fn svc_param_tys(env: List[Bind], pm: ProvM, decl: MSig, cx: Ctx) -> List[Bind] {
   var out = env
   var i = 0
@@ -7957,7 +8437,7 @@ fn svc_param_tys(env: List[Bind], pm: ProvM, decl: MSig, cx: Ctx) -> List[Bind] 
     let n = pm.params[i]
     out = svc_ty_mentions(ty, cx)
       ? tenv_put(tenv_put(tenv_put(out, n, ty), "param ".concat(n), "1"), "@live", "1")
-      : tenv_put(tenv_put(out, n, ""), "param ".concat(n), "")
+      : tenv_put(tenv_put(out, n, ""), "param ".concat(n), ty)
     i += 1
   }
   return out
@@ -8023,9 +8503,16 @@ fn ctx_svc(cx: Ctx, tys: List[Bind]) -> Ctx {
 fn svc_recv_msig(recv: Expr, op: Str, cx: Ctx) -> MSig {
   let none = find_msig(svc_of(cx, ""), "", 0)
   if (!svc_live(cx)) { return none }
-  let ty = infer(recv, cx.svcTys)
+  let ty = delegated_ty(infer(recv, cx.svcTys))
   if (ty == "" || !cx.svcs.has(parse_head(ty))) { return none }
   return find_msig(svc_of(cx, parse_head(ty)), op, 0)
+}
+
+// A received `Delegate[S]` exposes S's operations (issue #2693), so a call on
+// one resolves in S, as `_service_receiver_decl` unwraps it.
+fn delegated_ty(ty: Str) -> Str {
+  let args = type_args(ty)
+  return parse_head(ty) == "Delegate" && args.length() == 1 ? ty_trim(args[0]) : ty
 }
 
 // `lower._is_record_type` over the gate's own typing environment: a structural
@@ -8058,11 +8545,13 @@ fn svc_field_spelling(base: Str, name: Str) -> Str {
 
 // The marker rule for a call through a service-typed local: an unmarked
 // emission is refused as the provision's own call is, spelled as written.
-// "" when the call is not such a crossing or is marked.
+// "" when the call is not such a crossing or is marked, and for a `Delegate[S]`
+// receiver, whose calls only an `emit` head and the provider upper bound judge.
 fn svc_local_refusal(recv: Expr, op: Str, marked: Bool, cx: Ctx) -> Str {
   if (marked) { return "" }
   let decl = svc_recv_msig(recv, op, cx)
-  if (decl.name == "" || !decl.isEm) { return "" }
+  if (decl.name == "" || !decl.isEm
+      || parse_head(infer(recv, cx.svcTys)) == "Delegate") { return "" }
   let sp = svc_recv_spelling(recv)
   let spelled = sp == "" ? op : sp.concat(".").concat(op)
   return "call to emission `".concat(spelled).concat("` must be marked `emit` (G4)")
@@ -8498,7 +8987,7 @@ fn append_verds(a: List[Verd], b: List[Verd]) -> List[Verd] {
 // statement whose incremental walk sets `Ac.msg`. Re-walks the body (the walk
 // is pure) so `Ac` needs no extra field. 0 when no statement refuses (the
 // caller then falls back to the component line, e.g. a post-walk verdict).
-fn refusal_line(ss: List[Stmt], i: Int, cx: Ctx, a: Ac) -> Int {
+fn refusal_line(ss: List[Stmt], i: Int, cx: Ctx, a: Ac, o1: O1Hit) -> Int {
   if (i >= ss.length()) { return 0 }
   let j = group_end(ss, i)
   var na = a
@@ -8509,15 +8998,18 @@ fn refusal_line(ss: List[Stmt], i: Int, cx: Ctx, a: Ac) -> Int {
     if (na.msg != "") { return applied_arrow_line(ss, k, cx, before) }
     k += 1
   }
+  if (o1.at == i && o1.phase == 0) { return o1.line }
   // the approval floor is judged once the group is walked, and the reference
   // reports it at the `emit` step's own line
   na = appr_group(ss, i, cx, na)
   if (na.msg != "") { return ss[i].line }
+  if (o1.at == i && o1.phase == 1) { return o1.line }
   // a host release refusal is reported at the bracket's own line, the
   // acquisition's, as the reference reports it (`_check_host_release`)
   na = release_group(ss, i, cx, na)
   if (na.msg != "") { return ss[i - 1].line }
-  return refusal_line(ss, j, cx, na)
+  if (o1.at == i && o1.phase == 2) { return o1.line }
+  return refusal_line(ss, j, cx, na, o1)
 }
 
 // Issue #1965: a refusal raised while walking a local arrow's body at its
@@ -9554,6 +10046,7 @@ fn mth_type_verdict(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx,
     var bound = ct_crossing(s) ? "" : tk_solid(s.bindTy, env)
     if (bound == "") { bound = tk_solid(ct_stmt_req_ret(s.e, cx), env) }
     if (bound == "" && !ct_crossing(s)) { bound = r.ty }
+    if (bound == "" && s.kind == "effect") { bound = ct_acq_call_ty(s.e, env) }
     if (bound != "") { next = tenv_put(env, s.bind, bound) }
     next = hv_bind(next, s)
   }
@@ -9748,6 +10241,21 @@ fn ct_crossing(s: Stmt) -> Bool {
   return s.kind == "effect" || s.kind == "emit"
 }
 
+// The type an `effect` binding takes when its acquisition calls a declared `fn`
+// or extern by bare name: the callee's declared return, which is what the
+// reference's `infer_ir` writes into `type_env` for it (`put_w("a")` binds
+// `Result[Str, E]`, `open_sock()` a `Sock`). That is a published signature, as
+// a requirement call's return is; a host acquisition stays on the frontier.
+fn ct_acq_call_ty(e: Expr, env: List[Bind]) -> Str {
+  return match e {
+    Call(c) => match c.target {
+      Var(v) => tk_infer(e, env).ty,
+      _      => "",
+    },
+    _       => "",
+  }
+}
+
 // The statements the reference runs its RAISING type oracle over, measured
 // rather than assumed:
 //
@@ -9799,15 +10307,17 @@ fn ct_return_req(e: Expr, ret: Str, cx: Ctx, env: List[Bind], where_: Str) -> St
 // map is what each provide method starts from.
 fn mth_body_tys(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx) -> List[Bind] {
   if (i >= body.length()) { return env }
-  let s = body[i]
-  if (s.kind == "skip" || s.spawnTarget != "" || s.bind == "") {
-    return mth_body_tys(body, i + 1, env, cx)
-  }
+  return mth_body_tys(body, i + 1, mth_body_ty_step(body[i], env, cx), cx)
+}
+
+// `env` once the statement `s` has bound its name.
+fn mth_body_ty_step(s: Stmt, env: List[Bind], cx: Ctx) -> List[Bind] {
+  if (s.kind == "skip" || s.spawnTarget != "" || s.bind == "") { return env }
   var bound = ct_crossing(s) ? "" : tk_solid(s.bindTy, env)
   if (bound == "") { bound = tk_solid(ct_stmt_req_ret(s.e, cx), env) }
   if (bound == "" && ct_swept(s)) { bound = tk_infer(s.e, env).ty }
-  return mth_body_tys(body, i + 1,
-                      hv_bind(bound == "" ? env : tenv_put(env, s.bind, bound), s), cx)
+  if (bound == "" && s.kind == "effect") { bound = ct_acq_call_ty(s.e, env) }
+  return hv_bind(bound == "" ? env : tenv_put(env, s.bind, bound), s)
 }
 
 // ------------------------- the component binders item 445 owns (G6, #2544)
@@ -9952,7 +10462,7 @@ fn mth_param_tys(pm: ProvM, decl: MSig, i: Int, acc: List[Bind]) -> List[Bind] {
 }
 
 fn body_line(ss: List[Stmt], cx: Ctx, fallback: Int) -> Int {
-  let ln = refusal_line(ss, 0, cx, empty_ac())
+  let ln = refusal_line(ss, 0, cx, empty_ac(), no_o1())
   if (ln == 0) { return fallback }
   return ln
 }
@@ -10980,14 +11490,14 @@ fn check_cache_fns(fns: List[FnD], locals: List[Str]) -> Verd {
     n += 1
   }
   if (!has_cache) { return no_verd() }
-  let caps = emit_caps_reach(fns, true)
+  let caps = emit_caps_reach(fns, true, false)
   var seeded: List[FnD] = []
   var q = 0
   while (q < fns.length()) {
     seeded = seeded.push(fnd_seeded(fns[q], contains(locals, fns[q].name)))
     q += 1
   }
-  let writes = locals.length() > 0 ? emit_caps_reach(seeded, true) : Map.empty()
+  let writes = locals.length() > 0 ? emit_caps_reach(seeded, true, false) : Map.empty()
   var i = 0
   while (i < fns.length()) {
     let f = fns[i]
@@ -11186,6 +11696,62 @@ fn mth_rebind_in(pm: ProvM, scope: List[Str], compLs: List[BndL], compName: Str,
   return mth_rebind_in(pm, scope.push(s.bind), compLs, compName, marks, i + 1)
 }
 
+// `Env.bind_local` over the ACTIVATION body: a binding may not reuse a name
+// already bound there or a requirement's key ("name `x` is already bound in
+// C"). Every activation binding goes through it, the effect-bound ones
+// included. A block's names close with it; an effect block's tail binding is
+// the one exception, bound after the block's setup `let`s are restored, so it
+// is judged against the enclosing scope and stays in it. A block arm is not
+// read, as in `mth_rebind`.
+fn act_rebind(comp: CompD) -> Verd {
+  var scope = comp_req_keys(comp)
+  var marks: List[Int] = []
+  var effs: List[Bool] = []
+  var i = 0
+  while (i < comp.setup.length()) {
+    let s = comp.setup[i]
+    let inEff = effs.length() > 0 && effs[effs.length() - 1]
+    if (s.kind == "scope_open") {
+      marks = marks.push(scope.length())
+      effs = effs.push(s.edge == "effect-block")
+      i += 1
+    } else if (s.kind == "arm_open") {
+      i = arm_skip(comp.setup, i + 1, 0)
+    } else if (s.kind == "scope_close" && marks.length() > 0) {
+      let n = marks.length() - 1
+      scope = scope.slice(0, marks[n])
+      let tail = i > 0 ? comp.setup[i - 1] : s
+      if (effs[n] && i > 0 && tail.bind != "") {
+        if (contains(scope, tail.bind)) { return act_rebind_verd(comp, tail) }
+        scope = scope.push(tail.bind)
+      }
+      marks = marks.slice(0, n)
+      effs = effs.slice(0, n)
+      i += 1
+    } else {
+      let isTail = inEff && i + 1 < comp.setup.length() && comp.setup[i + 1].kind == "scope_close"
+      if (s.bind != "" && !isTail) {
+        if (contains(scope, s.bind)) { return act_rebind_verd(comp, s) }
+        scope = scope.push(s.bind)
+      }
+      i += 1
+    }
+  }
+  return no_verd()
+}
+
+fn act_rebind_verd(comp: CompD, s: Stmt) -> Verd {
+  return mk_verd(tagged("G6", "name `".concat(s.bind).concat("` is already bound in ")
+    .concat(comp.name)), s.line)
+}
+
+// The verdict the reference raises first of a binding refusal `rb` and a
+// statement verdict `v`: the earlier line, and `v` on the same line, since a
+// statement is lowered before its name is bound.
+fn rebind_or(rb: Verd, v: Verd) -> Verd {
+  return rb.v != "" && rb.line < v.line ? rb : v
+}
+
 // G4 + A1 over one component. `no_verd()` = admitted, else a tagged refusal
 // carrying its LINE (item 419c): an inline body refusal reports the offending
 // statement's line (`body_line`), every whole-component verdict — signature
@@ -11221,10 +11787,10 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
   let compLocals = stmt_binds(comp.setup, 0, [])
   let scx = ctx_scope(ctx_svc(ctx_arrows(ctx_alias(cx, setupAlias), setupArrows),
                               setupSvcTys), compLocals)
-  let sa = walk_stmts(comp.setup, 0, scx, empty_ac())
-  if (sa.msg != "") {
-    return mk_verd(tagged(sa.tag, sa.msg), body_line(comp.setup, scx, comp.line))
-  }
+  let arb = act_rebind(comp)
+  let o1s = act_o1(comp.setup, 0, hm_rows(ir_stratum_env(gtys), comp), scx,
+                   o1_cx(ts, gtys))
+  let sa = walk_stmts(comp.setup, 0, scx, empty_ac(), o1s.hit)
   // the ACTIVATION body's own type layer, run where the reference runs it: the
   // setup statements are lowered with the same machinery a provide-method body
   // is (`_lower_component_setup_stmt`'s `_sweep`), and a requirement call in one
@@ -11238,6 +11804,19 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
                             ea_stream_rows(hm_rows(ir_stratum_env(gtys), comp),
                                            comp.streamReqs, 0))
   let setupTv = mth_type_verdict(comp.setup, 0, eaEnv, scx, "", "", comp.line)
+  // O1 is raised once its statement is typed and its async composition judged,
+  // so the type layer and the A1 rules below still answer for that statement
+  // and the ones before it
+  let isO1 = sa.msg != "" && sa.tag == "G7" && sa.msg == o1s.hit.msg
+  if (sa.msg != "" && !isO1) {
+    // a walk verdict with no statement line is a post-body aggregate, which
+    // the reference reaches only after every name is bound
+    let rl = refusal_line(comp.setup, 0, scx, empty_ac(), o1s.hit)
+    if (arb.v != "" && (rl == 0 || arb.line < rl)) { return arb }
+    if (typed_before_head(sa, setupTv, rl)) { return setupTv }
+    return mk_verd(tagged(sa.tag, sa.msg), rl == 0 ? comp.line : rl)
+  }
+  let o1v = isO1 ? mk_verd(tagged("G7", sa.msg), o1s.hit.line) : no_verd()
   if (setupTv.v != "") {
     // the per-statement A1 rules below are raised while the statements are
     // lowered too, so an A1 statement EARLIER than the type verdict wins
@@ -11245,23 +11824,28 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
     let eA1 = stmt_a1_verdict(comp, comp.setup, 0, scx)
     let eLn = stmt_a1_line(comp, comp.setup, 0, scx)
     if (eA1 != "" && eLn != 0 && eLn < setupTv.line) {
-      return mk_verd(tagged("A1", eA1), eLn)
+      return o1_before(o1v, rebind_or(arb, mk_verd(tagged("A1", eA1), eLn)))
     }
-    return setupTv
+    return o1_before(o1v, rebind_or(arb, setupTv))
   }
   let setupTys = mth_body_tys(comp.setup, 0, eaEnv, scx)
   // rule C1 on the component lowering path (`_assert_colour_is_positional`): a
   // self-declared arrow colour in setup is refused as it is anywhere else.
   let setupSda = self_async_body(comp.setup, 0)
-  if (setupSda != "") { return mk_verd(tagged("A1", setupSda), comp.line) }
+  if (o1v.v == "" && setupSda != "") { return mk_verd(tagged("A1", setupSda), comp.line) }
   // the per-statement effect-composition A1 rules over the activation body
   // (`_admit_effect_async` / `_admit_emit_async`, run during lowering): the
   // exact await/async pairing and a suspending teardown, statement by statement.
   let sA1 = stmt_a1_verdict(comp, comp.setup, 0, scx)
   if (sA1 != "") {
     let sl = stmt_a1_line(comp, comp.setup, 0, scx)
-    return mk_verd(tagged("A1", sA1), sl == 0 ? comp.line : sl)
+    if (arb.v != "" && (sl == 0 || arb.line < sl)) { return o1_before(o1v, arb) }
+    if (o1v.v == "" || (sl != 0 && sl <= o1v.line)) {
+      return mk_verd(tagged("A1", sA1), sl == 0 ? comp.line : sl)
+    }
   }
+  if (o1v.v != "") { return rebind_or(arb, o1v) }
+  if (arb.v != "") { return arb }
   let pcx = cx
   // the component-scope names a provide-method binding may not reuse
   // (`_check_rebind`'s `env.locals`): the activation body's own `let`s
@@ -11306,11 +11890,6 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
       let rb = mth_rebind(pm, union_into(pm.params, compLocals),
                           stmt_bind_lines(comp.setup, 0, []), comp.name, 0)
       let a = walk_method_stmts(pm.body, 0, mcx, empty_ac())
-      if (a.msg != "") {
-        let rl = refusal_line(pm.body, 0, mcx, empty_ac())
-        if (rb.v != "" && (rl == 0 || rb.line < rl)) { return rb }
-        return mk_verd(tagged(a.tag, a.msg), body_line(pm.body, mcx, comp.line))
-      }
       // docs/design/457 T3a, the provide-method half: the reference lowers a
       // provide-method body with the ordinary fn-body machinery
       // (`_lower_pure_stmt`), so every expression in one is TYPED exactly as a
@@ -11319,13 +11898,19 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
       // wiring verdict and a type one reports the wiring verdict, which is the
       // under-refusing direction.
       // a parameter shadows a same-named host local of the activation body
-      let mtv = mth_type_verdict(arrow_typed_body(pm), 0,
-                                 concat_binds(
-                                   hv_shadow(ct_req_ret_rows(mcx, mth_param_tys(pm, decl, 0, setupTys)),
-                                             pm.params),
-                                   g6Rows), mcx,
+      let menv = concat_binds(
+                   hv_shadow(ct_req_ret_rows(mcx, mth_param_tys(pm, decl, 0, setupTys)),
+                             pm.params),
+                   g6Rows)
+      let mtv = mth_type_verdict(arrow_typed_body(pm), 0, menv, mcx,
                                  tk_solid(taint_strip(decl.ret), gtys), pm.name,
                                  comp.line)
+      if (a.msg != "") {
+        let rl = refusal_line(pm.body, 0, mcx, empty_ac(), no_o1())
+        if (rb.v != "" && (rl == 0 || rb.line < rl)) { return rb }
+        if (typed_before_head(a, mtv, rl)) { return mtv }
+        return mk_verd(tagged(a.tag, a.msg), body_line(pm.body, mcx, comp.line))
+      }
       if (mtv.v != "") { return mtv }
       // the missing-return rule, which the reference raises once the whole body
       // is lowered and so after every statement verdict above.
@@ -11335,9 +11920,17 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
       // method. The reference judges it in `_ownership_walk_method`, after the
       // whole body is lowered and the missing-return rule has run, at the
       // method's line.
-      let mrel = method_release_verdict(pm.body, 1, cx,
-                                        map_handles(comp.setup, 0, []), fns, ts)
+      // O1 over the method: its `compensate` slots first, each judged while its
+      // emit is lowered, then the rest in the walk and statement order the
+      // release rule shares, where a release refusal on an earlier statement
+      // is raised first.
+      let mo1c = mth_o1(arrow_typed_body(pm), 0, menv, mcx, o1s.ox, pm.line, true, 0)
+      if (mo1c.msg != "") { return mk_verd(tagged("G7", mo1c.msg), mo1c.line) }
+      let mo1 = mth_o1(arrow_typed_body(pm), 0, menv, mcx, o1s.ox, pm.line, false, 0)
+      let mrel = method_release_verdict(mo1.msg == "" ? pm.body : pm.body.slice(0, mo1.at),
+                                        1, cx, map_handles(comp.setup, 0, []), fns, ts)
       if (mrel.v != "") { return mrel }
+      if (mo1.msg != "") { return mk_verd(tagged("G7", mo1.msg), mo1.line) }
       // rule C1 on the component lowering path (`_assert_colour_is_positional`,
       // restated because stratum 3 never runs the checker over arrows): a
       // provide-method arrow may not name its own async colour either.
@@ -19407,6 +20000,8 @@ fn ba_reads(e: Expr, acc: List[Str]) -> List[Str] {
     Var(n)      => union_into(acc, [n]),
     Bin(b)      => ba_reads(b.r, ba_reads(b.l, acc)),
     Un(u)       => ba_reads(u.e, acc),
+    Decode(u)   => ba_reads(u.e, acc),
+    Encode(u)   => ba_reads(u.e, acc),
     Emit(u)     => ba_reads(u.e, acc),
     Call(c)     => ba_reads_all(c.args, 0, ba_reads(c.target, acc)),
     Field(f)    => ba_reads(f.target, acc),
@@ -23269,7 +23864,7 @@ fn collect_nonlink(ts: List[Token], pg: Prog, hands: List[MHand],
   // call head resolves against (`call_head_declared`). Read off the token
   // stream rather than out of `Prog`, because `p_top` steps over `type`
   // declarations structurally — see `type_ctors`.
-  let base = ctx_evals(ctx_appr(ctx_amb_ops(ctx_with_callables(build_maps(pg), type_ctors(ts)),
+  let base = ctx_evals(ctx_appr(ctx_amb_ops(ctx_with_callables(build_maps(pg, ts), type_ctors(ts)),
                                   amb_ops_map(ambOps, 0, Map.empty())),
                       appr_info(ts, pg)), ts, pg)
   // ---- the FAIL-FAST phases (the reference RAISES these before its collect-all
@@ -23466,7 +24061,7 @@ fn collect_nonlink(ts: List[Token], pg: Prog, hands: List[MHand],
         // effect-statement rules): statement refusals the walk does not
         // decide, raised during the reference's lowering in source order, so
         // the earlier line of the two is the component's
-        let sv = effect_stmt_or(effect_stmt_verd(ts, comp.name, wit),
+        let sv = effect_stmt_or(effect_stmt_verd(ts, comp.name, cx, wit),
                                 verified_method_verd(ts, comp.name, wit), comp.line)
         // issue #2834: an emission value read where no binding shadows it,
         // decided lexically (`evl_component`), at the earlier line of the two
@@ -23478,7 +24073,11 @@ fn collect_nonlink(ts: List[Token], pg: Prog, hands: List[MHand],
                                                                pg.fns, ts),
                                                comp.line),
                                 comp.line)
-        let v = effect_stmt_or(sv, cv, comp.line)
+        // issue #3900: the missing-undo check runs once the acquisition is
+        // lowered, so a walk refusal raised while lowering it, on its line, is
+        // raised first
+        let v = es_missing_undo(sv.v) && cv.line == sv.line && es_acq_refusal(cv.v) ? cv
+          : effect_stmt_or(sv, cv, comp.line)
         if (v.v != "") {
           refs = refs.push(v)
           poisoned = poisoned.push(comp.name)
@@ -23786,6 +24385,27 @@ fn sp_stmt_head(ts: List[Token], i: Int) -> Bool {
       || (w == "else") || (w == "of"))
   }
   return true
+}
+
+// Whether `replay` at `i` is a stream provider's `replay(…)` declaration after
+// an `effect { … }` block's `}` (item 130 §4.5): it continues that statement,
+// so the `}` before it ends no statement.
+fn sp_block_replay(ts: List[Token], i: Int) -> Bool {
+  if (!ati(ts, i, "replay") || !atk(ts, i - 1, "}")) { return false }
+  var depth = 0
+  var j = i - 1
+  while (j >= 0) {
+    if (atk(ts, j, "}")) { depth += 1 }
+    if (atk(ts, j, "{")) {
+      depth -= 1
+      if (depth == 0) {
+        return atw(ts, j - 1, "effect")
+          || (at_word(ts, j - 1, "shared") && atw(ts, j - 2, "effect"))
+      }
+    }
+    j -= 1
+  }
+  return false
 }
 
 // `??` beside an unparenthesised `||` or `&&` in the same expression
@@ -25424,7 +26044,8 @@ fn stmt_parse_scan(ts: List[Token]) -> Verd {
           .concat("` is part of the component header, not a statement in the body of ")
           .concat(comp_name)), ln)
       }
-      if ((k == "ident") && (atk(ts, i + 1, ".") || atk(ts, i + 1, "("))) {
+      if ((k == "ident") && (atk(ts, i + 1, ".") || atk(ts, i + 1, "("))
+          && !sp_block_replay(ts, i)) {
         return mk_verd(tagged("BAD",
           "expected a statement (`let`, `effect`, `emit`, `fail`, `if`, `provide`), found '"
             .concat(t.text).concat("'")), ln)
@@ -28590,6 +29211,9 @@ fn duration_ms_str(numText: Str, unit: Str) -> Str {
 //          colour fixed point is built over — read by the name half of the
 //          timer reach above, which is `abody_callees` and so prunes an arrow
 //          at one of those slots exactly as the fixed point does
+//   srep   the replay declarations the component's required streams carry,
+//          binding -> `{"count": n}` / `{"cursor": "<name>"}`, which a
+//          `subscribe <key> replay(…)` is admitted against (item 130 §6c)
 //
 // One row is POSITIONAL rather than program-global:
 //
@@ -28600,18 +29224,22 @@ fn duration_ms_str(numText: Str, unit: Str) -> Str {
 //          is instead of widening twenty of them for one key; `cx_at` sets it
 //          at the statement boundaries, which is the same granularity a
 //          single-line statement gives the reference's own `op.line`.
-type CCtx = { reqs: List[Str], cases: List[Bind], fns: List[Bind],
+type CCtx = { reqs: List[Str], cases: List[Bind], sigs: List[Bind],
+              fns: List[Bind],
               fnps: List[Bind], wit: List[Str], al: Map[Str, Str],
               cprovs: List[Bind], cfg: Str, ln: Int, reqops: List[Bind],
               handles: Bool, xundo: Map[Str, Str], strreqs: List[Bind],
+              srep: List[Bind],
               col: List[Str], sl: Map[Str, List[Int]], aops: List[Str] }
 
 // `cx` re-stamped with the line of the statement now being lowered.
 fn cx_at(cx: CCtx, n: Int) -> CCtx {
-  return { reqs: cx.reqs, cases: cx.cases, fns: cx.fns, fnps: cx.fnps,
+  return { reqs: cx.reqs, cases: cx.cases, sigs: cx.sigs, fns: cx.fns,
+           fnps: cx.fnps,
            wit: cx.wit, al: cx.al, cprovs: cx.cprovs, cfg: cx.cfg, ln: n,
            reqops: cx.reqops, handles: cx.handles, xundo: cx.xundo,
-           strreqs: cx.strreqs, col: cx.col, sl: cx.sl, aops: cx.aops }
+           strreqs: cx.strreqs, srep: cx.srep, col: cx.col, sl: cx.sl,
+           aops: cx.aops }
 }
 
 // Membership in a lexical scope, INDEPENDENT of whether the name's type is
@@ -28663,23 +29291,27 @@ fn concat_binds(a: List[Bind], b: List[Bind]) -> List[Bind] {
 }
 
 // The inference environment for a component expression: the program's case
-// table, then this component's `config` record, then the lexical scope, so a
+// table with the module signature table over it (`sig_binds`, the reference's
+// `FNS_KEY`, which `infer_call_ty` instantiates a generic callee's result
+// from), then this component's `config` record, then the lexical scope, so a
 // bound name's declared type is found first (`tenv_get` reads from the end).
 // `config` sits under the scope because it is a header declaration and a local
 // of that name would shadow it, exactly as the reference's `type_env` orders
 // them.
 fn cenv(cx: CCtx, sc: List[Bind]) -> List[Bind] {
-  let base = cx.cfg == "" ? cx.cases : tenv_put(cx.cases, "config", cx.cfg)
+  let base = cx.cfg == "" ? cx.sigs : tenv_put(cx.sigs, "config", cx.cfg)
   return concat_binds(base, sc)
 }
 
 // `cenv` plus the declared returns of the required services' operations
-// (`req_op_returns`), for the two sites where the reference types a lowered
-// node with the service-aware `infer_ir`: a field read's receiver (its
-// `sized_length` mark) and a provide method's returned value (its `widen`
-// mark). A `match` scrutinee keeps `cenv`: the reference types it with
-// `_expr_static_type`, which knows no service, so `match geo.circle(1)` writes
-// no arm `payload_type`. The keys hold a space, so no scope name shadows one.
+// (`req_op_returns`), for the sites where the reference types a lowered node
+// with the service-aware `infer_ir`: a field read's receiver (its
+// `sized_length` mark), typed arithmetic (its `operands` mark) and a provide
+// method's returned value (its `widen` mark). A `match` scrutinee keeps
+// `cenv`: the reference types it with `_expr_static_type`, which reads the
+// signatures but knows no service, so `match some_of(n)` writes the arm's
+// `payload_type` and `match geo.circle(1)` writes none. The keys hold a
+// space, so no scope name shadows one.
 fn cenv_ir(cx: CCtx, sc: List[Bind]) -> List[Bind] {
   return concat_binds(cx.reqops, cenv(cx, sc))
 }
@@ -28692,17 +29324,20 @@ fn cenv_ir(cx: CCtx, sc: List[Bind]) -> List[Bind] {
 // all three were false admissions. Each is decided here over the token stream,
 // the way `verified` in a provide method is, and spelled byte for byte:
 //
-//   * PARSE stage: an `effect` with no `undo` whose acquisition is a dotted call
-//     or path (`effect store.insert(k, v)`). The reference's parser refuses it
-//     before any lowering (parser.py `missing_undo_refusal`): no `use` can turn
-//     a dotted path into a witnessed call, so nothing is deferred. A bare-name
-//     acquisition is deferred to the lowering, which knows the extern table, and
-//     this gate leaves that case alone. Tagged G4, the guarantee the reference's
-//     own `revl.diagnostics.classify` files the message under.
-//   * COMPONENT stage, a top-level activation or provide-method statement: a
-//     witnessed extern called with a site `undo` (lower.py
-//     `_lower_effect_step`, G4). A witnessed extern's declared inverse is the one
-//     the teardown accumulator registers, so the call site may not spell one.
+//   * PARSE stage: an `effect` with no `undo` whose acquisition is not a bare
+//     name (`effect store.insert(k, v)`, a literal, an operator, an effect
+//     block's dotted tail). The reference's parser refuses it before any
+//     lowering (parser.py `missing_undo_refusal`): no `use` can turn such an
+//     expression into a witnessed call, so nothing is deferred. A bare-name
+//     acquisition is deferred to the lowering, which knows the extern table. A
+//     `spawn` with no `undo` is refused here too. Tagged G4, the guarantee the
+//     reference's own `revl.diagnostics.classify` files each message under.
+//   * COMPONENT stage, a top-level activation or provide-method statement whose
+//     acquisition is a bare name, called or not (lower.py `_lower_effect_step`,
+//     G4). A witnessed extern's declared inverse is the one the teardown
+//     accumulator registers, so a call of one may not spell a site `undo`, and
+//     any other such acquisition must spell one: a declared inverse run as its
+//     own effect has nothing to undo it.
 //   * COMPONENT stage, a provide-method `if`/`while`/`for` body: a
 //     teardown-registering step (`effect`, `let … = effect`, a statement
 //     `await`) is refused at its own line (lower.py's method control-flow
@@ -28747,12 +29382,16 @@ fn es_effect_head(ts: List[Token], i: Int) -> Int {
 // Whether the effect statement whose `effect` sits at `i` carries a site
 // `undo`: one at bracket depth 0 before the statement ends, at a depth-0 `}`,
 // `;` or the first depth-0 token on a later line that is not `undo` (the
-// reference reads an `undo` on the next line as the same statement's).
+// reference reads an `undo` on the next line as the same statement's). A
+// provider's `replay(…)` declaration before the `undo` is stepped over, as it
+// may follow a block's `}` on that later line.
 fn es_has_undo(ts: List[Token], i: Int, hi: Int) -> Bool {
   let ln = tkc(ts, i).line
   var depth = 0
   var j = i + 1
   while (j < hi) {
+    if (depth == 0) { j = past_replay_decl(ts, j) }
+    if (j < 0 || j >= hi) { return false }
     let k = tkc(ts, j).kind
     if (depth == 0) {
       if (atw(ts, j, "undo")) { return true }
@@ -28769,41 +29408,254 @@ fn es_has_undo(ts: List[Token], i: Int, hi: Int) -> Bool {
   return false
 }
 
-// The described acquisition of the `effect` at `i` when it is a dotted call or
-// path that ends the statement (`store.insert(k, v)` -> "`store.insert`", the
-// reference's `_describe_expr` over a postfix chain), else "". Anything else —
-// a bare name, a literal, an operator, a block — is not this rule's to decide.
-fn es_dotted_acq(ts: List[Token], i: Int, hi: Int) -> Str {
-  var j = i + 1
-  if (!atk(ts, j, "ident") || !atk(ts, j + 1, ".")) { return "" }
-  var names: List[Str] = [tkc(ts, j).text]
-  j += 1
-  var ok = true
-  while (ok && atk(ts, j, ".")) {
-    if (!atk(ts, j + 1, "ident")) { return "" }
-    names = names.push(tkc(ts, j + 1).text)
-    j += 2
-    if (atk(ts, j, "(")) {
-      let e = close_paren(ts, j)
-      if (e == 0 - 1) { return "" }
-      j = e
-    }
+// The acquisition of an `effect` statement as the reference's parser reads it,
+// for parser.py's undo-less check: `name` is a bare name, called or not
+// (`called`), which the parser defers to the lowering (`deferred`), and `head`
+// is `_describe_expr` for any other. `ok` is false for a shape this reader does
+// not decide (a parse error the parser raises first, a literal whose repr it
+// cannot spell), and the rules that read it stand aside.
+type EsAcq = { name: Str, called: Bool, deferred: Bool, head: Str, ok: Bool }
+
+fn es_no_acq() -> EsAcq {
+  return { name: "", called: false, deferred: false, head: "", ok: false }
+}
+
+// Whether the acquisition read up to `k` ends there: at `hi`, a `}`, `;`,
+// `undo`, `replay(`, or a token on a later line.
+fn es_acq_ends(ts: List[Token], k: Int, hi: Int) -> Bool {
+  return k >= hi || atk(ts, k, "}") || atk(ts, k, ";") || atw(ts, k, "undo")
+    || (ati(ts, k, "replay") && atk(ts, k + 1, "("))
+    || tkc(ts, k).line > tkc(ts, k - 1).line
+}
+
+// The last statement head at the top level of the block `{b .. e}` (`e` just
+// past its `}`), -1 for none.
+fn es_block_tail(ts: List[Token], b: Int, e: Int) -> Int {
+  var t = 0 - 1
+  var depth = 0
+  var j = b + 1
+  while (j < e - 1) {
+    if (depth == 0 && es_head_at(ts, j)) { t = j }
+    let k = tkc(ts, j).kind
+    if (k == "(" || k == "[" || k == "{") { depth += 1 }
+    if (k == ")" || k == "]" || k == "}") { depth -= 1 }
+    j += 1
   }
-  // the chain must end the acquisition: an operator or anything else after it
-  // makes it an expression the reference describes differently
-  let ln = tkc(ts, i).line
-  if (j < hi && tkc(ts, j).line == ln && !atk(ts, j, "}") && !atk(ts, j, ";")
-      && !atw(ts, j, "undo") && !ati(ts, j, "replay")) { return "" }
-  return "`".concat(names.join(".")).concat("`")
+  return t
+}
+
+// The acquisition of the `effect` at `i`: past an `await`, and for an effect
+// block its tail statement, the only one the reference brackets.
+fn es_acq(ts: List[Token], i: Int, hi: Int) -> EsAcq {
+  let aw = atw(ts, i + 1, "await")
+  var a = aw ? i + 2 : i + 1
+  var end = hi
+  if (atk(ts, a, "{")) {
+    if (aw) { return es_no_acq() }
+    let e = close_brace(ts, a)
+    if (e == 0 - 1) { return es_no_acq() }
+    a = es_block_tail(ts, a, e)
+    // a tail that is not an expression statement is the parser's own refusal
+    if (a == 0 - 1 || (atk(ts, a, "kw") && !atw(ts, a, "true") && !atw(ts, a, "false"))) {
+      return es_no_acq()
+    }
+    end = e - 1
+  }
+  let st = tkc(ts, a)
+  if (st.kind == "kw" && !contains(["true", "false", "if", "match"], st.text)) {
+    return es_no_acq()
+  }
+  // a word before the acquisition (`effect shared x.open()`, `effect lease fs
+  // …`) is another effect form
+  if (st.kind == "ident" && atk(ts, a + 1, "ident") && tkc(ts, a + 1).line == st.line) {
+    return es_no_acq()
+  }
+  let r = expr_at(ts, a)
+  if (is_bad(r.e) || !es_acq_ends(ts, r.i, end)) { return es_no_acq() }
+  let name = match r.e {
+    Var(v)  => v,
+    Call(c) => match c.target { Var(v) => v, _ => "" },
+    _       => "",
+  }
+  let called = match r.e { Call(c) => true, _ => false }
+  if (name != "") {
+    return { name: name, called: called, deferred: true, head: "", ok: true }
+  }
+  let head = es_describe(r.e)
+  return { name: "", called: called, deferred: false, head: head, ok: head != "" }
+}
+
+// `_dotted_path`: a call or field chain from a name, as `a.b.c`, else "".
+fn es_path(e: Expr) -> Str {
+  return match e {
+    Var(v)   => v,
+    Call(c)  => es_path(c.target),
+    Field(f) => es_dot(es_path(f.target), f.name),
+    _        => "",
+  }
+}
+
+fn es_dot(p: Str, name: Str) -> Str {
+  return p == "" ? "" : p.concat(".").concat(name)
+}
+
+// parser.py `_describe_expr`, "" for a literal whose repr this reader cannot
+// spell. The lexer has already normalised an integer's spelling.
+fn es_describe(e: Expr) -> Str {
+  let p = es_path(e)
+  if (p != "") { return "`".concat(p).concat("`") }
+  return match e {
+    IntLit(s)   => s,
+    FloatLit(s) => es_float_repr(s),
+    StrLit(s)   => es_str_repr(s),
+    BoolLit(s)  => s == "true" ? "True" : "False",
+    _           => "the expression",
+  }
+}
+
+fn es_hex2(c: Int) -> Str {
+  let h = "0123456789abcdef"
+  var hi = 0
+  var lo = c
+  while (lo >= 16) {
+    lo -= 16
+    hi += 1
+  }
+  return h.charAt(hi).concat(h.charAt(lo))
+}
+
+fn es_zeros(n: Int) -> Str {
+  var out = ""
+  var k = 0
+  while (k < n) {
+    out = out.concat("0")
+    k += 1
+  }
+  return out
+}
+
+// `repr(str)`. A non-ASCII character is kept as written, as python keeps a
+// printable one; of the others only the Latin-1 ones (C1 controls, no-break
+// space, soft hyphen) are escaped, so a rarer unprintable one is the only
+// case where the text can differ.
+fn es_str_repr(v: Str) -> Str {
+  let q = v.indexOf("'") >= 0 && v.indexOf("\"") < 0 ? "\"" : "'"
+  var out = q
+  var k = 0
+  while (k < v.length()) {
+    let c = v.codepoint_at(k)
+    let ch = v.charAt(k)
+    if (ch == q || c == 92) { out = out.concat("\\").concat(ch) }
+    else if (c == 9) { out = out.concat("\\t") }
+    else if (c == 10) { out = out.concat("\\n") }
+    else if (c == 13) { out = out.concat("\\r") }
+    else if (c < 32 || (c >= 127 && c <= 160) || c == 173) {
+      out = out.concat("\\x").concat(es_hex2(c))
+    }
+    else { out = out.concat(ch) }
+    k += 1
+  }
+  return out.concat(q)
+}
+
+// `repr(float)`: the literal's significant digits in python's layout. Up to
+// 17 digits that is the repr whenever the literal is already the shortest
+// spelling that reads back (always, up to 15); a longer one keeps its digits,
+// where python rounds. "" for one out of range, which is refused as infinite.
+fn es_float_repr(text: Str) -> Str {
+  let ei = text.indexOf("e")
+  let man = ei >= 0 ? text.slice(0, ei) : text
+  var exp = 0
+  if (ei >= 0) {
+    var k = ei + 1
+    var neg = false
+    if (text.charAt(k) == "-" || text.charAt(k) == "+") {
+      neg = text.charAt(k) == "-"
+      k += 1
+    }
+    while (k < text.length()) {
+      exp = exp * 10 + "0123456789".indexOf(text.charAt(k))
+      if (exp > 999) { return "" }
+      k += 1
+    }
+    if (neg) { exp = 0 - exp }
+  }
+  let dot = man.indexOf(".")
+  let ip = dot >= 0 ? man.slice(0, dot) : man
+  var ds = dot >= 0 ? ip.concat(man.slice(dot + 1, man.length())) : ip
+  var decpt = ip.length() + exp
+  while (ds.length() > 0 && ds.charAt(0) == "0") {
+    ds = ds.slice(1, ds.length())
+    decpt -= 1
+  }
+  while (ds.length() > 0 && ds.charAt(ds.length() - 1) == "0") {
+    ds = ds.slice(0, ds.length() - 1)
+  }
+  if (ds == "") { return "0.0" }
+  if (decpt > 309 || decpt < 0 - 323) { return "" }
+  if (decpt > 16 || decpt < 0 - 3) {
+    let e = decpt - 1
+    let mag = e < 0 ? 0 - e : e
+    let rest = ds.length() > 1 ? ".".concat(ds.slice(1, ds.length())) : ""
+    return ds.slice(0, 1).concat(rest).concat(e < 0 ? "e-" : "e+")
+      .concat(mag < 10 ? "0" : "").concat(mag.to_str())
+  }
+  if (decpt <= 0) { return "0.".concat(es_zeros(0 - decpt)).concat(ds) }
+  if (decpt >= ds.length()) {
+    return ds.concat(es_zeros(decpt - ds.length())).concat(".0")
+  }
+  return ds.slice(0, decpt).concat(".").concat(ds.slice(decpt, ds.length()))
 }
 
 fn es_no_undo_msg(head: Str) -> Str {
   return "effect has no `undo` and ".concat(head).concat(" is not pure")
 }
 
-// The PARSE-stage rule: the first undo-less dotted effect in any component
-// body, in source order, as the reference's parser raises it.
+// The PARSE-stage rule: the first undo-less `spawn`, or effect whose
+// acquisition is not a bare name, in any component body, in source order, as
+// the reference's parser raises it. A statement-level parse error ahead of the
+// effect statement is raised first, at its own stage: one on an earlier line,
+// or one on the same line that the source up to the statement already draws.
 fn effect_no_undo_scan(ts: List[Token]) -> Verd {
+  let hit = es_no_undo_first(ts)
+  let ev = hit.v
+  if (ev.v == "") { return ev }
+  let sv = stmt_parse_scan(ts)
+  if (sv.v != "" && sv.line > 0 && sv.line < ev.line) { return no_verd() }
+  if (sv.v != "" && sv.line == ev.line && stmt_parse_scan(es_cut(ts, hit.h)).v != "") {
+    return no_verd()
+  }
+  return ev
+}
+
+// A parse-stage refusal and the statement head it sits at.
+type EsHit = { v: Verd, h: Int }
+
+// The tokens before `h`, with every bracket still open there closed on `h`'s
+// line: the source up to that statement, as the parser has read it.
+fn es_cut(ts: List[Token], h: Int) -> List[Token] {
+  var open: List[Str] = []
+  var k = 0
+  while (k < h) {
+    let kd = tkc(ts, k).kind
+    if (kd == "{" || kd == "(" || kd == "[") { open = open.push(kd) }
+    if ((kd == "}" || kd == ")" || kd == "]") && open.length() > 0) {
+      open = open.slice(0, open.length() - 1)
+    }
+    k += 1
+  }
+  let ln = tkc(ts, h).line
+  var out = ts.slice(0, h)
+  var o = open.length() - 1
+  while (o >= 0) {
+    let c = open[o] == "{" ? "}" : (open[o] == "(" ? ")" : "]")
+    out = out.push(mk_tok(c, c, ln))
+    o -= 1
+  }
+  return out.push(mk_tok("eof", "", ln))
+}
+
+fn es_no_undo_first(ts: List[Token]) -> EsHit {
   let spans = model_comp_spans(ts)
   let locals = local_extern_names(ts)
   var s = 0
@@ -28812,9 +29664,12 @@ fn effect_no_undo_scan(ts: List[Token]) -> Verd {
     while (i < spans[s].shi) {
       let h = es_effect_head(ts, i)
       if (h != 0 - 1 && !es_has_undo(ts, i, spans[s].shi + 1)) {
-        let head = es_dotted_acq(ts, i, spans[s].shi + 1)
-        if (head != "") {
-          return mk_verd(tagged("G4", es_no_undo_msg(head)), tkc(ts, h).line)
+        if (atw(ts, atw(ts, i + 1, "await") ? i + 2 : i + 1, "spawn")) {
+          return { v: mk_verd(tagged("G4", es_spawn_no_undo_msg()), tkc(ts, h).line), h: h }
+        }
+        let q = es_acq(ts, i, spans[s].shi + 1)
+        if (q.ok && !q.deferred) {
+          return { v: mk_verd(tagged("G4", es_no_undo_msg(q.head)), tkc(ts, h).line), h: h }
         }
         // issue #3406: an undo-less `effect` of a `local` extern's plain call.
         // The reference decides it in `_lower_effect_step` and names the class
@@ -28822,16 +29677,33 @@ fn effect_no_undo_scan(ts: List[Token]) -> Verd {
         // are refused at parse. The gate keeps both in this one scan.
         if (atk(ts, i + 1, "ident") && atk(ts, i + 2, "(")
             && contains(locals, tkc(ts, i + 1).text)) {
-          return mk_verd(tagged("G4", "effect has no `undo` and `"
+          return { v: mk_verd(tagged("G4", "effect has no `undo` and `"
             .concat(tkc(ts, i + 1).text).concat("` is a `local` extern")),
-            tkc(ts, h).line)
+            tkc(ts, h).line), h: h }
         }
       }
       i += 1
     }
     s += 1
   }
-  return no_verd()
+  return { v: no_verd(), h: 0 - 1 }
+}
+
+// Whether `v` is the component-stage missing-undo verdict of `es_step_verd`.
+fn es_missing_undo(v: Str) -> Bool {
+  return v.indexOf("G4|effect has no `undo` and ") == 0
+    || v.indexOf("G4|effect has no site `undo`: ") == 0
+}
+
+// Whether `v` is a refusal the lowering of an acquisition raises: an
+// undeclared name (G1), a type error (T1), an emission call not marked `emit`.
+fn es_acq_refusal(v: Str) -> Bool {
+  return v.indexOf("G1|") == 0 || v.indexOf("T1|") == 0
+    || (v.indexOf("G4|call to emission `") == 0 && v.indexOf("` must be marked `emit`") > 0)
+}
+
+fn es_spawn_no_undo_msg() -> Str {
+  return "a `spawn` acquisition needs `undo <handle>.dispose()`"
 }
 
 fn es_wit_site_undo_msg(name: Str) -> Str {
@@ -28853,8 +29725,66 @@ fn es_verified_in_flow_msg() -> Str {
   return "a `verified effect` is not allowed inside a provide-method `if`/`while`/`for` body"
 }
 
-// The witnessed-site-undo refusal for the effect statement at `i` (a top-level
-// one), or no verdict.
+// `<class>|<inverse>` for an extern `name` that declares `undo <inverse>(...)`
+// (the reference's `env.extern_class` and `env.extern_undo`), else "".
+fn es_declared_inverse(ts: List[Token], name: Str) -> Str {
+  var i = 0
+  while (i < ts.length() && !atk(ts, i, "eof")) {
+    if (atw(ts, i, "extern")) {
+      var j = i + 1
+      while (j < ts.length() && !atw(ts, j, "fn") && !atk(ts, j, "eof")) { j += 1 }
+      if (atw(ts, j, "fn") && ati(ts, j + 1, name)) {
+        let inv = declared_inverse_at(ts, ret_at(ts, params_at(ts, j + 3).i))
+        let bar = inv.indexOf("|")
+        if (bar <= 0) { return "" }
+        return tkc(ts, i + 1).text.concat("|").concat(inv.slice(0, bar))
+      }
+      i = j + 1
+    } else { i += 1 }
+  }
+  return ""
+}
+
+// parser.py `missing_undo_refusal` for a bare-name acquisition: a declared
+// inverse that is never replayed is named, else the generic wording.
+fn es_missing_undo_msg(ts: List[Token], name: Str) -> Str {
+  let head = "`".concat(name).concat("`")
+  let d = es_declared_inverse(ts, name)
+  if (d == "") { return es_no_undo_msg(head) }
+  let bar = d.indexOf("|")
+  let cls = d.slice(0, bar)
+  let article = contains(["a", "e", "i", "o", "u"], cls.slice(0, 1)) ? "an" : "a"
+  return "effect has no site `undo`: ".concat(head).concat(" declares `undo ")
+    .concat(d.slice(bar + 1, d.length())).concat("(...)`, but ").concat(article)
+    .concat(" `").concat(cls).concat("` extern's declared inverse is never replayed")
+}
+
+// lower.py `_lower_effect_step` over the effect statement at `i` (a top-level
+// one) whose acquisition is a bare name: a witnessed call may not spell a site
+// `undo`, and any other acquisition must. In a provide method (`mth`) a bound
+// acquisition other than a `spawn` is refused before this step is lowered.
+fn es_step_verd(ts: List[Token], i: Int, hi: Int, cx: Ctx, wit: List[Str],
+                mth: Bool) -> Verd {
+  let h = es_effect_head(ts, i)
+  if (h == 0 - 1 || (mth && atw(ts, h, "let"))) { return no_verd() }
+  let q = es_acq(ts, i, hi)
+  if (!q.ok || !q.deferred) { return no_verd() }
+  let called = q.called
+  let sited = es_has_undo(ts, i, hi)
+  if (called && contains(wit, q.name)) {
+    if (!sited) { return no_verd() }
+    return mk_verd(tagged("G4", es_wit_site_undo_msg(q.name)), tkc(ts, h).line)
+  }
+  // the acquisition is lowered first: a name the walk refuses as undeclared
+  // (G1) is refused there, at the same line
+  let resolved = called ? call_head_declared(cx, q.name) : bare_declared(cx, q.name)
+  if (sited || !resolved) { return no_verd() }
+  return mk_verd(tagged("G4", es_missing_undo_msg(ts, q.name)), tkc(ts, h).line)
+}
+
+// The witnessed-site-undo refusal for the effect statement at `i`, or no
+// verdict. A bracket admitted under a provide-method `if` (issue #3339) is
+// judged by this rule alone; a top-level one goes through `es_step_verd`.
 fn es_wit_verd(ts: List[Token], i: Int, hi: Int, wit: List[Str]) -> Verd {
   let h = es_effect_head(ts, i)
   if (h == 0 - 1) { return no_verd() }
@@ -28941,7 +29871,7 @@ fn es_flow_at(ts: List[Token], i: Int, hi: Int, wit: List[Str]) -> EsFlow {
 // The first component-stage refusal in one brace-bodied method body `{lo ..
 // hi}`, read in source order: a top-level witnessed site `undo`, or a
 // teardown-registering step inside a control-flow block.
-fn es_method_body(ts: List[Token], lo: Int, hi: Int, wit: List[Str]) -> Verd {
+fn es_method_body(ts: List[Token], lo: Int, hi: Int, cx: Ctx, wit: List[Str]) -> Verd {
   var depth = 0
   var i = lo + 1
   while (i < hi - 1) {
@@ -28952,7 +29882,7 @@ fn es_method_body(ts: List[Token], lo: Int, hi: Int, wit: List[Str]) -> Verd {
       i = f.end
     } else {
       if (depth == 0) {
-        let w = es_wit_verd(ts, i, hi - 1, wit)
+        let w = es_step_verd(ts, i, hi - 1, cx, wit, true)
         if (w.v != "") { return w }
       }
       let k = tkc(ts, i).kind
@@ -28966,7 +29896,7 @@ fn es_method_body(ts: List[Token], lo: Int, hi: Int, wit: List[Str]) -> Verd {
 
 // The first refusal across the `fn` methods of one `provide` block `{lo .. hi}`.
 // An arrow method (`fn m() = …`) has no statement body, so it is stepped over.
-fn es_provide(ts: List[Token], lo: Int, hi: Int, wit: List[Str]) -> Verd {
+fn es_provide(ts: List[Token], lo: Int, hi: Int, cx: Ctx, wit: List[Str]) -> Verd {
   var depth = 0
   var i = lo + 1
   while (i < hi - 1) {
@@ -28978,7 +29908,7 @@ fn es_provide(ts: List[Token], lo: Int, hi: Int, wit: List[Str]) -> Verd {
       if (atk(ts, j, "{")) {
         let e = close_brace(ts, j)
         if (e == 0 - 1) { return no_verd() }
-        let v = es_method_body(ts, j, e, wit)
+        let v = es_method_body(ts, j, e, cx, wit)
         if (v.v != "") { return v }
         i = e
       } else {
@@ -28997,7 +29927,7 @@ fn es_provide(ts: List[Token], lo: Int, hi: Int, wit: List[Str]) -> Verd {
 // The component-stage half for the component named `cname`: the first refusal
 // over its top-level activation statements and its `provide` blocks, in source
 // order, or no verdict.
-fn effect_stmt_verd(ts: List[Token], cname: Str, wit: List[Str]) -> Verd {
+fn effect_stmt_verd(ts: List[Token], cname: Str, cx: Ctx, wit: List[Str]) -> Verd {
   let spans = model_comp_spans(ts)
   var s = 0
   while (s < spans.length()) {
@@ -29010,12 +29940,16 @@ fn effect_stmt_verd(ts: List[Token], cname: Str, wit: List[Str]) -> Verd {
           while (j < spans[s].shi && !atk(ts, j, "{")) { j += 1 }
           let e = close_brace(ts, j)
           if (e == 0 - 1) { return no_verd() }
-          let v = es_provide(ts, j, e, wit)
+          let v = es_provide(ts, j, e, cx, wit)
           if (v.v != "") { return v }
           i = e
         } else {
           if (depth == 0) {
-            let w = es_wit_verd(ts, i, spans[s].shi + 1, wit)
+            if (atw(ts, i, "if") && es_head_at(ts, i)) {
+              let g = es_guard(ts, i)
+              if (g.v.v != "") { return g.v }
+            }
+            let w = es_step_verd(ts, i, spans[s].shi + 1, cx, wit, false)
             if (w.v != "") { return w }
           }
           let k = tkc(ts, i).kind
@@ -29029,6 +29963,52 @@ fn effect_stmt_verd(ts: List[Token], cname: Str, wit: List[Str]) -> Verd {
     s += 1
   }
   return no_verd()
+}
+
+// lower.py `_lower_component_guard_stmts`: an activation `if` guard holds
+// only `fail` and nested guards, so an undo-less effect (any statement) in one
+// is refused when the lowering reaches it. `h` is the index just past the
+// guard, -1 for a shape this reader does not decide.
+fn es_guard(ts: List[Token], i: Int) -> EsHit {
+  let none = { v: no_verd(), h: 0 - 1 }
+  if (!atk(ts, i + 1, "(")) { return none }
+  let c = close_paren(ts, i + 1)
+  if (c == 0 - 1 || !atk(ts, c, "{")) { return none }
+  let e = close_brace(ts, c)
+  if (e == 0 - 1) { return none }
+  let b = es_guard_body(ts, c, e)
+  if (b.v.v != "" || b.h == 0 - 1) { return b }
+  if (!atw(ts, e, "else")) { return { v: no_verd(), h: e } }
+  if (atw(ts, e + 1, "if")) { return es_guard(ts, e + 1) }
+  if (!atk(ts, e + 1, "{")) { return none }
+  let e2 = close_brace(ts, e + 1)
+  if (e2 == 0 - 1) { return none }
+  return es_guard_body(ts, e + 1, e2)
+}
+
+// The statements of the guard block `{b .. e}` (`e` just past its `}`).
+fn es_guard_body(ts: List[Token], b: Int, e: Int) -> EsHit {
+  var j = b + 1
+  while (j < e - 1) {
+    if (atk(ts, j, ";")) {
+      j += 1
+    } else if (atw(ts, j, "fail")) {
+      let r = expr_at(ts, j + 1)
+      if (is_bad(r.e) || r.i <= j) { return { v: no_verd(), h: 0 - 1 } }
+      j = r.i
+    } else if (atw(ts, j, "if")) {
+      let g = es_guard(ts, j)
+      if (g.v.v != "" || g.h == 0 - 1) { return g }
+      j = g.h
+    } else {
+      return { v: mk_verd(tagged("G6", es_guard_msg()), tkc(ts, j).line), h: e }
+    }
+  }
+  return { v: no_verd(), h: e }
+}
+
+fn es_guard_msg() -> Str {
+  return "only `fail` (and nested `if` guards) may appear in a component guard"
 }
 
 // The component's one verdict when a component-stage effect rule also fires.
@@ -30044,13 +31024,19 @@ fn cir_block_arm(a: ArmN, sc: List[Bind], hostSc: List[Str], cx: CCtx) -> IrRes 
     let v = cir_expr(s.value, inner, hostSc, cx)
     if (!v.ok) { return mk_irres(false, "") }
     let safe = safe_name(s.name, inner, hostSc)
-    let ty = s.ty != "" ? s.ty : infer(s.value, cenv_ir(cx, inner))
+    let declared = s.ty != "" ? alias_subst(s.ty, cx.al) : ""
+    // an annotated binding pins a generic record literal only: the reference's
+    // block arm writes no empty-literal pin
+    let rec_pin = pins_record_expected(v.js, declared, cenv(cx, inner))
+    let value = rec_pin == "" ? v.js
+      : v.js.slice(0, v.js.length() - 1).concat(", \"expected\": ").concat(jstr(rec_pin)).concat("}")
+    let ty = declared != "" ? declared : infer(s.value, cenv_ir(cx, inner))
     inner = inner.push({ name: s.name, ty: ty })
     if (safe != s.name) {
       inner = inner.push({ name: "rename ".concat(s.name), ty: safe })
     }
     let st = "{\"step\": \"let\", \"name\": ".concat(jstr(safe))
-      .concat(", \"value\": ").concat(v.js)
+      .concat(", \"value\": ").concat(value)
       .concat(", \"mutable\": ").concat(s.mutable ? "true" : "false").concat("}")
     stmts = i == 0 ? st : stmts.concat(", ").concat(st)
     i += 1
@@ -30667,18 +31653,23 @@ fn cir_if_end(ts: List[Token], i: Int) -> Int {
 fn cir_method_stmts(ts: List[Token], lo: Int, hi: Int, cx: CCtx, sc: List[Bind], hostSc: List[Str], acc: Str, top: Bool) -> IrRes {
   if (lo >= hi || atk(ts, lo, "}")) { return mk_irres(true, acc) }
   if (atk(ts, lo, ";")) { return cir_method_stmts(ts, lo + 1, hi, cx, sc, hostSc, acc, top) }
-  if (atw(ts, lo, "effect")) {
-    if (atw(ts, lo + 1, "spawn")) { return cir_fail_why(ts, lo, "a `spawn` that is not bound to a handle") }
-    let acq = expr_at(ts, lo + 1)
+  // issue #1897: `verified effect …` heads a method statement too, and only a
+  // witnessed acquisition takes it (the reference refuses a site `undo`)
+  let mef = atw(ts, lo, "verified") ? lo + 1 : lo
+  let mver = mef == lo + 1
+  if (atw(ts, mef, "effect")) {
+    if (atw(ts, mef + 1, "spawn")) { return cir_fail_why(ts, lo, "a `spawn` that is not bound to a handle") }
+    let acq = expr_at(ts, mef + 1)
     if (is_bad(acq.e)) { return cir_fail_why(ts, lo, "an `effect` acquisition") }
-    let ae = cir_expr(acq.e, sc, hostSc, cx_at(cx, tkc(ts, lo + 1).line))
+    let ae = cir_expr(acq.e, sc, hostSc, cx_at(cx, tkc(ts, mef + 1).line))
     if (!ae.ok) { return cir_fail_why(ts, lo, "an `effect` acquisition outside the producer's expression surface") }
     if (!atw(ts, acq.i, "undo")) {
       if (!is_witnessed_acq(acq.e, cx)) { return cir_fail_why(ts, lo, "an acquisition without `undo` that is not a witnessed extern") }
-      let wstep = "{\"step\": \"effect\", \"acquire\": ".concat(ae.js).concat("}")
+      let wstep = with_verified("{\"step\": \"effect\", \"acquire\": ".concat(ae.js).concat("}"), mver)
       let wacc = acc == "" ? wstep : acc.concat(", ").concat(wstep)
       return cir_method_stmts(ts, acq.i, hi, cx, sc, hostSc, wacc, top)
     }
+    if (mver) { return cir_fail_why(ts, lo, "a `verified` method effect with a site `undo`") }
     let und = expr_at(ts, acq.i + 1)
     if (is_bad(und.e)) { return cir_fail_why(ts, lo, "an `effect` undo expression") }
     let ue = cir_expr(und.e, sc, hostSc, cx_at(cx, tkc(ts, acq.i + 1).line))
@@ -30868,26 +31859,47 @@ fn cir_method_stmts(ts: List[Token], lo: Int, hi: Int, cx: CCtx, sc: List[Bind],
     let mutable = atw(ts, lo, "var")
     let name = tkc(ts, lo + 1).text
     var j = lo + 2
-    if (atk(ts, j, ":")) { j = type_at(ts, j + 1).i }
+    var declared = ""
+    if (atk(ts, j, ":")) {
+      let tr = type_at(ts, j + 1)
+      declared = alias_subst(tr.ty, cx.al)
+      j = tr.i
+    }
     if (!atk(ts, j, "=")) { return cir_fail_why(ts, lo, "a `let`/`var` binding without `=`") }
     let r = expr_at(ts, j + 1)
     if (is_bad(r.e) || r.i <= j + 1) { return cir_fail_why(ts, lo, "a `let`/`var` binding whose value the producer cannot read") }
     let ve = cir_expr(r.e, sc, hostSc, cx_at(cx, tkc(ts, j + 1).line))
     if (!ve.ok) { return cir_fail_why(ts, lo, "a `let`/`var` binding whose value is outside the producer's expression surface") }
+    // an annotated binding pins its value as `_lower_provide` does: the
+    // empty-literal pin, then the generic-record one (no widen, no
+    // return-only-call pin on this path)
+    var value = ve.js
+    if (declared != "" && pins_empty_literal(value, declared)) {
+      value = value.slice(0, value.length() - 1)
+        .concat(", \"expected\": ").concat(jstr(declared)).concat("}")
+    }
+    let rec_pin = pins_record_expected(value, declared, cenv(cx, sc))
+    if (rec_pin != "") {
+      value = value.slice(0, value.length() - 1)
+        .concat(", \"expected\": ").concat(jstr(rec_pin)).concat("}")
+    }
     // the binder's escape (`_lower_provide`'s `_alloc_safe`, against the
     // parameters, the earlier locals and the component scope), carried to
     // the reads as a `rename` row: `let Some = step` binds `Some_` and the
     // call `Some(3)` on it reads the same id (issue #2490)
     let safe = safe_name(name, sc, hostSc)
     let step = "{\"step\": \"let\", \"name\": ".concat(jstr(safe)).concat(", \"value\": ")
-      .concat(ve.js).concat(", \"mutable\": ").concat(mutable ? "true" : "false").concat("}")
+      .concat(value).concat(", \"mutable\": ").concat(mutable ? "true" : "false").concat("}")
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     // `var`-ness rides the SAME scope list under the reserved `mut <name>` key
     // the module-fn producer already uses, so the inverse-capture rule reads
     // the mutable set without a second threaded parameter. A `let` that SHADOWS
     // a `var` writes the key back, and `tenv_get`'s last-wins scan makes the
     // shadow win.
-    var sc1 = sc.push({ name: name, ty: value_ty(r.e, cenv_ir(cx, sc)) })
+    // An annotated binding holds its declared type, as the reference's
+    // `type_env` does, so a later read types from the annotation.
+    let bty = declared != "" ? declared : value_ty(r.e, cenv_ir(cx, sc))
+    var sc1 = sc.push({ name: name, ty: bty })
     if (safe != name) { sc1 = sc1.push({ name: "rename ".concat(name), ty: safe }) }
     let sc2 = env_mut_put(sc1, name, mutable)
     return cir_method_stmts(ts, r.i, hi, cx, sc2, hostSc, nacc, top)
@@ -31264,6 +32276,15 @@ fn step_async(js: Str) -> Str {
   return js.slice(0, js.length() - 1).concat(", \"async\": true}")
 }
 
+// The additive `"verified": true` flag on an activation effect spelled
+// `verified effect …` (syntax-2.0 §7, inverse round-trip testing). The
+// reference sets it after `bind` and `setup`, ahead of `async` and `inverse`,
+// and an unmarked effect carries no key.
+fn with_verified(js: Str, v: Bool) -> Str {
+  if (!v) { return js }
+  return js.slice(0, js.length() - 1).concat(", \"verified\": true}")
+}
+
 // The additive `"inverse"` provenance key (issue #1859), spliced onto an
 // already-closed step object exactly as `step_async` splices `"async"`. An
 // empty verdict writes NO key: the reference appends one only when the site has
@@ -31273,6 +32294,123 @@ fn with_inverse(js: Str, inv: Str) -> Str {
   if (inv == "") { return js }
   return js.slice(0, js.length() - 1)
     .concat(", \"inverse\": ").concat(jstr(inv)).concat("}")
+}
+
+// The resource HANDLE types (item 308, `resources.resource_taint`): every
+// `extern acquire` return that is a nominal opaque handle, closed over each
+// record field and variant payload that names one, to a fixed point. `cases`
+// is the program's type table (`case_binds`).
+fn handle_types(ts: List[Token], cases: List[Bind]) -> List[Str] {
+  var out: List[Str] = []
+  var i = 0
+  while (i < ts.length() && !atk(ts, i, "eof")) {
+    if (atw(ts, i, "extern")) {
+      var j = i + 1
+      var isAcq = false
+      while (j < ts.length() && !atw(ts, j, "fn") && !atk(ts, j, "eof")) {
+        if (atw(ts, j, "acquire")) { isAcq = true }
+        j += 1
+      }
+      if (isAcq && atw(ts, j, "fn")) {
+        let ps = params_at(ts, j + 3)
+        if (atk(ts, ps.i, "arrow")) {
+          let rt = type_at(ts, ps.i + 1)
+          if (rt.ok && nominal_handle(rt.ty) && !contains(out, rt.ty)) { out = out.push(rt.ty) }
+        }
+      }
+      i = j + 1
+    } else { i += 1 }
+  }
+  var grew = true
+  while (grew) {
+    grew = false
+    var k = 0
+    while (k < cases.length()) {
+      let row = cases[k]
+      var owner = ""
+      if (starts_with(row.name, "field ")) {
+        let rest = row.name.slice(6, row.name.length())
+        let dot = rest.indexOf(".")
+        owner = dot > 0 ? rest.slice(0, dot) : ""
+      } else if (starts_with(row.name, "payload ")) {
+        let cn = row.name.slice(8, row.name.length())
+        owner = parse_head(tenv_get(cases, "case ".concat(cn)))
+      }
+      if (owner != "" && !contains(out, owner) && names_handle(row.ty, out)) {
+        out = out.push(owner)
+        grew = true
+      }
+      k += 1
+    }
+  }
+  return out
+}
+
+// The type an acquisition yields for the handle rule: what it infers to, else,
+// for a call of a declared callee by bare name, that callee's declared return
+// (an extern's, which `infer` leaves to the signature table).
+fn acq_decl_ty(e: Expr, inferred: Str, env: List[Bind]) -> Str {
+  if (inferred != "") { return inferred }
+  return match e {
+    Call(c) => match c.target {
+      Var(n) => tenv_get(env, sig_key("sigr", n)),
+      _      => "",
+    },
+    _       => "",
+  }
+}
+
+// R0's nominal opaque handle (`resources.acquire_return_is_nominal_handle`):
+// a bare capitalized name that is no primitive and no builtin carrier.
+fn nominal_handle(t: Str) -> Bool {
+  if (t == "" || parse_head(t) != t || t.indexOf("{") >= 0 || t.indexOf("-") >= 0
+      || t.indexOf("(") >= 0) { return false }
+  let prims = ["Int", "Int32", "Float", "F64", "Num", "Str", "Bool", "Bytes",
+               "Unit", "Any", "Never", "Value", "Opt", "List", "Map", "Result"]
+  if (contains(prims, t)) { return false }
+  let c = t.codepoint_at(0)
+  return c >= 65 && c <= 90
+}
+
+// `resources.resource_in`: whether the type spelling `t` names one of
+// `handles` as a whole word.
+fn names_handle(t: Str, handles: List[Str]) -> Bool { return handle_in(t, handles) != "" }
+
+// The handle `t` names, the first in sorted order as the reference reports it,
+// or "".
+fn handle_in(t: Str, handles: List[Str]) -> Str {
+  let hs = sort_strs(handles)
+  var h = 0
+  while (h < hs.length()) {
+    let n = hs[h]
+    var k = 0
+    while (k + n.length() <= t.length()) {
+      if (t.slice(k, k + n.length()) == n
+          && (k == 0 || !word_cp(t.codepoint_at(k - 1)))
+          && (k + n.length() == t.length() || !word_cp(t.codepoint_at(k + n.length())))) {
+        return n
+      }
+      k += 1
+    }
+    h += 1
+  }
+  return ""
+}
+
+fn word_cp(c: Int) -> Bool {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn shared_no_handle_msg(bind: Str) -> Str {
+  return "`effect shared` requires a resource handle, but `".concat(bind)
+    .concat("` binds a non-handle value (its acquire returns no nominal opaque handle to count holders of)")
+}
+
+// One more `"key": <value JSON>` spliced onto an already-closed object, for a
+// key the reference threads on after the object is built (`mode`, `replay`).
+fn with_key(js: Str, key: Str, val: Str) -> Str {
+  return js.slice(0, js.length() - 1)
+    .concat(", ").concat(jstr(key)).concat(": ").concat(val).concat("}")
 }
 
 // =============================================================== streams (130)
@@ -31354,7 +32492,7 @@ fn safe_name(n: Str, sc: List[Bind], hostSc: List[Str]) -> Str {
 // --------------------------------------------------------------- subscribe
 
 type SubR = { sub: Str, at: Int, ok: Bool }
-type SubQ = { pol: Str, buf: Str, drn: Str, at: Int, ok: Bool }
+type SubQ = { pol: Str, buf: Str, drn: Str, rep: Str, at: Int, ok: Bool }
 
 // One `subscribe` head source, or one fan-in operand: a bare stream name (a
 // bound stream, or a required `Stream[T]`) or a nested `merge`.
@@ -31421,33 +32559,108 @@ fn cir_sub_stages(ts: List[Token], k: Int, sc: List[Bind], hostSc: List[Str],
                         acc == "" ? seg : acc.concat(", ").concat(seg))
 }
 
-// `[policy <name>] [buffer <n>] [drain <n><unit>]` — the Slice 4.4 tail. Bare
-// words, order-free, each at most once (`_subscribe_quals`,
-// src/revl/parser.py:7045). `drain` is a duration, normalized to ms.
+// `[policy <name>] [buffer <n>] [drain <n><unit>] [replay(…)]`: the Slice
+// 4.4 tail and the §4.5 request. Bare words, order-free, each at most once
+// (`_subscribe_quals`, src/revl/parser.py:7376). `drain` is a duration,
+// normalized to ms; `replay` is read by the provider declaration's own routine,
+// as the parser reads both ends with `_parse_replay_qual`.
 fn at_sub_qual(ts: List[Token], i: Int) -> Bool {
   return ati(ts, i, "policy") || ati(ts, i, "buffer") || ati(ts, i, "drain")
+    || ati(ts, i, "replay")
 }
 
-fn cir_sub_quals(ts: List[Token], k: Int, pol: Str, buf: Str, drn: Str) -> SubQ {
-  if (!at_sub_qual(ts, k)) { return { pol: pol, buf: buf, drn: drn, at: k, ok: true } }
-  let bad = { pol: "", buf: "", drn: "", at: k, ok: false }
+fn cir_sub_quals(ts: List[Token], k: Int, pol: Str, buf: Str, drn: Str,
+                 rep: Str) -> SubQ {
+  if (!at_sub_qual(ts, k)) {
+    return { pol: pol, buf: buf, drn: drn, rep: rep, at: k, ok: true }
+  }
+  let bad = { pol: "", buf: "", drn: "", rep: "", at: k, ok: false }
   let w = tkc(ts, k).text
+  if (w == "replay") {
+    let rp = cir_replay_decl(ts, k)
+    if (rep != "" || !rp.ok) { return bad }
+    return cir_sub_quals(ts, rp.i, pol, buf, drn, rp.js)
+  }
   if (w == "policy") {
     if (pol != "" || !atk(ts, k + 1, "ident")) { return bad }
     let p = tkc(ts, k + 1).text
     if (!(p == "error" || p == "drop_newest" || p == "drop_oldest" || p == "block")) {
       return bad
     }
-    return cir_sub_quals(ts, k + 2, p, buf, drn)
+    return cir_sub_quals(ts, k + 2, p, buf, drn, rep)
   }
   if (w == "buffer") {
     if (buf != "" || !atk(ts, k + 1, "int")) { return bad }
-    return cir_sub_quals(ts, k + 2, pol, tkc(ts, k + 1).text, drn)
+    return cir_sub_quals(ts, k + 2, pol, tkc(ts, k + 1).text, drn, rep)
   }
   if (drn != "" || !atk(ts, k + 1, "int") || !atk(ts, k + 2, "ident")) { return bad }
   let d = duration_ms_str(tkc(ts, k + 1).text, tkc(ts, k + 2).text)
   if (d == "") { return bad }
-  return cir_sub_quals(ts, k + 3, pol, buf, d)
+  return cir_sub_quals(ts, k + 3, pol, buf, d, rep)
+}
+
+// The item count a replay JSON (`cir_replay_decl`) holds, -1 for a cursor.
+fn replay_count(js: Str) -> Int {
+  if (!starts_with(js, "{\"count\": ")) { return 0 - 1 }
+  return dec_value(js.slice(10, js.length() - 1))
+}
+
+// Whether a consumer's `replay(…)` request `want` is admitted against the
+// provider's declaration `decl` ("" when it declares none), as
+// `_admit_replay` (src/revl/lower.py:12829) admits it: only when declared, in
+// the SHAPE declared, a cursor naming the provider's own and a count no
+// larger than the backlog it holds.
+fn replay_admits(want: Str, decl: Str) -> Bool {
+  if (decl == "") { return false }
+  let n = replay_count(want)
+  if (n < 0) { return want == decl }
+  return replay_count(decl) >= n
+}
+
+// A stream provider's `replay(<n>)` / `replay(from: "<durable>")` declaration
+// at `k` (parser.py `_parse_replay_qual`, lower.py `_lower_replay_decl`): its
+// JSON, `{"count": n}` or `{"cursor": "<name>"}`, and the index past it; `js`
+// is "" when no declaration is there. A durable cursor is a non-empty string
+// LITERAL, the only name writable into the WAL as it stands.
+type ReplayD = { js: Str, i: Int, ok: Bool }
+
+fn cir_replay_decl(ts: List[Token], k: Int) -> ReplayD {
+  if (!ati(ts, k, "replay")) { return { js: "", i: k, ok: true } }
+  let bad = { js: "", i: k, ok: false }
+  if (!atk(ts, k + 1, "(")) { return bad }
+  if (atk(ts, k + 2, "int") && atk(ts, k + 3, ")")) {
+    let n = dec_value(tkc(ts, k + 2).text)
+    if (n < 1) { return bad }
+    return { js: "{\"count\": ".concat(n.to_str()).concat("}"), i: k + 4, ok: true }
+  }
+  if (ati(ts, k + 2, "from") && atk(ts, k + 3, ":") && atk(ts, k + 4, "string")
+      && atk(ts, k + 5, ")") && tkc(ts, k + 4).text != "") {
+    return { js: "{\"cursor\": ".concat(jstr(tkc(ts, k + 4).text)).concat("}"),
+             i: k + 6, ok: true }
+  }
+  return bad
+}
+
+// A lease's `[ttl <n><unit>] [uses <n>]` bounds (parser.py `_lease_acquire`):
+// bare words, order-free, each at most once, each a positive count. `ttl` is
+// normalized to ms; an absent bound is "".
+type LeaseQ = { ttl: Str, uses: Str, at: Int, ok: Bool }
+
+fn cir_lease_quals(ts: List[Token], k: Int, ttl: Str, uses: Str) -> LeaseQ {
+  let bad = { ttl: "", uses: "", at: k, ok: false }
+  if (ati(ts, k, "ttl")) {
+    if (ttl != "" || !atk(ts, k + 1, "int") || !atk(ts, k + 2, "ident")) { return bad }
+    let d = duration_ms_str(tkc(ts, k + 1).text, tkc(ts, k + 2).text)
+    if (d == "" || d == "0") { return bad }
+    return cir_lease_quals(ts, k + 3, d, uses)
+  }
+  if (ati(ts, k, "uses")) {
+    if (uses != "" || !atk(ts, k + 1, "int")) { return bad }
+    let n = dec_value(tkc(ts, k + 1).text)
+    if (n < 1) { return bad }
+    return cir_lease_quals(ts, k + 2, ttl, n.to_str())
+  }
+  return { ttl: ttl, uses: uses, at: k, ok: true }
 }
 
 // ------------------------------------------------------------- event contract
@@ -31724,10 +32937,14 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
   // spawn production, so the head is read at the token level here exactly as
   // the gate's statement reader reads it, and the acquire node is BUILT rather
   // than parsed out of an `Expr`.
-  if (atw(ts, i, "let") && atk(ts, i + 2, "=") && atw(ts, i + 3, "effect")
-      && atw(ts, i + 4, "spawn")) {
+  // `let x = verified effect …`: the marker sits between `=` and `effect`, so
+  // `ef` is the `effect` token either way and the step takes the flag
+  let ef = atw(ts, i + 3, "verified") ? i + 4 : i + 3
+  let ver = ef == i + 4
+  if (atw(ts, i, "let") && atk(ts, i + 2, "=") && atw(ts, ef, "effect")
+      && atw(ts, ef + 1, "spawn")) {
     let name = tkc(ts, i + 1).text
-    let sp = cir_spawn(ts, i + 4, sc, hostSc, cx_at(cx, tkc(ts, i + 4).line))
+    let sp = cir_spawn(ts, ef + 1, sc, hostSc, cx_at(cx, tkc(ts, ef + 1).line))
     if (!sp.ok) { return cir_fail(ts, i) }
     if (!atw(ts, sp.i, "undo")) { return cir_fail(ts, i) }
     // the handle's INSTANCE provenance (the reference's `env.type_env[h] =
@@ -31744,47 +32961,95 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     // tearing down behind a bare `noResidue: true`.
     // issue #2086: `bind` is appended LAST, after the inverse's own keys, as
     // `_lower_effect_step` does (`step["bind"] = bind` after the body is built).
-    let step = with_inverse("{\"step\": \"let-effect\", \"acquire\": ".concat(sp.js)
-      .concat(", \"undo\": ").concat(ue.js).concat(", \"bind\": ").concat(jstr(safe)).concat("}"),
+    let step = with_inverse(with_verified("{\"step\": \"let-effect\", \"acquire\": ".concat(sp.js)
+      .concat(", \"undo\": ").concat(ue.js).concat(", \"bind\": ").concat(jstr(safe)).concat("}"), ver),
       "asserted")
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, und.i, end, cx, provs, sc2, hostSc, nacc)
   }
-  if (atw(ts, i, "let") && atk(ts, i + 2, "=") && atw(ts, i + 3, "effect")) {
+  // `let <l> = effect lease <cap> [ttl <d>] [uses <n>] undo <l>.revoke()`: a
+  // capability lease (item 294, `_lower_lease_step`). `lease` is contextual,
+  // read only ahead of the capability's ident head. The step is BUILT: the
+  // acquire is the reserved `lease-acquire` node and the undo the own-handle
+  // `lease-revoke`, which is the only disposer the surface admits, so it is
+  // read structurally. The reference writes no `verified` key on a lease.
+  if (atw(ts, i, "let") && atk(ts, i + 2, "=") && atw(ts, ef, "effect")
+      && ati(ts, ef + 1, "lease") && atk(ts, ef + 2, "ident")) {
+    let name = tkc(ts, i + 1).text
+    let cap = cap_tok_at(ts, ef + 2, end)
+    if (cap.s == "?") { return cir_fail(ts, i) }
+    let lq = cir_lease_quals(ts, cap.i, "", "")
+    // an unbounded lease is refused at the source (item 344)
+    if (!lq.ok || (lq.ttl == "" && lq.uses == "")) { return cir_fail(ts, i) }
+    let u = lq.at
+    if (!atw(ts, u, "undo") || !ati(ts, u + 1, name) || !atk(ts, u + 2, ".")
+        || !ati(ts, u + 3, "revoke") || !atk(ts, u + 4, "(") || !atk(ts, u + 5, ")")) {
+      return cir_fail(ts, i)
+    }
+    let safe = safe_name(name, sc, hostSc)
+    // a lease minted on a WIRING KEY (item 442) records the key its
+    // capability's root segment names
+    let root = tkc(ts, ef + 2).text
+    let kj = contains(cx.reqs, root) ? ", \"key\": ".concat(jstr(root)) : ""
+    let ln = tkc(ts, i).line.to_str()
+    let bound = jstr(cap.s).concat(", \"ttlMs\": ").concat(lq.ttl == "" ? "null" : lq.ttl)
+      .concat(", \"uses\": ").concat(lq.uses == "" ? "null" : lq.uses)
+    let step = "{\"step\": \"let-effect\", \"bind\": ".concat(jstr(safe))
+      .concat(", \"lease\": {\"capability\": ").concat(bound).concat(kj)
+      .concat("}, \"acquire\": {\"kind\": \"lease-acquire\", \"capability\": ").concat(bound)
+      .concat(", \"line\": ").concat(ln).concat(kj)
+      .concat("}, \"undo\": {\"kind\": \"lease-revoke\", \"handle\": ").concat(jstr(safe))
+      .concat(", \"line\": ").concat(ln).concat("}}")
+    let nacc = acc == "" ? step : acc.concat(", ").concat(step)
+    return cir_body(ts, u + 6, end, cx, provs, cir_bind_scope(sc, name, "", safe),
+                    hostSc, nacc)
+  }
+  if (atw(ts, i, "let") && atk(ts, i + 2, "=") && atw(ts, ef, "effect")) {
     let name = tkc(ts, i + 1).text
     // `let x = effect await <acq> undo <undo>`: the `await` marker sits between
     // `effect` and the acquisition and colours the STEP, not the expression.
     // The effect BLOCK form below is never spelled with one (`effect await {`
     // is not a surface), so the marker only shifts the plain acquisition.
-    let isAsync = atw(ts, i + 4, "await")
-    let aq0 = isAsync ? i + 5 : i + 4
+    let isAsync = atw(ts, ef + 1, "await")
+    let aq0 = isAsync ? ef + 2 : ef + 1
     // `effect await spawn …` is not a surface, and the plain spelling was
     // handled above, so any `spawn` still reaching here keeps refusing.
     if (atw(ts, aq0, "spawn")) { return cir_fail(ts, i) }
     // the effect BLOCK form: pure setup runs before the acquisition, and the
     // acquisition is the block's tail expression
-    if (!isAsync && atk(ts, i + 4, "{")) {
-      let bend = close_brace(ts, i + 4)
+    if (!isAsync && atk(ts, ef + 1, "{")) {
+      let bend = close_brace(ts, ef + 1)
       if (bend == 0 - 1) { return cir_fail(ts, i) }
-      let blk = cir_effect_block(ts, i + 5, bend - 1, cx, sc, hostSc)
+      let blk = cir_effect_block(ts, ef + 2, bend - 1, cx, sc, hostSc)
       if (!blk.ok) { return cir_fail(ts, i) }
       // typed by the tail acquisition over the OUTER scope: the reference
       // infers it after dropping the block's setup-let types (issue #2198)
       let bsafe = safe_name(name, sc, hostSc)
       let bsc = cir_bind_scope(sc, name, value_ty(blk.acqE, cenv_ir(cx, sc)), bsafe)
-      var bstep = "{\"step\": \"let-effect\", \"acquire\": ".concat(blk.acq)
-      var bnext = bend
+      // host provenance, as for a bare acquisition: a tail that lowered to a
+      // host node keeps the host verb surface for the `undo` and every later read
+      let bhostSc = starts_with(blk.acq, "{\"kind\": \"host\"") ? hostSc.push(name) : hostSc
+      // the provider's `replay(…)` follows the block, as it follows a bare
+      // acquisition, and the tail must be the stream source that holds it
+      let brp = cir_replay_decl(ts, bend)
+      if (!brp.ok) { return cir_fail(ts, i) }
+      if (brp.js != "" && !starts_with(blk.acq, "{\"kind\": \"host\", \"fn\": \"Stream.source\"")) {
+        return cir_fail(ts, i)
+      }
+      var bstep = "{\"step\": \"let-effect\", \"acquire\": "
+        .concat(brp.js == "" ? blk.acq : with_key(blk.acq, "replay", brp.js))
+      var bnext = brp.i
       // issue #1859: an absent `undo` records NO key, exactly as the reference
       // reads a step with no `undo` dict; a witnessed acquisition registers its
       // own inverse, so there is nothing for the report to name.
       var binv = ""
-      if (atw(ts, bend, "undo")) {
-        let bund = expr_at(ts, bend + 1)
+      if (atw(ts, brp.i, "undo")) {
+        let bund = expr_at(ts, brp.i + 1)
         if (is_bad(bund.e)) { return cir_fail(ts, i) }
-        let bue = cir_expr(bund.e, bsc, hostSc, cx)
+        let bue = cir_expr(bund.e, bsc, bhostSc, cx)
         if (!bue.ok) { return cir_fail(ts, i) }
         bstep = bstep.concat(", \"undo\": ").concat(bue.js)
-        binv = site_effect_inverse(blk.acqE, blk.acq, bund.e, bue.js, hostSc, cx)
+        binv = site_effect_inverse(blk.acqE, blk.acq, bund.e, bue.js, bhostSc, cx)
         bnext = bund.i
       } else {
         if (!blk.wit) { return cir_fail(ts, i) }
@@ -31793,45 +33058,118 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
       if (blk.setup != "") {
         bstep = bstep.concat(", \"setup\": [").concat(blk.setup).concat("]")
       }
-      bstep = with_inverse(bstep.concat("}"), binv)
+      bstep = with_verified(bstep.concat("}"), ver)
+      if (brp.js != "") { bstep = with_key(bstep, "replay", brp.js) }
+      bstep = with_inverse(bstep, binv)
       let bacc = acc == "" ? bstep : acc.concat(", ").concat(bstep)
-      return cir_body(ts, bnext, end, cx, provs, bsc, hostSc, bacc)
+      let bsc2 = brp.js == "" ? bsc : bsc.push({ name: "replay ".concat(bsafe), ty: brp.js })
+      return cir_body(ts, bnext, end, cx, provs, bsc2, bhostSc, bacc)
     }
-    let acq = expr_at(ts, aq0)
+    // `effect shared <acq>` (item 308, S1): the ownership marker is contextual,
+    // read only ahead of an ident head exactly as the parser reads it, and it
+    // rides the step as `"mode": "shared"`
+    let shared = ati(ts, aq0, "shared") && atk(ts, aq0 + 1, "ident")
+    let aq = shared ? aq0 + 1 : aq0
+    let acq = expr_at(ts, aq)
     if (is_bad(acq.e)) { return cir_fail(ts, i) }
-    let ae = cir_expr(acq.e, sc, hostSc, cx_at(cx, tkc(ts, aq0).line))
+    let ae = cir_expr(acq.e, sc, hostSc, cx_at(cx, tkc(ts, aq).line))
     if (!ae.ok) { return cir_fail(ts, i) }
-    if (!atw(ts, acq.i, "undo")) { return cir_fail(ts, i) }
+    // the provider's own `replay(…)` declaration sits between the acquisition
+    // and its `undo`, and only a stream source holds a backlog to replay
+    let rp = cir_replay_decl(ts, acq.i)
+    if (!rp.ok) { return cir_fail(ts, i) }
+    if (rp.js != "" && !starts_with(ae.js, "{\"kind\": \"host\", \"fn\": \"Stream.source\"")) {
+      return cir_fail(ts, i)
+    }
     let safe = safe_name(name, sc, hostSc)
-    let sc2 = cir_bind_scope(sc, name, value_ty(acq.e, cenv_ir(cx, sc)), safe)
+    let aty = value_ty(acq.e, cenv_ir(cx, sc))
+    let sc2 = cir_bind_scope(sc, name, aty, safe)
+    // `shared` counts the holders of a resource handle (G7); an acquisition
+    // that yields none has nothing to count
+    if (shared && !names_handle(acq_decl_ty(acq.e, aty, cenv(cx, sc)),
+                                handle_types(ts, cx.cases))) {
+      return cir_fail_why(ts, i, shared_no_handle_msg(name))
+    }
     // host provenance (the reference's `env.host_locals`): a bind whose
     // acquisition lowered to a host node keeps the host verb surface, so every
     // later `name.<verb>(…)` is a `call` and not a stdlib builtin.
     let hostSc2 = starts_with(ae.js, "{\"kind\": \"host\"")
       ? hostSc.push(name) : hostSc
-    let und = expr_at(ts, acq.i + 1)
-    if (is_bad(und.e)) { return cir_fail(ts, i) }
-    let ue = cir_expr(und.e, sc2, hostSc2, cx_at(cx, tkc(ts, acq.i + 1).line))
-    if (!ue.ok) { return cir_fail(ts, i) }
-    let step0 = "{\"step\": \"let-effect\", \"acquire\": ".concat(ae.js)
-      .concat(", \"undo\": ").concat(ue.js).concat(", \"bind\": ").concat(jstr(safe)).concat("}")
-    let step1 = with_inverse(step0, site_effect_inverse(acq.e, ae.js, und.e, ue.js,
-      hostSc2, cx_at(cx, tkc(ts, acq.i + 1).line)))
-    let step = isAsync ? step_async(step1) : step1
+    // the declaration is threaded onto the acquire node too, after its own keys
+    var step = "{\"step\": \"let-effect\", \"acquire\": "
+      .concat(rp.js == "" ? ae.js : with_key(ae.js, "replay", rp.js))
+    var next = rp.i
+    var inv = ""
+    if (atw(ts, rp.i, "undo")) {
+      let und = expr_at(ts, rp.i + 1)
+      if (is_bad(und.e)) { return cir_fail(ts, i) }
+      let ucx = cx_at(cx, tkc(ts, rp.i + 1).line)
+      let ue = cir_expr(und.e, sc2, hostSc2, ucx)
+      if (!ue.ok) { return cir_fail(ts, i) }
+      step = step.concat(", \"undo\": ").concat(ue.js)
+      inv = site_effect_inverse(acq.e, ae.js, und.e, ue.js, hostSc2, ucx)
+      next = und.i
+    } else {
+      // a witnessed acquisition registers its own declared inverse, so there
+      // is no `undo` key and nothing for the report to name
+      if (!is_witnessed_acq(acq.e, cx)) { return cir_fail(ts, i) }
+    }
+    step = with_verified(step.concat(", \"bind\": ").concat(jstr(safe)).concat("}"), ver)
+    // `async` before `mode`, `replay` and `inverse`, the order the reference
+    // threads them onto the step after `_lower_effect_step`
+    if (isAsync) { step = step_async(step) }
+    if (shared) { step = with_key(step, "mode", jstr("shared")) }
+    if (rp.js != "") { step = with_key(step, "replay", rp.js) }
+    step = with_inverse(step, inv)
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
-    return cir_body(ts, und.i, end, cx, provs, sc2, hostSc2, nacc)
+    // the declaration a later `subscribe <name> replay(…)` is admitted against,
+    // keyed by the IR id as the reference's `env.replay_sources` is
+    let sc3 = rp.js == "" ? sc2 : sc2.push({ name: "replay ".concat(safe), ty: rp.js })
+    return cir_body(ts, next, end, cx, provs, sc3, hostSc2, nacc)
   }
-  if (atw(ts, i, "effect")) {
-    let isAsync = atw(ts, i + 1, "await")
-    let aq0 = isAsync ? i + 2 : i + 1
+  // `verified effect …`: the marker heads the statement, so `uef` is its
+  // `effect` token either way and the step takes the flag
+  let uef = atw(ts, i, "verified") ? i + 1 : i
+  let uver = uef == i + 1
+  if (atw(ts, uef, "effect")) {
+    let isAsync = atw(ts, uef + 1, "await")
+    let aq0 = isAsync ? uef + 2 : uef + 1
     if (atw(ts, aq0, "spawn")) { return cir_fail(ts, i) }
+    // the unbound effect BLOCK: the `let`-bound block form above with no
+    // `bind`, so the step keys run `acquire`, `undo`, `setup`, `inverse`
+    if (!isAsync && atk(ts, uef + 1, "{")) {
+      let bend = close_brace(ts, uef + 1)
+      if (bend == 0 - 1) { return cir_fail(ts, i) }
+      let blk = cir_effect_block(ts, uef + 2, bend - 1, cx, sc, hostSc)
+      if (!blk.ok) { return cir_fail(ts, i) }
+      var bstep = "{\"step\": \"effect\", \"acquire\": ".concat(blk.acq)
+      var bnext = bend
+      var binv = ""
+      if (atw(ts, bend, "undo")) {
+        let bund = expr_at(ts, bend + 1)
+        if (is_bad(bund.e)) { return cir_fail(ts, i) }
+        let bue = cir_expr(bund.e, sc, hostSc, cx)
+        if (!bue.ok) { return cir_fail(ts, i) }
+        bstep = bstep.concat(", \"undo\": ").concat(bue.js)
+        binv = site_effect_inverse(blk.acqE, blk.acq, bund.e, bue.js, hostSc, cx)
+        bnext = bund.i
+      } else {
+        if (!blk.wit) { return cir_fail(ts, i) }
+      }
+      if (blk.setup != "") {
+        bstep = bstep.concat(", \"setup\": [").concat(blk.setup).concat("]")
+      }
+      bstep = with_inverse(with_verified(bstep.concat("}"), uver), binv)
+      let bacc = acc == "" ? bstep : acc.concat(", ").concat(bstep)
+      return cir_body(ts, bnext, end, cx, provs, sc, hostSc, bacc)
+    }
     let acq = expr_at(ts, aq0)
     if (is_bad(acq.e)) { return cir_fail(ts, i) }
     let ae = cir_expr(acq.e, sc, hostSc, cx_at(cx, tkc(ts, aq0).line))
     if (!ae.ok) { return cir_fail(ts, i) }
     if (!atw(ts, acq.i, "undo")) {
       if (!is_witnessed_acq(acq.e, cx)) { return cir_fail(ts, i) }
-      let wstep0 = "{\"step\": \"effect\", \"acquire\": ".concat(ae.js).concat("}")
+      let wstep0 = with_verified("{\"step\": \"effect\", \"acquire\": ".concat(ae.js).concat("}"), uver)
       let wstep = isAsync ? step_async(wstep0) : wstep0
       let wacc = acc == "" ? wstep : acc.concat(", ").concat(wstep)
       return cir_body(ts, acq.i, end, cx, provs, sc, hostSc, wacc)
@@ -31840,11 +33178,13 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (is_bad(und.e)) { return cir_fail(ts, i) }
     let ue = cir_expr(und.e, sc, hostSc, cx_at(cx, tkc(ts, acq.i + 1).line))
     if (!ue.ok) { return cir_fail(ts, i) }
-    let step0 = "{\"step\": \"effect\", \"acquire\": ".concat(ae.js)
-      .concat(", \"undo\": ").concat(ue.js).concat("}")
-    let step1 = with_inverse(step0, site_effect_inverse(acq.e, ae.js, und.e, ue.js,
+    let step0 = with_verified("{\"step\": \"effect\", \"acquire\": ".concat(ae.js)
+      .concat(", \"undo\": ").concat(ue.js).concat("}"), uver)
+    // `async` before `inverse`, as `_admit_effect_async` runs ahead of the
+    // site's inverse judgment
+    let step1 = isAsync ? step_async(step0) : step0
+    let step = with_inverse(step1, site_effect_inverse(acq.e, ae.js, und.e, ue.js,
       hostSc, cx_at(cx, tkc(ts, acq.i + 1).line)))
-    let step = isAsync ? step_async(step1) : step1
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, und.i, end, cx, provs, sc, hostSc, nacc)
   }
@@ -31937,9 +33277,26 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (!head.ok) { return cir_fail(ts, i) }
     let stg = cir_sub_stages(ts, head.at, sc, hostSc, cx, "")
     if (!stg.ok) { return cir_fail(ts, i) }
-    let q = cir_sub_quals(ts, stg.at, "", "", "")
+    let q = cir_sub_quals(ts, stg.at, "", "", "", "")
     if (!q.ok) { return cir_fail(ts, i) }
     let pol = q.pol == "" ? "error" : q.pol
+    // §4.5: a `replay(…)` request is admitted against the declaration of the
+    // stream it names, on the binder for a local source and on the requirement
+    // for a required one; a fan-in has none. A cursor also needs a position in
+    // the provider's log, which a derived stream and a lossy policy do not keep.
+    if (q.rep != "") {
+      let src = tkc(ts, i + 4).text
+      var decl = ""
+      if (!(ati(ts, i + 4, "merge") && atk(ts, i + 5, "("))) {
+        decl = scope_has(sc, src) ? tenv_get(sc, "replay ".concat(cir_safe_of(sc, src)))
+          : bind_lookup(cx.srep, src, 0)
+      }
+      if (!replay_admits(q.rep, decl)) { return cir_fail(ts, i) }
+      if (replay_count(q.rep) < 0
+          && (stg.sub != "" || pol == "drop_newest" || pol == "drop_oldest")) {
+        return cir_fail(ts, i)
+      }
+    }
     // The `undo` is required by the surface (rule 3.2) and is read
     // STRUCTURALLY: the reference shape-checks the lowered expression against
     // the desugared bracket's own `close` call, so only that spelling reaches
@@ -31957,6 +33314,7 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (stg.sub != "") { acq = acq.concat(", \"stages\": [").concat(stg.sub).concat("]") }
     if (q.buf != "") { acq = acq.concat(", \"buffer\": ").concat(q.buf) }
     if (q.drn != "") { acq = acq.concat(", \"drain\": ").concat(q.drn) }
+    if (q.rep != "") { acq = acq.concat(", \"replay\": ").concat(q.rep) }
     acq = acq.concat("}")
     var step = "{\"step\": \"let-effect\", \"subscribe\": true, \"policy\": "
       .concat(jstr(pol)).concat(", \"acquire\": ").concat(acq)
@@ -31965,6 +33323,7 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
       .concat(", \"bind\": ").concat(jstr(safe))
     if (q.buf != "") { step = step.concat(", \"buffer\": ").concat(q.buf) }
     if (q.drn != "") { step = step.concat(", \"drain\": ").concat(q.drn) }
+    if (q.rep != "") { step = step.concat(", \"replay\": ").concat(q.rep) }
     step = step.concat("}")
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, q.at + 6, end, cx, provs, sc2, hostSc.push(name), nacc)
@@ -32087,6 +33446,18 @@ fn ir_binds_json(bs: List[Bind]) -> Str {
   var i = 0
   while (i < bs.length()) {
     let e = jstr(bs[i].name).concat(": ").concat(jstr(bs[i].ty))
+    out = out == "" ? e : out.concat(", ").concat(e)
+    i += 1
+  }
+  return out
+}
+
+// `ir_binds_json` over rows whose values are already JSON.
+fn ir_raw_binds_json(bs: List[Bind]) -> Str {
+  var out = ""
+  var i = 0
+  while (i < bs.length()) {
+    let e = jstr(bs[i].name).concat(": ").concat(bs[i].ty)
     out = out == "" ? e : out.concat(", ").concat(e)
     i += 1
   }
@@ -32251,6 +33622,49 @@ fn ir_config(ts: List[Token], lo: Int, hi: Int, al: Map[Str, Str]) -> Str {
   return out
 }
 
+// `uses_components_2` over a lowered body's top-level steps: an `if`, a
+// `fail`, or an effect whose block has pure setup.
+fn body_uses_components_2(steps: List[Str]) -> Bool {
+  var k = 0
+  while (k < steps.length()) {
+    let st = steps[k]
+    if (st.startsWith("{\"step\": \"if\"") || st.startsWith("{\"step\": \"fail\"")) { return true }
+    // an effect step carries `setup` only when its block has some; a JSON
+    // string escapes its quotes, so the unescaped key is the step's own
+    let eff = st.startsWith("{\"step\": \"let-effect\"") || st.startsWith("{\"step\": \"effect\"")
+    if (eff && str_has(st, "\"setup\": [")) { return true }
+    k += 1
+  }
+  return false
+}
+
+// The depth-0 comma-separated items of a JSON list's contents, read past
+// string literals, so a `{`, `[` or `,` inside one does not split.
+fn top_json_items(js: Str) -> List[Str] {
+  var out: List[Str] = []
+  var depth = 0
+  var inStr = false
+  var start = 0
+  var i = 0
+  while (i < js.length()) {
+    let c = js.charAt(i)
+    if (inStr) {
+      if (c == "\\") { i += 1 } else { if (c == "\"") { inStr = false } }
+    } else {
+      if (c == "\"") { inStr = true }
+      if (c == "{" || c == "[") { depth += 1 }
+      if (c == "}" || c == "]") { depth -= 1 }
+      if (c == "," && depth == 0) {
+        out = out.push(js.slice(start, i))
+        while (i + 1 < js.length() && js.charAt(i + 1) == " ") { i += 1 }
+        start = i + 1
+      }
+    }
+    i += 1
+  }
+  return start >= js.length() ? out : out.push(js.slice(start, js.length()))
+}
+
 fn comp_has_kw(ts: List[Token], lo: Int, hi: Int, w: Str) -> Bool {
   var k = lo
   while (k < hi) {
@@ -32272,6 +33686,11 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
   var j = i + 2
   var reqs: List[Bind] = []
   var provs: List[Bind] = []
+  // the required streams' replay declarations: qualified key -> JSON for the
+  // `stream_replay` table, binding -> JSON for the body's `subscribe`s
+  var reps: List[Bind] = []
+  var srep: List[Bind] = []
+  var repOk = true
   while (atw(ts, j, "requires") || atw(ts, j, "provides")) {
     let isReq = atw(ts, j, "requires")
     var k = j + 1
@@ -32280,6 +33699,7 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
       let kl = qkey_len(ts, k)
       if (atk(ts, k, "ident") && atk(ts, k + kl, ":")
           && atk(ts, k + kl + 1, "ident")) {
+        let key = qkey_text(ts, k)
         // the declared type is read with `type_at`, not as the bare head ident.
         // A requirement can be PARAMETERIZED — item 130's required-stream
         // coeffect `requires feed: Stream[OrderPlaced]` is the one in the
@@ -32288,10 +33708,26 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
         // short of the reference on every document that declares one, which no
         // corpus document did until `emit_py_corpus/streams.rvl`.
         let rt = type_at(ts, k + kl + 1)
+        let isStream = isReq && rt.ok && starts_with(rt.ty, "Stream[")
         let pair = { name: qkey_text(ts, k),
                      ty: rt.ok ? rt.ty : tkc(ts, k + kl + 1).text }
         if (isReq) { reqs = reqs.push(pair) } else { provs = provs.push(pair) }
         k = rt.ok ? rt.i : k + kl + 2
+        // item 130 §4.5/§6c: the provider-side `replay(…)` a required stream
+        // declares, read by the routine a source's own declaration is read
+        // with. Only a `Stream[T]` requirement holds a backlog; one anywhere
+        // else, or a malformed one, leaves a header this producer cannot emit.
+        if (ati(ts, k, "replay") && atk(ts, k + 1, "(")) {
+          let rp = cir_replay_decl(ts, k)
+          if (rp.ok && isStream) {
+            reps = reps.push({ name: key, ty: rp.js })
+            srep = srep.push({ name: key_binding_of(key), ty: rp.js })
+            k = rp.i
+          } else {
+            repOk = false
+            k += 1
+          }
+        }
       } else { k += 1 }
     }
     j = k
@@ -32301,7 +33737,8 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
   let hi = end == 0 - 1 ? j + 1 : end - 1
   let reqSet = req_binding_names(reqs, 0, [])
   // the program-global facts the body reader needs beyond its lexical scope
-  let cx = { reqs: reqSet, cases: case_binds(ts, al),
+  let cases = case_binds(ts, al)
+  let cx = { reqs: reqSet, sigs: sig_binds(ts, cases, al), cases: cases,
              reqops: req_op_returns(ts, reqs, al, []),
              fns: module_callable_sigs(ts),
              fnps: module_callable_ptypes(ts, al),
@@ -32310,7 +33747,7 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
              cfg: comp_config_struct(ts, lo, hi, al), ln: 0,
              handles: program_names_handles(ts),
              xundo: extern_undo_names(ts),
-             strreqs: stream_req_binds(reqs, 0, []),
+             strreqs: stream_req_binds(reqs, 0, []), srep: srep,
              col: col, sl: sl, aops: req_async_ops(ts, reqs, []) }
   let sc0: List[Bind] = []
   let bodyRes = cir_body(ts, lo, hi, cx, provs, sc0, [], "")
@@ -32325,7 +33762,8 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
   // an `intercept` whose metadata this producer cannot render is a component
   // fact it would emit WITHOUT — so the body is withheld with it, rather than
   // handing an emitter a component that silently lost its interception.
-  if (bodyRes.ok && iceptRes.ok) { js = js.concat(", \"body\": [").concat(bodyRes.js).concat("]") }
+  let bodyOk = bodyRes.ok && iceptRes.ok && repOk
+  if (bodyOk) { js = js.concat(", \"body\": [").concat(bodyRes.js).concat("]") }
   // ...and withheld LOUDLY (issue #2594). The reference always lowers a
   // `body`, so a component without one is a program that lost its provide
   // methods, effects and handlers. `unlowered` names what stopped the
@@ -32334,10 +33772,19 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
   // statement that failed (`cir_fail_in`), the line the reference reports
   // when it refuses the same statement, and the reason is the one its failure
   // point recorded (`cir_fail_why`).
-  if (!bodyRes.ok) {
-    js = js.concat(", \"unlowered\": ").concat(jstr(unlowered_body(bodyRes)))
+  if (!repOk) {
+    js = js.concat(", \"unlowered\": ").concat(jstr("a `requires` replay declaration"))
   } else {
-    if (!iceptRes.ok) { js = js.concat(", \"unlowered\": ").concat(jstr("its `intercept` metadata")) }
+    if (!bodyRes.ok) {
+      js = js.concat(", \"unlowered\": ").concat(jstr(unlowered_body(bodyRes)))
+    } else {
+      if (!iceptRes.ok) { js = js.concat(", \"unlowered\": ").concat(jstr("its `intercept` metadata")) }
+    }
+  }
+  // the required streams' replay declarations, keyed as `requires` is, next
+  // after `body` in the reference's order (`_lower_component`)
+  if (bodyOk && reps.length() > 0) {
+    js = js.concat(", \"stream_replay\": {").concat(ir_raw_binds_json(reps)).concat("}")
   }
   // the realm-placement prelude, in the reference's key order (after `body`):
   // `isolate` then `intercept` (`src/revl/lower.py::_lower_component`).
@@ -32359,7 +33806,11 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
   let bodyV3 = bodyRes.ok && iceptRes.ok
     && (str_has(bodyRes.js, "\"kind\": \"builtin\"") || str_has(bodyRes.js, "\"kind\": \"adt\"")
         || str_has(bodyRes.js, "\"step\": \"stream-iter\""))
-  let v3 = bodyV3 || comp_has_kw(ts, lo, hi, "if") || comp_has_kw(ts, lo, hi, "fail")
+  // the components-2 trigger reads the component's OWN statements, as the
+  // reference's `uses_components_2` reads `comp.body`: an `if` or `fail` in a
+  // provide method or a handler does not count.
+  let comps2 = bodyRes.ok && body_uses_components_2(top_json_items(bodyRes.js))
+  let v3 = bodyV3 || comps2
     || comp_has_kw(ts, lo, hi, "every") || comp_has_kw(ts, lo, hi, "after")
     || comp_has_kw(ts, lo, hi, "spawn")
   let v2 = comp_has_kw(ts, lo, hi, "isolate") || comp_has_kw(ts, lo, hi, "intercept")
@@ -32790,9 +34241,36 @@ fn infer_bare_case(n: Str, env: List[Bind]) -> Str {
   return vc.params.length() > 0 ? vc.ty : adt
 }
 
+// A call to a declared GENERIC callee types as the signature's result with the
+// type parameters its arguments bind substituted in (typecheck.py's `unify`
+// and `substitute` over the `FNS_KEY` row): `xs[0] + id(-1)` sees `Int` on
+// both sides and stamps `operands`, where the `(T) -> T` row the name is bound
+// to answers `T` and stamps nothing. A parameter no argument binds keeps its
+// marker, as the reference's `substitute` leaves it; a definite conflict
+// answers unknown, as its `None` does. The callee must still be the
+// declaration's: a body that rebinds the name calls the local, which the
+// reference reads out of `tenv` first.
+fn infer_generic_call(n: Str, args: List[Expr], env: List[Bind]) -> Str {
+  let ps = sig_params(env, n)
+  var sub: List[Bind] = []
+  var i = 0
+  while (i < ps.length() && i < args.length()) {
+    let r = tk_unify(ps[i], infer(args[i], env), sub, env)
+    if (!r.ok) { return "" }
+    sub = r.sub
+    i += 1
+  }
+  return awaited_return_ty(tk_subst(tenv_get(env, sig_key("sigr", n)), sub))
+}
+
 fn infer_call_ty(c: CallN, env: List[Bind]) -> Str {
   let ctor = infer_ctor(c.target, c.args, env)
   if (ctor != "") { return ctor }
+  let n = match c.target { Var(v) => v, _ => "", }
+  if (n != "" && tenv_get(env, sig_key("sigg", n)) == "1"
+      && tenv_get(env, sig_key("sigv", n)) == tenv_get(env, n)) {
+    return infer_generic_call(n, c.args, env)
+  }
   return infer_callee(c.target, env)
 }
 
@@ -34738,9 +36216,18 @@ fn apply_arg_markers(node: Str, expected: Str, actual: Str) -> Str {
 // to infer from. The reference pins every `maplit` (it only ever builds the
 // empty one) and a `list` that is empty AND declared at a `List[..]`; a
 // non-empty list, and a `List` annotation on anything else, carry nothing.
+// Both JSON spellings are read: the module-fn producer's compact one and the
+// component producer's spaced one.
 fn pins_empty_literal(node: Str, declared: Str) -> Bool {
-  if (node.startsWith("{\"kind\":\"maplit\"")) { return true }
-  return node == "{\"kind\":\"list\",\"items\":[]}" && declared.startsWith("List[")
+  if (ir_kind_is(node, "maplit")) { return true }
+  let empty = node == "{\"kind\":\"list\",\"items\":[]}" || node == "{\"kind\": \"list\", \"items\": []}"
+  return empty && declared.startsWith("List[")
+}
+
+// Is `node`'s top-level `kind` `k`, in either JSON spelling?
+fn ir_kind_is(node: Str, k: Str) -> Bool {
+  return node.startsWith("{\"kind\":\"".concat(k).concat("\""))
+    || node.startsWith("{\"kind\": \"".concat(k).concat("\""))
 }
 
 // `_pin_return_only_call` (issue #2545): an annotated `let`/`var` pins a call
@@ -34767,7 +36254,7 @@ fn pins_return_only_call(node: Str, env: List[Bind]) -> Bool {
 // checker inferred, and the native producer must answer the same type for the
 // byte-identical IR.
 fn pins_record_expected(node: Str, declared: Str, env: List[Bind]) -> Str {
-  if (declared == "" || !node.startsWith("{\"kind\":\"record\"")) { return "" }
+  if (declared == "" || !ir_kind_is(node, "record")) { return "" }
   let h = parse_head(declared)
   if (tenv_get(env, "grec ".concat(h)) == "") { return "" }
   let ps = tenv_get(env, "gpar ".concat(h))
@@ -34798,11 +36285,13 @@ fn marked_tparam_names(s: Str) -> List[Str] {
 
 // `_return_only_tparams`, as one `rog <name>` row per declared callee whose
 // return mentions a type parameter no parameter does. The rows are read from
-// the signature table `sig_binds` builds, the reference's `FNS_KEY`.
+// the signature table `sig_binds` builds, the reference's `FNS_KEY`, and the
+// table itself stays in the body environment: `infer_call_ty` instantiates a
+// generic callee's result from its marked signature.
 fn return_only_rows(ts: List[Token], base: List[Bind],
                     al: Map[Str, Str]) -> List[Bind] {
   let sigs = sig_binds(ts, base, al)
-  var out = base
+  var out = sigs
   var i = base.length()
   while (i < sigs.length()) {
     let row = sigs[i]

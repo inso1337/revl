@@ -820,27 +820,10 @@ LOWER_GAP_DOCS: dict[str, tuple[str, ...]] = {
         # combined path's `comp_provide_pure.rvl`.)
         # no other residual: the fully-native chain reproduces the rest of the
         # go corpus, except the entries below.
-        # issue #2495: the generic-function document. Emitter-exact from the
-        # reference IR (selfhost/emit_go.rvl mirrors the type-parameter list
-        # and the call binding); the native IR producer reads a call to a
-        # generic function back as its declared `T` because selfhost/lower.rvl
-        # does not bind the callee's type parameters from the arguments, so a
-        # `+` over such a call (`wrap(3).length() + or_else(some_of(9), 0)`,
-        # `xs[0] + id(-1)`) is written without the reference's
-        # `"operands": "Int"` annotation.
-        "generic_fn.rvl",
         # (issue #2472: the two emitter corpus documents that declare a user
         # generic variant left this list when selfhost/lower.rvl followed the
         # reference on generic variant construction; both are byte-exact
         # through the fully-native chain.)
-        # issue #2898: a provide-method `let pinned: List[Str] = []` in the
-        # combined document. The emitter half is byte-exact from the reference
-        # IR; the native IR producer drops the annotation's `expected` on a
-        # component-body literal, so the port falls back to `_comp_infer`'s
-        # `List[Int]` guess (`pinned := []int64{}` instead of `[]string{}`).
-        # That is a selfhost/lower.rvl gap, not an emitter one: the reference
-        # frontend threads the declared type onto the itemless node.
-        "comp_provide_empty_list.rvl",
     ),
     "java": (
         # (async coloring left this list entirely. `comp_await.rvl` and the two
@@ -892,24 +875,9 @@ LOWER_GAP_DOCS: dict[str, tuple[str, ...]] = {
         # `i = bump(i) + 1` was written without the reference's
         # `"operands": "Int"` annotation. The other rust documents in this tuple
         # are unrelated gaps and stay.)
-        # item 391: the provide-method control-flow document. Emitter-exact from
-        # the reference IR; the native IR producer drops the whole component
-        # `body` of a component whose provide method holds a control-flow step,
-        # because `cir_method_stmts` in selfhost/lower.rvl has no
-        # `if`/`while`/`for` arm.
-        "method_control_flow.rvl",
-        # issue #2495: the generic-function document. Emitter-exact from the
-        # reference IR (selfhost/emit_rust.rvl mirrors the type-parameter list
-        # and the call binding); the native IR producer reads a call to a
-        # generic function back as its declared `T` because selfhost/lower.rvl
-        # does not bind the callee's type parameters from the arguments, so a
-        # `+` over such a call (`wrap(3).length() + or_else(some_of(9), 0)`,
-        # `xs[0] + id(-1)`) is written without the reference's
-        # `"operands": "Int"` annotation.
-        "generic_fn.rvl",
         # The same generic `id` called from a provide method was listed here
-        # until issue #2603. Its residual was not the operand annotation above
-        # but the two header readers failing to match `fn apply[T](` and so
+        # until issue #2603. Its residual was not an operand annotation but
+        # the two header readers failing to match `fn apply[T](` and so
         # answering empty, which cost the callable its declared fn type.
         # Both now read through `fn_params_i` and this document reproduces
         # byte-exactly, so the ledger no longer carries it. A non-generic

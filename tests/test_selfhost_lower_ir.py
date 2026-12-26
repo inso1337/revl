@@ -651,6 +651,130 @@ def test_native_ir_infers_nominal_record_field_operands(lower_to_ir):
     assert native == reference
 
 
+def test_native_ir_stamps_operands_over_a_generic_call(lower_to_ir):
+    """A call to a generic sibling fn types as the signature's result with the
+    type arguments the call binds substituted in (typecheck.py's `unify` and
+    `substitute`), so an operator over it stamps `operands`. The native env
+    bound the callee's name to its unmarked `(T) -> T` row and read `T` back,
+    which stamped nothing: `xs[0] + id(-1)` reached the go and rust emitters
+    as a host `+` where the reference emits the checked add. A type parameter
+    bound through `Opt[T]` and a partial binding (`pair`'s `A`) go the same
+    way, in a module fn and in a provide method alike, and so does a generic
+    call in scrutinee position: the arm's `payload_type` is read off the
+    substituted result (`_expr_static_type` is `infer_ast`, which reads the
+    signature table), so a component `match some_of(n)` binds `Int`, not
+    `T`."""
+    source = (
+        "fn id[T](x: T) -> T { return x }\n"
+        "fn some_of[T](x: T) -> Opt[T] { return Some(x) }\n"
+        "fn or_else[T](o: Opt[T], d: T) -> T {\n"
+        "  return match o { Some(v) => v, None => d }\n"
+        "}\n"
+        "fn pair[A, B](a: A, b: B) -> List[B] { return [b] }\n"
+        "fn f(xs: List[Int]) -> Int { return xs[0] + id(-1) }\n"
+        "fn g() -> Int { return or_else(some_of(9), 0) + pair(\"s\", 5)[0] }\n"
+        "service Calc { fn add(n: Int) -> Int fn bump(n: Int) -> Int }\n"
+        "component Adder provides calc: Calc {\n"
+        "  provide calc {\n"
+        "    fn add(n: Int) -> Int { return n + id(1) }\n"
+        "    fn bump(n: Int) -> Int {\n"
+        "      return match some_of(n) { Some(v) => v + 1, None => 0 }\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+    reference = compile_source(source)
+    native = json.loads(lower_to_ir(source))
+    fns = reference["functions"]
+    assert fns[4]["body"][0]["expr"]["operands"] == "Int"
+    assert fns[5]["body"][0]["expr"]["operands"] == "Int"
+    methods = reference["components"][0]["body"][0]["methods"]
+    assert methods[0]["body"][0]["expr"]["operands"] == "Int"
+    some_arm = methods[1]["body"][0]["expr"]["arms"][0]
+    assert some_arm["payload_type"] == "Int"
+    assert some_arm["body"]["operands"] == "Int"
+    assert native["functions"] == fns
+    assert native["components"] == reference["components"]
+
+
+def test_native_ir_stamps_expected_on_a_component_let(lower_to_ir):
+    """An annotated provide-method `let`/`var` pins its value the way
+    `_lower_provide` does: an empty `List[..]` literal and an empty `Map` take
+    the declared type as `expected` (`_pin_empty_literal`, an alias resolved
+    first), a generic record literal takes it too (`_pin_record_expected`), and
+    a non-empty list takes nothing. The binding also holds the declared type,
+    so `m[k] + 1` stamps `operands`. The native producer dropped the
+    annotation, which left the go tier guessing `[]int64{}` for a
+    `List[Str]`."""
+    source = (
+        "type Names = List[Str]\n"
+        "type Bx[T] = { v: T }\n"
+        "service Dup { fn dup(k: Str) -> Int }\n"
+        "component D provides dup: Dup {\n"
+        "  provide dup {\n"
+        "    fn dup(k) {\n"
+        "      let xs: List[Str] = []\n"
+        "      var m: Map[Str, Int] = Map.empty()\n"
+        "      let c: Names = []\n"
+        "      let d: List[Int] = [1]\n"
+        "      let b: Bx[List[Int]] = { v: [] }\n"
+        "      let w = m[k] + 1\n"
+        "      return w\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+    reference = compile_source(source)
+    native = json.loads(lower_to_ir(source))
+    body = reference["components"][0]["body"][0]["methods"][0]["body"]
+    assert body[0]["value"]["expected"] == "List[Str]"
+    assert body[1]["value"]["expected"] == "Map[Str, Int]"
+    assert body[2]["value"]["expected"] == "List[Str]"
+    assert "expected" not in body[3]["value"]
+    assert body[4]["value"]["expected"] == "Bx[List[Int]]"
+    assert body[5]["value"]["operands"] == "Int"
+    assert native["components"] == reference["components"]
+
+
+def test_native_ir_pins_a_block_arm_let_as_the_reference(lower_to_ir):
+    """An annotated `let` in a component block arm (`_lower_component_block_arm`)
+    takes the generic-record pin and nothing else: `{ v: z }` at `Bx[Int]`, at
+    `Bx[List[Int]]` and at the alias `B` carries `expected`, while an empty list
+    at `List[Int]` does not. The binding holds the annotation with its alias
+    resolved, so `mm[k] + 1` over `let mm: M = m` stamps `operands`."""
+    head = (
+        "type Sw = On | Off(Int)\n"
+        "type M = Map[Str, Int]\n"
+        "type Bx[T] = { v: T }\n"
+        "type B = Bx[Int]\n"
+        "service Dup { fn dup(k: Str, s: Sw) -> Int }\n"
+        "component D provides dup: Dup {\n"
+        "  provide dup {\n"
+        "    fn dup(k, s) {\n"
+        "      var m: Map[Str, Int] = Map.empty()\n"
+    )
+    arms = {
+        "Bx[Int]": "let b: Bx[Int] = { v: z }\n b.v",
+        "Bx[List[Int]]": "let b: Bx[List[Int]] = { v: [z] }\n b.v[0]",
+        "B": "let b: B = { v: z }\n b.v",
+        "List[Int]": "let e: List[Int] = []\n z + e.length()",
+        "M": "let mm: M = m\n mm[k] + 1",
+    }
+    pins = {"Bx[Int]": "Bx[Int]", "Bx[List[Int]]": "Bx[List[Int]]",
+            "B": "Bx[Int]", "List[Int]": None, "M": None}
+    for ty, arm in arms.items():
+        source = (head + "      return match s { Off(z) => { " + arm
+                  + " }, _ => 0 }\n    }\n  }\n}\n")
+        reference = compile_source(source)
+        native = json.loads(lower_to_ir(source))
+        do = reference["components"][0]["body"][0]["methods"][0]["body"][1]
+        do = do["expr"]["arms"][0]["body"]
+        assert do["stmts"][0]["value"].get("expected") == pins[ty], ty
+        if ty == "M":
+            assert do["tail"]["operands"] == "Int"
+        assert native["components"] == reference["components"], ty
+
+
 @pytest.mark.parametrize("source", [
     "fn caller(x: Int) -> Int { let f = later return f(x) + 1 }\n"
     "pub fn later(x: Int) -> Int { return x }\n",
@@ -1351,6 +1475,194 @@ def test_native_ir_version(lower_to_ir, rel):
         assert native["ir_version"] == reference["ir_version"]
 
 
+_STORE = "service Store { fn open(k: Str) -> Int fn close(h: Int) }\n"
+_CALC = "service Calc { fn score(n: Int) -> Int }\n"
+
+
+@pytest.mark.parametrize("source, version", [
+    # an `if` inside a provide method is not one of the component's own
+    # statements, so it leaves the document at 1
+    (_CALC + "component A provides calc: Calc {\n  provide calc {\n"
+     "    fn score(n) {\n      if (n > 1) { return 1 }\n      return 0\n"
+     "    }\n  }\n}\n", 1),
+    # a component-body `if` guarding a `fail` is
+    (_STORE + "component G requires store: Store {\n"
+     "  if (1 > 0) { fail \"no\" }\n}\n", 3),
+    # an effect block with pure setup is, and one with only its acquisition
+    # is not
+    (_STORE + "component S requires store: Store {\n  let h = effect {\n"
+     "    let k = \"a\"\n    store.open(k)\n  } undo store.close(h)\n}\n", 3),
+    (_STORE + "component S requires store: Store {\n  let h = effect {\n"
+     "    store.open(\"a\")\n  } undo store.close(h)\n}\n", 1),
+])
+def test_native_ir_version_reads_the_components_own_statements(
+        lower_to_ir, source, version):
+    """`uses_components_2` reads `comp.body`: an `if` or `fail` statement, or
+    an effect with setup, raises the document to 3. The native producer
+    scanned the whole component span for the words `if` and `fail`, so a
+    provide method's `if` raised it too (method_control_flow.rvl) and an
+    effect block's setup did not."""
+    reference = compile_source(source)
+    native = json.loads(lower_to_ir(source))
+    assert reference["ir_version"] == version
+    assert native["ir_version"] == version
+    assert native["components"] == reference["components"]
+
+
+@pytest.mark.parametrize("block, version", [
+    # pure setup before the acquisition: the step carries `setup`, and the
+    # setup's `k` leaves the scope, so the later `let k` keeps its name
+    ("  effect {\n    var k = \"a\"\n"
+     "    if (true) { k = \"b\" } else { k = \"c\" }\n"
+     "    store.open(k)\n  } undo store.close(0)\n"
+     "  let k = effect store.open(\"k\") undo store.close(k)\n", 3),
+    # the acquisition alone: no `setup` key, and the document stays at 1
+    ("  effect {\n    store.open(\"a\")\n  } undo store.close(0)\n", 1),
+], ids=["setup", "no-setup"])
+def test_native_ir_lowers_an_unbound_effect_block(lower_to_ir, block, version):
+    """A component-body `effect { … } undo …` with no binder lowers to the
+    reference's `effect` step (`_lower_component`'s `EffectStmt` arm): the
+    block's tail is the acquisition and its statements are the `setup`. The
+    native producer read only the plain `effect <acq>` spelling and withheld
+    the whole body."""
+    source = (_STORE + "component S requires store: Store {\n" + block + "}\n")
+    reference = compile_source(source)
+    native = json.loads(lower_to_ir(source))
+    step = reference["components"][0]["body"][0]
+    assert step["step"] == "effect"
+    assert ("setup" in step) == (version == 3)
+    assert reference["ir_version"] == version
+    assert native["ir_version"] == version
+    assert native["components"] == reference["components"]
+
+
+_PUT_W = ("type E = { code: Str }\n"
+          "extern pure fn unput(k: Str) -> Unit = @py {\n    return\n}\n"
+          "extern witnessed[store] fn put_w(k: Str) -> Result[Str, E]\n"
+          "  undo unput(result) = @py {\n    return Ok(k)\n}\n")
+
+
+@pytest.mark.parametrize("source, version", [
+    (_STORE + "component S requires store: Store {\n"
+     "  verified effect store.open(\"a\") undo store.close(0)\n}\n", 1),
+    (_STORE + "component S requires store: Store {\n"
+     "  let h = verified effect store.open(\"a\") undo store.close(h)\n}\n", 1),
+    # the block's setup raises the document to 3, as for an unmarked block
+    (_STORE + "component S requires store: Store {\n  verified effect {\n"
+     "    let k = \"a\"\n    store.open(k)\n  } undo store.close(0)\n}\n", 3),
+    (_STORE + "component S requires store: Store {\n  let h = verified effect {\n"
+     "    let k = \"a\"\n    store.open(k)\n  } undo store.close(h)\n}\n", 3),
+    # a witnessed acquisition registers its own inverse: no `undo`, no `inverse`
+    (_PUT_W + "component C {\n  verified effect put_w(\"a\")\n}\n", 3),
+    ("component Worker {\n}\ncomponent Boss {\n"
+     "  let w = verified effect spawn Worker undo w.dispose()\n}\n", 3),
+], ids=["plain", "plain-bound", "block", "block-bound", "witnessed", "spawn"])
+def test_native_ir_lowers_a_verified_component_effect(lower_to_ir, source, version):
+    """A component-body `verified effect …`, bound or not, plain or block,
+    lowers to the reference's effect step with `"verified": true` after its
+    `bind` and `setup` and before its `inverse` (`_lower_component`'s
+    `LetEffect` and `EffectStmt` arms). The native producer had no arm for
+    the marker and withheld the whole body."""
+    reference = compile_source(source)
+    native = json.loads(lower_to_ir(source))
+    assert reference["components"][-1]["body"][0]["verified"] is True
+    assert reference["ir_version"] == version
+    assert native["ir_version"] == version
+    assert native["components"] == reference["components"]
+
+
+def test_native_ir_lowers_a_verified_witnessed_method_effect(lower_to_ir):
+    """A provide method's witnessed `verified effect` lowers to the reference's
+    `effect` step with `"verified": true` and no `undo` (the method loop's
+    `EffectStmt` arm). The native method reader had no arm for the marker and
+    withheld the component's body."""
+    source = (_PUT_W + "service W { emission fn put(k: Str) }\n"
+              "component C provides w: W {\n  provide w { fn put(k) {\n"
+              "      verified effect put_w(k)\n  } }\n}\n")
+    reference = compile_source(source)
+    native = json.loads(lower_to_ir(source))
+    step = reference["components"][0]["body"][0]["methods"][0]["body"][0]
+    assert step["verified"] is True and "undo" not in step
+    assert native["components"] == reference["components"]
+
+
+_ASYNC_STORE = ("service Store {\n  fn read(key: Str) -> Int\n"
+                "  async fn open(key: Str) -> Int\n}\n")
+
+
+@pytest.mark.parametrize("stmt", [
+    "effect await store.open(\"a\") undo store.read(\"a\")",
+    "let v = effect await store.open(\"a\") undo store.read(\"a\")",
+    "verified effect await store.open(\"a\") undo store.read(\"a\")",
+    "let v = verified effect await store.open(\"a\") undo store.read(\"a\")",
+], ids=["plain", "plain-bound", "verified", "verified-bound"])
+def test_native_ir_orders_async_before_inverse(lower_to_ir, stmt):
+    """An awaited activation effect writes `async` ahead of `inverse`, as the
+    reference's `_admit_effect_async` runs before the site's inverse judgment.
+    The native producer spliced `async` last, after `inverse`."""
+    source = (_ASYNC_STORE + "component C requires store: Store {\n  "
+              + stmt + "\n}\n")
+    reference = compile_source(source)
+    native = json.loads(lower_to_ir(source))
+    keys = list(reference["components"][0]["body"][0])
+    assert keys.index("async") < keys.index("inverse")
+    assert list(native["components"][0]["body"][0]) == keys
+    assert native["components"] == reference["components"]
+
+
+_SOCK = ("type Sock = { fd: Int }\n"
+         "extern pure fn close_sock(h: Sock) = @py { return None }\n"
+         "extern acquire fn open_sock() -> Sock undo close_sock(result)"
+         " = @py { return {\"fd\": 1} }\n")
+_FS = "service FS {\n  emission fn write(p: Str)\n}\n"
+
+
+@pytest.mark.parametrize("header, stmt", [
+    (_PUT_W, "let r = effect put_w(\"a\")"),
+    (_PUT_W, "let r = verified effect put_w(\"a\")"),
+    (_SOCK, "let s = effect shared open_sock() undo close_sock(s)"),
+    (_SOCK, "let s = verified effect shared open_sock() undo close_sock(s)"),
+    ("", "let src = effect Stream.source() replay(4) undo src.close()"),
+    ("", "let src = verified effect Stream.source() replay(from: \"orders\")"
+         " undo src.close()"),
+    ("", "let l = effect lease fs.write(path=\"/tmp\") ttl 10m uses 3"
+         " undo l.revoke()"),
+    (_FS, "let l = effect lease fs.write(path=\"/tmp/\") uses 2 undo l.revoke()"),
+], ids=["witnessed", "verified-witnessed", "shared", "verified-shared",
+        "replay-count", "verified-replay-cursor", "lease", "lease-on-key"])
+def test_native_ir_lowers_bound_effect_qualifiers(lower_to_ir, header, stmt):
+    """A bound activation effect with no `undo` (a witnessed acquisition), the
+    `shared` ownership marker, a stream source's `replay(...)` declaration and a
+    capability lease each lower to the reference's `let-effect` step, keys in
+    the reference's order. The native producer withheld the component's body
+    for every one of them."""
+    reqs = " requires fs: FS" if header == _FS else ""
+    source = header + "component C" + reqs + " {\n  " + stmt + "\n}\n"
+    reference = compile_source(source)
+    native = json.loads(lower_to_ir(source))
+    assert native["ir_version"] == reference["ir_version"]
+    step = reference["components"][0]["body"][0]
+    assert list(native["components"][0]["body"][0]) == list(step)
+    # dict equality ignores key order; the serialized form does not
+    assert json.dumps(native["components"]) == json.dumps(reference["components"])
+
+
+@pytest.mark.parametrize("header, stmt", [
+    (_PUT_W, "let r = effect shared put_w(\"a\")"),
+    ("", "let s = effect shared Stream.source() undo s.close()"),
+], ids=["witnessed", "host"])
+def test_native_ir_refuses_shared_without_a_resource_handle(lower_to_ir, header, stmt):
+    """`effect shared` counts the holders of a resource handle, so an
+    acquisition that yields none is refused (G7) with the reference's message,
+    and the component's body is withheld rather than lowered with a `mode`."""
+    source = header + "component C {\n  " + stmt + "\n}\n"
+    with pytest.raises(RevlError) as err:
+        compile_source(source)
+    assert err.value.code == "G7"
+    native = json.loads(lower_to_ir(source))
+    assert err.value.message in native["components"][0]["unlowered"]
+
+
 def test_native_ir_is_emitter_ready(lower_to_ir):
     """The strongest proof: the reference python emitter applied to the NATIVE IR
     produces the SAME bytes as applied to the reference IR (services_basic) — the
@@ -1906,6 +2218,20 @@ def test_the_host_acquisition_oracle_is_not_vacuous(lower_to_ir):
     assert native != corrupted
 
 
+def test_native_ir_keeps_host_provenance_for_an_effect_block_tail(lower_to_ir):
+    """The block form of the same acquisition: `effect { …setup…; Map.new() }`
+    binds a host local exactly as the bare form does, so its `undo` and every
+    later read are host verbs. The block arm dropped the provenance, the `undo`
+    did not lower, and the component went unlowered."""
+    source = _HOST_SOURCE.replace(
+        "let store = effect Map.new() undo store.drop()",
+        "let store = effect {\n    let n = 1\n    Map.new()\n  } undo store.drop()")
+    reference = compile_source(source)["components"][0]
+    native = json.loads(lower_to_ir(source))["components"][0]
+    assert "setup" in reference["body"][0]
+    assert native == reference
+
+
 # Issue #3350: a component `let-effect` binder goes through the reference's
 # `_safe_name` (`Env.bind_local`), so a provider capture spelled like a host
 # name (`ctx`) is declared as `ctx_` and every later read, in the `undo` and in
@@ -2164,3 +2490,489 @@ def test_the_native_gate_refuses_a_bad_secret_binding(ns, name, why, line, src):
     wire = ns["admit_src"](src)
     assert wire == f"SECRET|{_SECRET_MESSAGES[name]}", (name, why, wire)
     assert ns["admit_all"](src) == f"{line}|{wire}", (name, ns["admit_all"](src))
+
+
+# Item 130 §4.5/§6c: a stream's `replay(…)`. The provider declares the backlog,
+# on its own `effect Stream.source() replay(…)` or on a `requires <k>:
+# Stream[T] replay(…)`, and a `subscribe … replay(…)` asks for part of it. The
+# request rides the subscription's acquire node and step; a required stream's
+# declaration is the component's `stream_replay` table, after `body`.
+_REPLAY_EVENT = ("event E(key: id) { id: Str, n: Int }\n"
+                 "service Sink { emission fn write(v: Str) }\n")
+_REPLAY_ITER = "  every o in sub { emit sink.write(o.id) }\n"
+
+
+def _replay_local(decl: str, request: str, marker: str = "") -> str:
+    return ("component C {\n"
+            f"  let src = {marker}effect Stream.source() {decl} undo src.close()\n"
+            f"  let sub = subscribe src {request} undo sub.close()\n"
+            "}\n")
+
+
+def _replay_required(header: str, body: str) -> str:
+    return (_REPLAY_EVENT + f"component H requires {header} {{\n" + body + "}\n")
+
+
+_REPLAY_ADMITTED = {
+    "subscribe": _replay_local("replay(4)", "replay(2)"),
+    "subscribe-whole-backlog": _replay_local("replay(4)", "replay(4)"),
+    "subscribe-among-qualifiers": _replay_local(
+        "replay(4)", "policy block replay(2) buffer 8 drain 5s"),
+    "subscribe-before-policy": _replay_local("replay(4)", "replay(2) policy drop_oldest"),
+    "subscribe-staged": "component C {\n"
+        "  let src = effect Stream.source() replay(4) undo src.close()\n"
+        "  let sub = subscribe src.take(3) replay(2) undo sub.close()\n}\n",
+    "subscribe-cursor": _replay_local('replay(from: "orders")', 'replay(from: "orders")'),
+    "subscribe-cursor-qualified": _replay_local(
+        'replay(from: "orders")', 'replay(from: "orders") policy block buffer 4 drain 2s'),
+    "verified-source": _replay_local("replay(4)", "replay(2)", marker="verified "),
+    "block-source": "component C {\n"
+        "  let src = effect { Stream.source() } replay(4) undo src.close()\n"
+        "  let sub = subscribe src replay(2) undo sub.close()\n}\n",
+    "block-source-with-setup": "component C {\n"
+        "  let src = verified effect {\n    let n = 1\n    Stream.source()\n"
+        '  } replay(from: "o") undo src.close()\n'
+        '  let sub = subscribe src replay(from: "o") undo sub.close()\n}\n',
+    "required-handler": _replay_required(
+        "sink: Sink, feed: Stream[E] replay(4)",
+        "  on E as e {\n    emit sink.write(e.id)\n  }\n"),
+    "required-subscribe": _replay_required(
+        "sink: Sink, feed: Stream[E] replay(4)",
+        "  let sub = subscribe feed replay(2) undo sub.close()\n" + _REPLAY_ITER),
+    "required-cursor": _replay_required(
+        'sink: Sink, feed: Stream[E] replay(from: "orders")',
+        '  let sub = subscribe feed replay(from: "orders") undo sub.close()\n'
+        + _REPLAY_ITER),
+    "required-unsubscribed": _replay_required(
+        "sink: Sink, feed: Stream[E] replay(4)",
+        '  every 1s { emit sink.write("x") }\n'),
+    "required-two-clauses": _replay_required(
+        'b: Stream[E] replay(from: "q") requires sink: Sink, a: Stream[E] replay(5)',
+        '  every 1s { emit sink.write("x") }\n'),
+}
+
+
+def _key_lists(node, path="$"):
+    """Every dict's key list in `node`, by path, so key ORDER is compared too."""
+    out = []
+    if isinstance(node, dict):
+        out.append((path, list(node)))
+        for k, v in node.items():
+            out.extend(_key_lists(v, f"{path}.{k}"))
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            out.extend(_key_lists(v, f"{path}[{i}]"))
+    return out
+
+
+@pytest.mark.parametrize("name", list(_REPLAY_ADMITTED))
+def test_native_ir_lowers_replay_qualifiers(lower_to_ir, name):
+    source = _REPLAY_ADMITTED[name]
+    reference = compile_source(source)
+    native = json.loads(lower_to_ir(source))
+    # the reference's own answer, so the comparison cannot pass vacuously
+    assert "replay" in json.dumps(reference["components"])
+    assert "unlowered" not in native["components"][0], native["components"][0]
+    assert _key_lists(native["components"]) == _key_lists(reference["components"])
+    assert native["components"] == reference["components"]
+    assert native["ir_version"] == reference["ir_version"]
+
+
+# Each program the reference refuses over a `replay(…)`: an undeclared request,
+# one asking more than the backlog or another shape than declared, a fan-in, a
+# cursor over a derived stream or a lossy policy, a malformed argument, and a
+# declaration on something that holds no backlog. The native pipeline refuses
+# each one too: the checker refuses it, or the component stays unlowered.
+_REPLAY_REFUSED = {
+    "undeclared": _replay_local("", "replay(2)"),
+    "more-than-declared": _replay_local("replay(4)", "replay(5)"),
+    "cursor-on-count": _replay_local("replay(4)", 'replay(from: "orders")'),
+    "count-on-cursor": _replay_local('replay(from: "orders")', "replay(2)"),
+    "other-cursor": _replay_local('replay(from: "orders")', 'replay(from: "other")'),
+    "computed-cursor": _replay_local('replay(from: "orders")',
+                                     'replay(from: "or" + "ders")'),
+    "cursor-staged": "component C {\n"
+        '  let src = effect Stream.source() replay(from: "o") undo src.close()\n'
+        '  let sub = subscribe src.take(2) replay(from: "o") undo sub.close()\n}\n',
+    "cursor-lossy": _replay_local('replay(from: "o")', 'replay(from: "o") policy drop_newest'),
+    "zero": _replay_local("replay(4)", "replay(0)"),
+    "empty": _replay_local("replay(4)", "replay()"),
+    "twice": _replay_local("replay(4)", "replay(2) replay(2)"),
+    "merge": "component C {\n"
+        "  let a = effect Stream.source() replay(4) undo a.close()\n"
+        "  let b = effect Stream.source() replay(4) undo b.close()\n"
+        "  let sub = subscribe merge(a, b) replay(2) undo sub.close()\n}\n",
+    "block-more-than-declared": "component C {\n"
+        "  let src = effect {\n    let n = 1\n    Stream.source()\n"
+        "  } replay(4) undo src.close()\n"
+        "  let sub = subscribe src replay(5) undo sub.close()\n}\n",
+    "required-more-than-declared": _replay_required(
+        "sink: Sink, feed: Stream[E] replay(2)",
+        "  let sub = subscribe feed replay(3) undo sub.close()\n" + _REPLAY_ITER),
+    "required-undeclared": _replay_required(
+        "sink: Sink, feed: Stream[E]",
+        "  let sub = subscribe feed replay(3) undo sub.close()\n" + _REPLAY_ITER),
+    "required-zero": _replay_required(
+        "sink: Sink, feed: Stream[E] replay(0)", '  every 1s { emit sink.write("x") }\n'),
+    "required-computed-cursor": _replay_required(
+        'sink: Sink, feed: Stream[E] replay(from: "a" + "b")',
+        '  every 1s { emit sink.write("x") }\n'),
+    "required-empty-cursor": _replay_required(
+        'sink: Sink, feed: Stream[E] replay(from: "")', '  every 1s { emit sink.write("x") }\n'),
+    "required-service": _replay_required(
+        "sink: Sink replay(4), feed: Stream[E]", '  every 1s { emit sink.write("x") }\n'),
+}
+
+
+@pytest.mark.parametrize("name", list(_REPLAY_REFUSED))
+def test_the_native_pipeline_refuses_what_the_reference_refuses_for_replay(
+        ns, name):
+    source = _REPLAY_REFUSED[name]
+    with pytest.raises(RevlError):
+        compile_source(source)
+    unlowered = [c["unlowered"] for c in json.loads(ns["lower_to_ir"](source))["components"]
+                 if "unlowered" in c]
+    assert ns["admit_src"](source) != "" or unlowered, name
+
+
+# What an `emit` head may name: an operation or a callable the reference's
+# `_is_emission_call` holds to be an emission, and nothing else. The gate refuses
+# with the reference's own message.
+_STEP_SERVICES = ("event E(key: id) { id: Str, n: Int }\n"
+                  "service Sink { emission async fn write(v: Str) "
+                  "emission fn put(v: Str) fn ok(v: Str) -> Str }\n")
+_STEP_SUB = ("  let src = effect Stream.source() undo src.close()\n"
+             "  let sub = subscribe src undo sub.close()\n")
+
+
+def _steps_local(body: str) -> str:
+    return (_STEP_SERVICES + "component C requires sink: Sink {\n"
+            + _STEP_SUB + body + "}\n")
+
+
+# Externs and a spawned provider: what an `emit` head reaches besides a
+# required service (`_is_emission_call`).
+_STEP_REACH = ("extern pure fn pf(x: Str) -> Str = @py { return x }\n"
+               "extern emission fn ef(x: Str) -> Str = @py { return x }\n"
+               "extern emission fn eu(x: Str) = @py { return }\n"
+               "service Inner { emission fn charge(m: Str) fn peek(m: Str) -> Str }\n"
+               "component Worker provides inner: Inner {\n"
+               "  provide inner { fn charge(m) { return } fn peek(m) { return m } }\n}\n")
+
+
+def _steps_reach(body: str, sub: bool = True) -> str:
+    return (_STEP_SERVICES + _STEP_REACH + "component C requires sink: Sink {\n"
+            + "  let w = effect spawn Worker with { } undo w.dispose()\n"
+            + (_STEP_SUB if sub else "") + body + "}\n")
+
+
+def _top_reach(body: str) -> str:
+    return (_STEP_SERVICES + _STEP_REACH + "component C requires sink: Sink {\n"
+            + body + "}\n")
+
+
+def _top_handler(body: str) -> str:
+    return (_STEP_SERVICES + _STEP_REACH
+            + "component H requires sink: Sink, feed: Stream[E] {\n"
+            + body + "}\n")
+
+
+def _method(body: str, param: str = "", emission: str = "emission ") -> str:
+    name = param.partition(":")[0]
+    return (_STEP_SERVICES + _STEP_REACH
+            + "service Svc { " + emission + "fn go(x: Str" + param + ") -> Int }\n"
+            + "component C requires sink: Sink provides svc: Svc {\n"
+            + "  let w = effect spawn Worker with { } undo w.dispose()\n"
+            + "  provide svc {\n    fn go(x" + name + ") {\n " + body
+            + "\n return 1 }\n  }\n}\n")
+
+
+# The positive half of the `emit` head rule: a crossing through a spawn handle
+# or an emission extern is admitted and lowers as the reference's, in a timer,
+# an iteration and a component body.
+_EMISSION_HEADS = {
+    "timer-handle-emission": _steps_reach('  every 1s { emit w.inner.charge("t") }\n'),
+    "every-in-emission-extern": _steps_reach("  every o in sub { emit eu(o) }\n"),
+    "component-emission-extern": _steps_reach('  emit eu("t")\n', sub=False),
+    "bound-in-a-sum": _method('let r = emit ef(x) + "a"'),
+    "bound-beside-another": _method("let r = emit ef(x) + emit ef(x)"),
+    "bound-in-a-comparison": _method('var r = emit ef(x) == x && x == "a"'),
+    "bound-in-a-condition": _method('let r = emit ef(x) == "a" ? x : pf(x)'),
+}
+
+
+@pytest.mark.parametrize("name", list(_EMISSION_HEADS))
+def test_an_emission_head_is_admitted_and_lowers_as_the_reference(ns, name):
+    source = _EMISSION_HEADS[name]
+    reference = compile_source(source)
+    assert ns["admit_src"](source) == ""
+    native = json.loads(ns["lower_to_ir"](source))
+    assert all("unlowered" not in c for c in native["components"]), native
+    assert native["components"] == reference["components"]
+
+
+def _refused_as_the_reference(ns, source: str, message: str) -> None:
+    with pytest.raises(RevlError) as refused:
+        compile_source(source)
+    assert message in str(refused.value)
+    assert ns["admit_src"](source) == "G4|" + message
+
+
+def _not_emission(head: str) -> str:
+    return f"`emit` on {head}, which is not declared `emission`"
+
+
+# Fns whose emission sits in a statement `p_stmts` keeps no expression of, or
+# that only name the extern: the reference follows a mention by name
+# (`emission_analysis._calls_in`), so `emit g(...)` is admitted.
+_REACHES_AN_EMISSION = {
+    "compound-assignment": "fn g(x: Str) -> Str { var y = x\n  y += ef(x)\n  return y }\n",
+    "assert": 'fn g(x: Str) -> Str { assert ef(x) == "a"\n  return x }\n',
+    "assert-in-an-if": 'fn g(x: Str) -> Str { if (x == "a") { assert ef(x) == "a" }\n'
+                       "  return x }\n",
+    "record-pattern": "fn g(x: Str) -> Str { let { a } = { a: ef(x) }\n  return a }\n",
+    "assert-in-a-block-arm": (
+        'fn g(x: Str) -> Str { return match Some(x) { Some(q) => { assert ef(q) == "a"\n'
+        "  q }, None => x } }\n"),
+    "named-in-a-compound-assignment": (
+        "fn g(ef: Str) -> Str { var y = ef\n  y += ef\n  return y }\n"),
+    "through-another-fn": ('fn k(x: Str) -> Str { assert ef(x) == "a"\n  return x }\n'
+                           "fn g(x: Str) -> Str { return k(x) }\n"),
+    "parameter-of-the-same-name": "fn g(ef: Str) -> Str { return ef }\n",
+    "local-of-the-same-name": "fn g(x: Str) -> Str { let ef = x\n  return ef }\n",
+    "decode-in-an-assert": (
+        "type DecodeError = { path: Str, expected: Str, found: Str }\n"
+        "type Note = { a: Str }\nfn g(ef: Str) -> Str {\n"
+        "  assert match decode Note from ef { Ok(_) => true, Err(_) => false }\n"
+        '  return "a" }\n'),
+    "encode-in-an-assert": 'fn g(ef: Str) -> Str { assert encode ef == "a"\n  return "a" }\n',
+}
+
+
+# name -> (source, the head as the reference names it)
+_NON_EMISSION_HEADS = {
+    "timer-service": (_steps_local('  every 1s { emit sink.ok("t") }\n'), "`sink.ok`"),
+    "timer-handle": (_steps_reach('  every 1s { emit w.inner.peek("t") }\n'), "`inner.peek`"),
+    "timer-extern": (_steps_reach('  every 1s { emit pf("t") }\n'), "a fn expression"),
+    "every-in-handle": (_steps_reach("  every o in sub { emit w.inner.peek(o) }\n"),
+                        "`inner.peek`"),
+    "every-in-extern": (_steps_reach("  every o in sub { emit pf(o) }\n"), "a fn expression"),
+    "on-required-extern": (_top_handler("  on E as e { emit pf(e.id) }\n"), "a fn expression"),
+    "component-service": (_top_reach('  emit sink.ok("t")\n'), "`sink.ok`"),
+    "component-handle": (_steps_reach('  emit w.inner.peek("t")\n', sub=False), "`inner.peek`"),
+    "component-extern": (_top_reach('  emit pf("t")\n'), "a fn expression"),
+    "component-builtin": (_top_reach('  emit "a".trim()\n'), "a builtin expression"),
+    "component-host": (_top_reach('  emit Job.run("a")\n'), "a host expression"),
+    "component-constructor": (_top_reach('  emit Some("a")\n'), "a call to `Some`"),
+    "component-compensate": (_top_reach('  emit eu("a") compensate emit pf("b")\n'),
+                             "a fn expression"),
+    "nested-marker": (_top_reach('  emit (emit pf("a"))\n'), "a fn expression"),
+    "method-parameter": (_method("emit x"), "a name expression"),
+    "method-parameter-builtin": (_method("emit x.trim()"), "a builtin expression"),
+    "method-in-an-if": (_method('if (x == "a") { emit pf(x) }'), "a fn expression"),
+    "method-bound": (_method("let r = emit pf(x)"), "a fn expression"),
+    "method-bound-in-a-sum": (_method('let r = emit pf(x) + "a"'), "a fn expression"),
+    "method-bound-sum": (_method('let r = emit (ef(x) + "a")'), "a bin expression"),
+    "method-in-a-list": (_method("let r = [emit pf(x)]"), "a fn expression"),
+    "method-handle-alias": (_method("let t = w.inner\n emit t.peek(x)"), "`inner.peek`"),
+    "method-local-arrow": (_method("let f = (y: Str) => pf(y)\n emit f(x)"),
+                           "a call to `f`"),
+    "method-parameter-named-as-a-fn": (
+        _REACHES_AN_EMISSION["assert"] + _method("emit g(x)", ", g: (Str) -> Str"),
+        "a call to `g`"),
+    "method-delegate": (_method("emit d.ok(x)", ", d: Delegate[Sink]"), "a call to `ok`"),
+    "method-service-parameter": (_method("emit d.ok(x)", ", d: Sink"), "a call to `ok`"),
+}
+
+
+@pytest.mark.parametrize("name", list(_NON_EMISSION_HEADS))
+def test_an_emit_head_that_is_no_emission_is_refused_as_the_reference(ns, name):
+    source, head = _NON_EMISSION_HEADS[name]
+    _refused_as_the_reference(ns, source, _not_emission(head))
+
+
+# The gate names a head that is no call by its node kind, as `_node_desc` does.
+_HEAD_KINDS = {
+    "lit": '"a"', "bin": "1 + 2", "un": "!true", "format": '`a ${pf("b")}`',
+    "list": "[1]", "index": "[1][0]", "if": '(1 > 0 ? "a" : "b")',
+    "encode": 'encode "a"', "config": "config.why", "record": '{ a: "x" }',
+}
+
+
+@pytest.mark.parametrize("kind", list(_HEAD_KINDS))
+def test_an_emit_head_that_is_no_call_is_named_by_its_kind(ns, kind):
+    source = _top_reach('  config { why: Str = "w" }\n  emit ' + _HEAD_KINDS[kind] + "\n")
+    _refused_as_the_reference(ns, source, _not_emission(f"a {kind} expression"))
+
+
+# A type refusal inside the head's own statement comes first, as it does where
+# the reference lowers the head before it judges it.
+def test_a_type_refusal_in_an_emit_head_comes_before_the_head(ns):
+    for source in (_top_reach("  emit pf(1)\n"), _method("emit pf(1)")):
+        with pytest.raises(RevlError, match="argument 1 of `pf"):
+            compile_source(source)
+        assert ns["admit_src"](source) == "T1|argument 1 of `pf(...)` expects `Str`, got `Int`"
+
+
+# A fn whose body names no emission.
+_KNOWN_PURE = {
+    "a-pure-call": 'fn g(x: Str) -> Str { assert pf(x) == "a"\n  return x }\n',
+    "an-unread-parameter": 'fn g(ef: Str) -> Str { return "a" }\n',
+    "an-unread-local": 'fn g(x: Str) -> Str { let ef = x\n  return "a" }\n',
+    "a-field-name": "fn g(x: Str) -> Str { let r = { ef: x }\n  return r.ef }\n",
+    "template-text": "fn g(x: Str) -> Str { return `ef ${x}` }\n",
+}
+
+
+@pytest.mark.parametrize("name", list(_REACHES_AN_EMISSION))
+def test_an_emit_of_a_fn_that_reaches_an_emission_in_any_statement_lowers(ns, name):
+    source = _REACHES_AN_EMISSION[name] + _top_reach('  emit g("a")\n')
+    reference = compile_source(source)
+    assert ns["admit_src"](source) == ""
+    native = json.loads(ns["lower_to_ir"](source))
+    assert all("unlowered" not in c for c in native["components"]), native
+    assert native["components"] == reference["components"]
+
+
+@pytest.mark.parametrize("name", list(_KNOWN_PURE))
+def test_an_emit_of_a_fn_that_reaches_no_emission_is_refused(ns, name):
+    source = _KNOWN_PURE[name] + _top_reach('  emit g("a")\n')
+    _refused_as_the_reference(ns, source, _not_emission("a fn expression"))
+
+
+# The same fns against the provider's bound: a method not declared `emission` may
+# not reach the extern through `g`.
+@pytest.mark.parametrize("name", ["compound-assignment", "assert", "record-pattern",
+                                  "through-another-fn"])
+def test_a_plain_method_may_not_reach_an_emission_through_any_statement(ns, name):
+    decl = _REACHES_AN_EMISSION[name]
+    _refused_as_the_reference(
+        ns, decl + _method("emit g(x)", emission=""),
+        "`Svc.go` is declared plain, but this implementation reaches `a host emission`, `g()`")
+
+
+# The bound covers a delegated operation too.
+def test_a_plain_method_may_not_reach_a_delegated_emission(ns):
+    _refused_as_the_reference(
+        ns, _method("emit d.put(x)", ", d: Delegate[Sink]", ""),
+        "`Svc.go` is declared plain, but this implementation reaches `Delegate.put`")
+
+
+# The bound reads the body and not the marker. A parameter named as the fn is a
+# local, so a call of it reaches nothing.
+def test_the_bound_of_a_plain_method_names_a_call_and_not_a_parameter(ns):
+    decl = _REACHES_AN_EMISSION["assert"]
+    source = decl + _method("let r = g(x)", emission="")
+    with pytest.raises(RevlError):
+        compile_source(source)
+    assert ns["admit_src"](source) == (
+        "G4|`Svc.go` is declared plain, but this implementation reaches `g()`")
+    source = decl + _method("let r = g(x)", ", g: (Str) -> Str", "")
+    compile_source(source)
+    assert ns["admit_src"](source) == ""
+
+
+# An approval an extern requires is owed by an `emit` of a fn that reaches it in
+# any statement.
+def test_an_emit_of_a_fn_owes_the_approval_its_whole_body_reaches(ns):
+    decl = ("extern emission fn wipe(x: Str) -> Str requires approval = @py { return x }\n"
+            'fn g(x: Str) -> Str { assert wipe(x) == "a"\n  return x }\n')
+    source = decl + _top_reach('  emit g("a")\n')
+    with pytest.raises(RevlError, match="approval") as refused:
+        compile_source(source)
+    assert ns["admit_src"](source).split("|", 1)[1] in str(refused.value)
+
+
+# A provide method's `Delegate[S]` parameter reaches S's operations
+# (`_is_emission_call` and `_service_receiver_decl` unwrap it), so an `emit`
+# through it is admitted. A handler has no `Delegate[S]` binder to emit through.
+_DELEGATE_HEADS = {
+    "method-emit-delegated-emission": _method("emit d.put(x)", ", d: Delegate[Sink]"),
+    "method-emit-delegated-emission-plain-arg": _method(
+        "emit d.put(d.ok(x))", ", d: Delegate[Sink]"),
+}
+
+
+@pytest.mark.parametrize("name", list(_DELEGATE_HEADS))
+def test_the_gate_admits_an_emit_through_a_delegated_service(ns, name):
+    source = _DELEGATE_HEADS[name]
+    compile_source(source)
+    assert ns["admit_src"](source) == ""
+
+
+# The type of these receivers is not inferred, so the gate cannot tell whether
+# the operation is the service's. The reference admits each.
+def _receiver_method(decls: str, param: str, body: str) -> str:
+    return (_STEP_SERVICES + _STEP_REACH + decls
+            + "service Svc { emission fn go(s: " + param + ", x: Str) -> Int }\n"
+            + "component C requires sink: Sink provides svc: Svc {\n"
+            + "  let w = effect spawn Worker with { } undo w.dispose()\n"
+            + "  provide svc {\n    fn go(s, x) { " + body + " return 1 }\n  }\n}\n")
+
+
+_UNTYPED_RECEIVERS = {
+    "fn-result": _receiver_method(
+        "fn idf(a: Sink) -> Sink { return a }\n", "Sink", "emit idf(s).put(x)"),
+    "generic-fn-result": _receiver_method(
+        "fn idf[T](a: T) -> T { return a }\n", "Sink", "emit idf(s).put(x)"),
+    "generic-fn-over-a-list": _receiver_method(
+        "fn hd[T](a: List[T]) -> T { return a[0] }\n", "List[Sink]", "emit hd(s).put(x)"),
+    "generic-fn-over-a-delegate": _receiver_method(
+        "fn idf[T](a: T) -> T { return a }\n", "Delegate[Sink]", "emit idf(s).put(x)"),
+    "generic-fn-over-a-handle-field": _receiver_method(
+        "fn idf[T](a: T) -> T { return a }\n", "Sink", "emit idf(w.inner).charge(x)"),
+}
+
+
+@pytest.mark.parametrize("name", list(_UNTYPED_RECEIVERS))
+def test_the_gate_admits_an_emit_on_a_receiver_it_cannot_type(ns, name):
+    source = _UNTYPED_RECEIVERS[name]
+    compile_source(source)
+    assert ns["admit_src"](source) == ""
+
+
+def test_a_nested_emit_marker_is_admitted_as_the_reference(ns):
+    source = _top_reach('  emit (emit sink.put("a"))\n')
+    compile_source(source)
+    assert ns["admit_src"](source) == ""
+
+
+# What an imported name reaches is not in the document, so a fn that calls one
+# is not known to emit nothing. The reference reads the module and admits each.
+_USED_MODULE = {"sh.rvl": (
+    "pub extern emission fn sh(x: Str) -> Str = @py { return x }\n"
+    "pub fn relay(x: Str) -> Str { return sh(x) }\n")}
+
+
+def _user(use: str, fns: str, step: str = 'emit rl("a")') -> str:
+    return (f'use "sh.rvl" {use}\n{fns}'
+            "service Svc { emission fn go(x: Str) -> Int }\n"
+            "component C provides svc: Svc {\n"
+            "  provide svc { fn go(x) { " + step + "\n return 1 } }\n}\n")
+
+
+_USED_NAMES = {
+    "an-emission-extern": _user("{ sh }", "fn rl(x: Str) -> Str { return sh(x) }\n"),
+    "a-fn": _user("{ relay }", "fn rl(x: Str) -> Str { return relay(x) }\n"),
+    "a-renamed-extern": _user("{ sh as run }", "fn rl(x: Str) -> Str { return run(x) }\n"),
+    "a-module-alias": _user("as m", "fn rl(x: Str) -> Str { return m.relay(x) }\n"),
+    "through-another-fn": _user("{ sh }", "fn rl(x: Str) -> Str { return in1(x) }\n"
+                                          "fn in1(x: Str) -> Str { return sh(x) }\n"),
+    "in-an-assert": _user("{ sh }", "fn rl(x: Str) -> Str { assert sh(x) == x\n return x }\n"),
+}
+
+
+@pytest.mark.parametrize("name", list(_USED_NAMES))
+def test_the_gate_admits_an_emit_of_a_fn_that_reaches_an_imported_name(ns, name):
+    source = _USED_NAMES[name]
+    compile_source(source, modules=_USED_MODULE)
+    assert ns["admit_src"](source) == ""
+
+
+def test_an_emit_of_a_pure_fn_beside_an_import_is_refused(ns):
+    source = _user("{ sh }", "fn rl(x: Str) -> Str { return x }\n")
+    message = _not_emission("a fn expression")
+    with pytest.raises(RevlError) as refused:
+        compile_source(source, modules=_USED_MODULE)
+    assert message in str(refused.value)
+    assert ns["admit_src"](source) == "G4|" + message

@@ -485,6 +485,16 @@ def _classify(e: RevlError) -> str:
     # bare-name twin carries the G4 code and is named by the code arm above.
     if m.startswith("effect has no `undo` and ") and m.endswith(" is not pure"):
         return "G4"
+    # issue #3900: the parser's undo-less `spawn`. Code-less there too; its
+    # hint carries the G4 marker `revl.diagnostics.classify` reads.
+    if m == "a `spawn` acquisition needs `undo <handle>.dispose()`":
+        return "G4"
+    # issue #3900: a statement other than `fail` or a nested `if` inside an
+    # activation `if` guard (`lower.py::_lower_component_guard_stmts`).
+    # Code-less; its hint carries the G6 marker `revl.diagnostics.classify`
+    # reads, and the gate spells it byte for byte.
+    if m == "only `fail` (and nested `if` guards) may appear in a component guard":
+        return "G6"
     if ("slot of extern" in m
             or "declares no return type, so there is no acquired value to bind" in m
             or "cannot call the extern itself" in m
@@ -620,6 +630,10 @@ def _classify(e: RevlError) -> str:
     # which `revl.diagnostics.classify` names G7. The gate spells the reference's
     # sentence byte for byte, so this is a claim of agreement.
     if m.startswith("verified fn `") and " is not total: it participates in " in m:
+        return "G7"
+    # issue #3876: O1, a hand-call of a declared inverse on a resource handle
+    # (`lower.py::_o1_check`), coded G7. The gate spells it byte for byte.
+    if m.endswith(" would double-close (item 308, O1)"):
         return "G7"
     return "OUT:" + m
 
@@ -10096,3 +10110,296 @@ def test_a_reach_that_omits_the_scope_is_a_known_open_gate_gap(admit):
     for src in admitted:
         assert _ref(src) == ("", ""), src
         _agree(admit, src)
+
+
+_PUT_W = ("type E = { code: Str }\n"
+          "extern pure fn unput(k: Str) -> Unit = @py {\n    return\n}\n"
+          "extern witnessed[store] fn put_w(k: Str) -> Result[Str, E]\n"
+          "  undo unput(result) = @py {\n    return Ok(k)\n}\n")
+_SOCK = ("type Sock = { fd: Int }\n"
+         "extern pure fn close_sock(h: Sock) = @py { return None }\n"
+         "extern acquire fn open_sock() -> Sock undo close_sock(result)"
+         " = @py { return {\"fd\": 1} }\n")
+_ACTIVATION_BINDS = [
+    ("rebind-witnessed", "G6", 'let r = effect put_w("a")\n  let r = effect put_w("b")'),
+    ("rebind-block", "G6", 'let r = effect { put_w("a") }\n  let r = effect { put_w("b") }'),
+    ("rebind-undo", "G6", "let s = effect open_sock() undo close_sock(s)\n"
+                          "  let s = effect open_sock() undo close_sock(s)"),
+    ("rebind-block-setup", "G6", "let a = effect open_sock() undo close_sock(a)\n"
+                                 "  let b = effect { let a = 1\n  open_sock() }"
+                                 " undo close_sock(b)"),
+    ("type-witnessed", "T1", 'let r = effect put_w("a")\n  emit put_w(r)'),
+    ("type-block", "T1", 'let r = effect { put_w("a") }\n  emit put_w(r)'),
+    ("type-undo", "T1", "let s = effect open_sock() undo close_sock(s)\n"
+                        "  emit put_w(s)"),
+    ("rebind-verified-witnessed", "G6", 'let r = verified effect put_w("a")\n'
+                                        '  let r = verified effect put_w("b")'),
+    ("rebind-verified-then-plain", "G6", 'let r = verified effect put_w("a")\n'
+                                         '  let r = effect put_w("b")'),
+    ("rebind-plain-then-verified", "G6", 'let r = effect put_w("a")\n'
+                                         '  let r = verified effect put_w("b")'),
+    ("rebind-verified-block", "G6", 'let s = verified effect { open_sock() } undo close_sock(s)\n'
+                                    '  let s = verified effect { open_sock() } undo close_sock(s)'),
+    ("rebind-verified-undo", "G6", "let s = verified effect open_sock() undo close_sock(s)\n"
+                                   "  let s = verified effect open_sock() undo close_sock(s)"),
+    ("rebind-verified-requirement", "G6", 'let fs = verified effect put_w("a")'),
+    ("type-verified-witnessed", "T1", 'let r = verified effect put_w("a")\n  emit put_w(r)'),
+    ("type-verified-undo", "T1", "let s = verified effect open_sock() undo close_sock(s)\n"
+                                 "  emit put_w(s)"),
+]
+
+
+@pytest.mark.parametrize("case", _ACTIVATION_BINDS,
+                         ids=[n for n, _, _ in _ACTIVATION_BINDS])
+def test_an_effect_bound_activation_name_is_judged_as_the_reference_judges_it(
+        admit, case):
+    """An activation-body binding made by an `effect`, in its plain witnessed,
+    block and `undo` forms and each one's `verified` spelling, may not reuse a
+    name already bound there or a requirement key (`Env.bind_local`), and it
+    takes its acquisition callee's declared return as its type, so a later use
+    is held to that type. The gate admitted both."""
+    name, tag, body = case
+    # a requirement key is a binding of the body too
+    reqs = (" requires fs: FS", "service FS {\n  emission fn write(p: Str)\n}\n") \
+        if name.endswith("-requirement") else ("", "")
+    src = (_PUT_W + _SOCK + reqs[1] + "component C" + reqs[0] + " {\n  " + body
+           + "\n}\n")
+    assert _ref(src)[0] == tag
+    _agree(admit, src)
+
+
+# issue #3876: O1 (`lower.py::_o1_check`). A declared inverse is the `undo`
+# callee of an `acquire` or `witnessed` extern; a call of one on a
+# resource-typed argument is refused in an activation `undo`, an acquisition
+# (body position) and a `compensate`, and anywhere in a provide-method body.
+# Only the acquiring binding's own `undo` may name its own handle.
+_O1_SOCK2 = (_SOCK
+             + "extern pure fn release_tag(h: Sock) = @py { return None }\n"
+             "type TE = { code: Str }\n"
+             "extern witnessed[store] fn tag_sock(k: Str) -> Result[Sock, TE]\n"
+             "  undo release_tag(result) = @py {\n    return None\n}\n"
+             "fn pair(x: Unit, y: Unit) -> Unit { return x }\n"
+             "type Sess = { conn: Sock }\n"
+             "extern pure fn end_sess(h: Sess) = @py { return None }\n"
+             "extern acquire fn open_sess() -> Sess undo end_sess(result)"
+             " = @py { return None }\n")
+_O1_A = "let a = effect open_sock() undo close_sock(a)\n  "
+_O1_WORKER = ("service Task { fn go() -> Int }\ncomponent Worker provides task: Task {\n"
+              "  provide task { fn go() { return 0 } }\n}\n")
+_O1_ACTIVATION = [
+    ("own-undo", "", _O1_A.strip()),
+    ("sibling-undo", "G7", _O1_A + "let b = effect open_sock() undo close_sock(a)"),
+    ("unbound-undo", "G7", _O1_A + "effect open_sock() undo close_sock(a)"),
+    ("block-undo", "G7", _O1_A + "let b = effect { open_sock() } undo close_sock(a)"),
+    ("unbound-block-undo", "G7", _O1_A + "effect { open_sock() } undo close_sock(a)"),
+    ("verified-undo", "G7", _O1_A + "let b = verified effect open_sock() undo close_sock(a)"),
+    ("verified-unbound-undo", "G7", _O1_A + "verified effect open_sock() undo close_sock(a)"),
+    ("nested-undo", "G7", _O1_A + "let b = effect open_sock() undo pair(close_sock(b), close_sock(a))"),
+    ("later-sibling", "G7", _O1_A + "let b = effect open_sock() undo close_sock(b)\n"
+                            "  let c = effect open_sock() undo close_sock(b)"),
+    ("record-handle", "G7", "let s = effect open_sess() undo end_sess(s)\n"
+                            "  let t = effect open_sess() undo end_sess(s)"),
+    ("witnessed-inverse", "G7", _O1_A + "let b = effect open_sock() undo release_tag(a)"),
+    ("acquire-body", "G7", _O1_A + "let b = effect close_sock(a) undo close_sock(b)"),
+    ("block-setup", "", _O1_A + "let b = effect { let z = close_sock(a)\n  open_sock() }"
+                        " undo close_sock(b)"),
+    ("compensate", "G7", _O1_A + "emit put_w(\"x\") compensate close_sock(a)"),
+    ("not-a-handle", "G4", _O1_A + "let b = effect open_sock() undo close_sock({ fd: 1 })"),
+    ("await-first", "A1", _O1_A + "let b = effect await open_sock() undo close_sock(a)"),
+    ("spawn-undo", "G7", _O1_A + "let w = effect spawn Worker with { } undo close_sock(a)"),
+    ("own-spawn", "", "let w = effect spawn Worker with { } undo w.dispose()"),
+]
+_O1_METHOD = [
+    ("method-let", "G7", "", "c: Sock", "let x = close_sock(c)\n  return 1"),
+    ("method-return", "G7", "", "c: Sock", "return close_sock(c)"),
+    ("method-compensate", "G7", "", "c: Sock",
+     "emit put_w(\"a\") compensate close_sock(c)\n  return 1"),
+    ("method-owned", "G7", _O1_A, "", "let x = close_sock(a)\n  return 1"),
+    ("method-clean", "", _O1_A, "c: Sock", "return 1"),
+    ("method-block-setup", "", "", "c: Sock",
+     "effect { let z = close_sock(c)\n  put_w(\"k\") }\n  return 1"),
+    ("method-spawn-undo", "G7", "", "c: Sock",
+     "let w = effect spawn Worker with { } undo close_sock(c)\n  return 0"),
+    ("method-spawn-undo-nested", "G7", "", "c: Sock",
+     "let w = effect spawn Worker with { } undo pair(w.dispose(), close_sock(c))\n  return 0"),
+    ("method-compensate-first", "G7", "", "c: Sock",
+     "let y = close_sock(c)\n  emit put_w(\"a\") compensate close_sock(c)\n  return 1"),
+]
+
+
+@pytest.mark.parametrize("case", _O1_ACTIVATION, ids=[n for n, _, _ in _O1_ACTIVATION])
+def test_a_declared_inverse_in_an_activation_body_is_judged_as_the_reference_judges_it(
+        admit, case):
+    """A sibling handle closed in another binding's `undo`, in an unbound
+    effect's, in an acquisition or in a `compensate`, in every effect form, is
+    the O1 double-close. The gate admitted it, and on an unbound effect or a
+    call nested in the `undo` it answered the G4 release rule instead."""
+    _, tag, body = case
+    src = _PUT_W + _O1_SOCK2 + _O1_WORKER + "component C {\n  " + body + "\n}\n"
+    assert _ref(src)[0] == tag
+    _agree(admit, src)
+
+
+@pytest.mark.parametrize("case", _O1_METHOD, ids=[n for n, *_ in _O1_METHOD])
+def test_a_declared_inverse_in_a_provide_method_is_judged_as_the_reference_judges_it(
+        admit, case):
+    """In a provide method a parameter's handle is borrowed and an activation
+    handle is owned; closing either one by hand is the O1 double-close, in any
+    statement or a spawn's `undo` but not in an effect block's setup, and a
+    `compensate` is reported ahead of the body. The op is an `emission` one so
+    the method may emit and acquire."""
+    _, tag, setup, param, body = case
+    pname = param.split(":")[0]
+    src = (_PUT_W + _O1_SOCK2 + _O1_WORKER
+           + "service S { emission fn shut(" + param + ") -> Int }\n"
+           "component P provides s: S {\n  " + setup
+           + "provide s { fn shut(" + pname + ") { " + body + " } }\n}\n")
+    assert _ref(src)[0] == tag
+    _agree(admit, src)
+
+
+# issue #3900: `lower.py::_lower_effect_step`. An `effect` with no site `undo`
+# is admitted only when its acquisition calls a witnessed extern, whose declared
+# inverse the teardown accumulator registers; any other bare-name acquisition,
+# a declared inverse run as its own effect included, is the G4 missing-undo
+# refusal. A `spawn` with no `undo` is refused by the parser.
+_SHOUT = 'extern emission fn shout(k: Str) = @py { return None }\n'
+
+
+def _undo_less_agree(admit, tag: str, src: str) -> None:
+    """`tag` is the reference's, or "BAD" for a parser refusal, which the gate
+    files BAD with the reference's message."""
+    ref_tag, ref_msg = _ref(src)
+    if tag == "BAD":
+        assert ref_tag.startswith("OUT:")
+        assert admit(src) == "BAD|" + ref_msg
+        return
+    assert ref_tag == tag
+    _agree(admit, src)
+
+
+_UNDO_LESS_ACTIVATION = [
+    ("inverse", "G4", 'effect unput("k")'),
+    ("inverse-bound", "G4", 'let x = effect unput("k")'),
+    ("inverse-verified", "G4", 'verified effect unput("k")'),
+    ("inverse-bound-verified", "G4", 'let x = verified effect unput("k")'),
+    ("inverse-block", "G4", 'effect { let z = "k"\n  unput(z) }'),
+    ("inverse-bound-block", "G4", 'let x = effect { let z = "k"; unput(z) }'),
+    ("inverse-await", "G4", 'effect await unput("k")'),
+    ("inverse-after-witnessed", "G4", 'effect put_w("a")\n  effect unput("k")'),
+    ("close-own-handle", "G4", _O1_A + "effect close_sock(a)"),
+    ("close-record", "G4", "let z = effect close_sock({ fd: 1 })"),
+    ("acquire-extern", "G4", "let s = effect open_sock()"),
+    ("witnessed-uncalled", "G4", "effect put_w"),
+    ("witnessed-block-undo", "G4", 'effect { put_w("k") } undo unput("k")'),
+    ("spawn", "G4", "effect spawn Worker with { }"),
+    ("spawn-bound", "G4", "let w = effect spawn Worker with { }"),
+    ("spawn-bound-verified", "G4", "let w = verified effect spawn Worker with { }"),
+    ("own-handle", "G4", _O1_A + "effect a"),
+    ("block-local", "G4", 'effect { let z = "k"\n  z }'),
+    ("block-dotted", "G4", 'effect { m.insert("a", 1) }'),
+    ("block-dotted-bound", "G4", 'let r = effect { let z = "k"; m.insert(z, 1) }'),
+    ("inverse-plus", "G4", 'effect unput("k") + "y"'),
+    ("inverse-compare-bound", "G4", 'let x = effect unput("k") == 1'),
+    ("inverse-field", "G4", 'effect (unput("k")).x'),
+    ("inverse-index", "G4", 'effect unput["k"]'),
+    ("int", "G4", "effect 0x1F"),
+    ("float", "G4", "effect 1e3"),
+    ("str", "G4", "effect \"it's\""),
+    ("bool", "G4", "effect true"),
+    ("list", "G4", "effect [1]"),
+    ("float-16-digits", "G4", "effect 0.1000000000000001"),
+    ("float-17-digits", "G4", "effect 0.30000000000000004"),
+    ("str-non-ascii", "G4", 'effect "caf\u00e9 \u4e2d"'),
+    ("inverse-undeclared-arg", "G1", "effect unput(zz)"),
+    ("emission-unmarked", "G4", 'effect shout("k")'),
+    ("plain-let-same-line", "BAD", "let x = ; effect 1"),
+    ("guard", "G6", 'if (true) { effect unput("k") }'),
+    ("guard-after-fail", "G6", 'if (true) {\n    fail "x"\n    effect put_w("k")\n  }'),
+    ("guard-nested", "G6", 'if (true) { if (false) { effect put_w("k") } }'),
+    ("guard-else", "G6", 'if (true) { fail "x" } else { effect put_w("k") }'),
+    ("guard-fail", "", 'if (true) { fail "x" }'),
+    ("guard-nested-fail", "", 'if (true) { if (false) { fail "x" } else { fail "y" } }'),
+    ("inverse-undo", "", 'effect unput("k") undo unput("j")'),
+    ("inverse-undo-next-line", "", 'let x = effect unput("k")\n  undo unput("j")'),
+    ("witnessed", "", 'effect put_w("k")'),
+    ("witnessed-block", "", 'let r = effect { let z = "k"\n  put_w(z) }'),
+    ("own-spawn", "", "let w = effect spawn Worker with { } undo w.dispose()"),
+    ("own-spawn-next-line", "", "let w = effect spawn Worker with { }\n  undo w.dispose()"),
+]
+_UNDO_LESS_METHOD = [
+    ("inverse", "G4", 'effect unput("k")'),
+    ("inverse-verified", "G4", 'verified effect unput("k")'),
+    ("inverse-block", "G4", 'effect { unput("k") }'),
+    ("close-param", "G4", "effect close_sock(c)"),
+    ("spawn", "G4", "effect spawn Worker with { }"),
+    ("spawn-bound", "G4", "let w = effect spawn Worker with { }"),
+    ("spawn-bound-verified", "G4", "let w = verified effect spawn Worker with { }"),
+    ("inverse-bound", "G4", 'let x = effect unput("k")'),
+    ("param", "G4", "effect c"),
+    ("param-paren", "G4", "effect (c)"),
+    ("local", "G4", 'let y = "k"\n  effect y'),
+    ("block-param-field", "G4", "effect { c.fd }"),
+    ("inverse-plus", "G4", 'effect unput("k") + 1'),
+    ("int", "G4", "effect 1"),
+    ("ctor", "G4", "effect Ok(1)"),
+    ("float-17-digits", "G4", "effect 1.2345678901234567"),
+    ("inverse-undeclared-arg", "G1", "effect unput(zz)"),
+    ("emission-unmarked", "G4", 'effect shout("k")'),
+    ("inverse-undo", "", 'effect unput("k") undo unput("j")'),
+    ("witnessed", "", 'effect put_w("k")'),
+    ("own-spawn", "", "let w = effect spawn Worker with { } undo w.dispose()"),
+]
+
+
+@pytest.mark.parametrize("case", _UNDO_LESS_ACTIVATION,
+                         ids=[n for n, _, _ in _UNDO_LESS_ACTIVATION])
+def test_an_undo_less_activation_effect_is_judged_as_the_reference_judges_it(
+        admit, case):
+    """A declared inverse run as its own effect, any other non-witnessed
+    acquisition and a `spawn` need a site `undo`, in every effect form. The
+    gate admitted all three, a non-bare acquisition and any statement in an
+    activation guard but `fail`."""
+    _, tag, body = case
+    src = (_PUT_W + _O1_SOCK2 + _O1_WORKER + _SHOUT
+           + "component C {\n  " + body + "\n}\n")
+    _undo_less_agree(admit, tag, src)
+
+
+@pytest.mark.parametrize("case", _UNDO_LESS_METHOD,
+                         ids=[n for n, _, _ in _UNDO_LESS_METHOD])
+def test_an_undo_less_provide_method_effect_is_judged_as_the_reference_judges_it(
+        admit, case):
+    """The same rule in a provide method, where a bound acquisition other than
+    a `spawn` is refused first."""
+    _, tag, body = case
+    src = (_PUT_W + _O1_SOCK2 + _O1_WORKER + _SHOUT
+           + "service S { emission fn shut(c: Sock) -> Int }\n"
+           "component P provides s: S {\n  provide s { fn shut(c) { " + body
+           + "\n  return 1 } }\n}\n")
+    _undo_less_agree(admit, tag, src)
+
+
+# Item 130 §4.5: a stream provider's `replay(…)` declaration sits between the
+# acquisition and its `undo`, after a block's `}` too. The checker read it as a
+# statement of its own (an undeclared `replay` call, a block effect with no
+# `undo`, or a statement head after the `}`) and refused what the reference
+# admits.
+_REPLAY_DECLARED = {
+    "bare": "component C {\n"
+        "  let src = effect Stream.source() replay(4) undo src.close()\n}\n",
+    "subscribed": "component C {\n"
+        "  let src = effect Stream.source() replay(4) undo src.close()\n"
+        "  let sub = subscribe src replay(2) undo sub.close()\n}\n",
+    "block": "component C {\n"
+        "  let src = effect { Stream.source() } replay(4) undo src.close()\n}\n",
+    "block-with-setup": "component C {\n"
+        "  let src = effect {\n    let n = 1\n    Stream.source()\n"
+        "  } replay(4) undo src.close()\n"
+        "  let sub = subscribe src replay(2) undo sub.close()\n}\n",
+}
+
+
+@pytest.mark.parametrize("name", list(_REPLAY_DECLARED))
+def test_a_stream_replay_declaration_is_admitted_as_the_reference(admit, name):
+    _agree(admit, _REPLAY_DECLARED[name])
