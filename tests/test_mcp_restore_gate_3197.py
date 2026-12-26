@@ -244,6 +244,11 @@ def test_a_snapshot_without_meta_components_is_refused(server_with_a_recorder):
     short-circuit. A document that omits the field claims nothing, which does
     not match the components its sources compile to."""
     session, loaded = server_with_a_recorder
+    # issue #4826: `revl_restore` is fail-closed with no operator bound, so
+    # the gate is passed with a `may restore on *` operator, as the sibling
+    # tests do, and the handler's own cross-check refusal is what answers.
+    session.operator = parse_profile(
+        "operator root may restore on *").get("root")
     payload = _call("revl_restore",
                     {"snapshot": _snapshot(PURE, claimed=None,
                                            meta_components=None)})
@@ -476,11 +481,19 @@ def test_an_undecided_restore_reads_nothing_from_disk(
     assert "from disk" in message and "operator gate" in message, payload
 
 
-def test_a_restore_with_no_operator_still_reads_the_disk(
+def test_a_restore_with_a_star_operator_still_reads_the_disk(
         server_with_a_recorder, tmp_path):
-    """The control: with no operator bound nothing is gated, and a files-mode
-    snapshot without `files_content` restores from the disk as before."""
-    _session, loaded = server_with_a_recorder
+    """The disk-read control, under the issue #4826 posture. This test used
+    to be the no-operator control ("with no operator bound nothing is
+    gated"); that assumption is overridden by the #4826 decision, which makes
+    `revl_restore` fail-closed with no operator bound (the refusal itself is
+    pinned in tests/test_operator_fail_closed_4826.py). The control now runs
+    with a `may restore on *` operator bound and still proves that a
+    files-mode snapshot without `files_content` restores from the disk, with
+    the gate's compile and the boot compile reading the same bytes."""
+    session, loaded = server_with_a_recorder
+    session.operator = parse_profile(
+        "operator root may restore on *").get("root")
     path = tmp_path / "app.rvl"
     path.write_text(STORE)
     payload = _call("revl_restore",
@@ -547,6 +560,10 @@ def test_a_trusted_agents_snapshot_without_meta_components_is_refused(
     snapshot is still the agent's document: the unconditional
     `meta.components` check keys on the caller, not on the profile."""
     _session, loaded = server_with_a_recorder
+    # issue #4826: fail-closed with no operator bound, so pass the gate with
+    # a `may restore on *` operator and let the handler's check answer.
+    _session.operator = parse_profile(
+        "operator root may restore on *").get("root")
     server.set_authoring_trust(host_code=True, granted=None, providers=None,
                                roots=(str(tmp_path),))
     payload = _call("revl_restore",

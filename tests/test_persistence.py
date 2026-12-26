@@ -82,6 +82,24 @@ def _runtime_gate_open():
     server_mod.set_runtime_available(None)
 
 
+@pytest.fixture
+def grant_all_operator():
+    """issue #4826: `revl_restore` (with `revl_fork`/`revl_fork_confirm`) is
+    fail-closed when no operator profile is bound, so a test that drives it
+    through the dispatch gate binds an operator holding every grant. That
+    reproduces the pre-change effective behavior (ungated) for every other
+    verb the test calls. Tests that exercise the operator gate itself bind
+    their own profiles instead."""
+    from revl.mcp import server as server_mod
+    from revl.mcp.operator import Grant, Operator
+
+    saved = server_mod.SESSION.operator
+    server_mod.SESSION.operator = Operator(
+        "test", (Grant(("*",), ("*",), True),))
+    yield
+    server_mod.SESSION.operator = saved
+
+
 # ---------------------------------------------------- the gate-replay invariant
 #
 # These need no runtime: a component the current checker rejects fails at
@@ -102,7 +120,7 @@ def test_restore_of_a_rejected_component_fails_loudly_and_loads_nothing():
     assert session.loaded is False
 
 
-def test_restore_tool_reports_the_rejection_as_a_result():
+def test_restore_tool_reports_the_rejection_as_a_result(grant_all_operator):
     payload = _call("revl_restore", {"snapshot": {
         "sources": {"source": CACHE_BROKEN},
         "manifest": {}, "meta": {"components": ["MemCache"]}}})
@@ -164,7 +182,7 @@ def test_snapshot_of_an_empty_session_is_a_clean_error():
     assert "nothing is loaded" in payload["diagnostics"][0]["message"]
 
 
-def test_restore_tool_requires_a_snapshot_argument():
+def test_restore_tool_requires_a_snapshot_argument(grant_all_operator):
     payload = _call("revl_restore", {})
     assert payload["ok"] is False
     assert "`snapshot`" in payload["diagnostics"][0]["message"]
@@ -199,7 +217,8 @@ def test_snapshot_shape_captures_sources_manifest_and_meta():
 
 
 @needs_runtime
-def test_snapshot_then_restore_into_a_fresh_session_admits_the_same_components():
+def test_snapshot_then_restore_into_a_fresh_session_admits_the_same_components(
+        grant_all_operator):
     _call("revl_load", {"source": CACHE})
     snap = _call("revl_snapshot", {})["snapshot"]
     # tear the original down so the restore is genuinely into an empty session
@@ -239,7 +258,8 @@ def test_round_trip_survives_a_restart_a_brand_new_session_object():
 
 
 @needs_runtime
-def test_an_evolved_composition_restores_the_swapped_generation_not_the_first():
+def test_an_evolved_composition_restores_the_swapped_generation_not_the_first(
+        grant_all_operator):
     # load, then evolve by swapping in a new behaviour (size() = 42)
     _call("revl_load", {"source": CACHE})
     swapped = _call("revl_swap", {"source": CACHE_V2})
@@ -256,7 +276,8 @@ def test_an_evolved_composition_restores_the_swapped_generation_not_the_first():
 
 
 @needs_runtime
-def test_restore_reenables_recording_when_the_snapshot_had_it_on():
+def test_restore_reenables_recording_when_the_snapshot_had_it_on(
+        grant_all_operator):
     _call("revl_load", {"source": CACHE, "record": True})
     snap = _call("revl_snapshot", {})["snapshot"]
     assert snap["meta"]["record"] is True
