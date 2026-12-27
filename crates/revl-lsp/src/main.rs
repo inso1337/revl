@@ -50,7 +50,7 @@ fn main() {
     match args.first().map(String::as_str) {
         None => std::process::exit(serve()),
         Some("--help" | "-h") => print!("{USAGE}"),
-        // issue #4446: answer statically — constructing the server would
+        // issue #4446: answer statically; constructing the server would
         // resolve the runtime and spawn the reference worker just to print this.
         Some("--version" | "-V") => println!("{} {} (gate api {}) {}", server::SERVER_NAME,
             server::SERVER_VERSION, server::GATE_API, server::gate_version_static()),
