@@ -2209,7 +2209,7 @@ fn p_extern(ts: List[Token], i: Int, pg: Prog) -> PStep {
   // spell one of these words, so widening the set only ends the extern where it
   // already ended (`selfhost/lower.rvl::p_extern` carries the same list). The
   // contextual heads are in the set too (issue #4317): a `test` (plain, or
-  // qualified — stopped at the qualifier ident the forward scan reaches
+  // qualified; stopped at the qualifier ident the forward scan reaches
   // first), an `event` declaration and a `boot component`; running past them
   // let `p_top` resume beyond the declaration and false-admit it.
   var k = rt.i

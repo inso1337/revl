@@ -5,7 +5,7 @@ from the self-host IR; the reference lowers them.
 (`test_secs_walk`, `fns_walk`, `types_walk`, `ir_walk`, the ownership and
 schema walks all continue at its `.i`). Its stop set named the keyword heads
 (`service/component/extern/fn/pub/type`) but not the contextual ones, so the
-loop scanned past a following `test` — plain or qualified — and past an
+loop scanned past a following `test`; plain or qualified; and past an
 `event` or `boot component` head, and the walkers resumed beyond the
 declaration. The tests vanished from the IR; on the gate side the same skip
 let `admit_src` resume past an `event` declaration, false-admitting a bad
@@ -16,8 +16,8 @@ its qualifier ident, which the forward scan always reaches before its `test`
 keyword), `at_event`, `at_boot` and a plain `test` keyword, in both
 `selfhost/lower.rvl::p_extern` and the mirrored copy in
 `selfhost/checker.rvl::p_extern`. Nothing between an extern's return type and
-the end of its host bodies can spell one of these heads — a host body is ONE
-opaque `hostbody` token, never tokenized as revl — so widening the set only
+the end of its host bodies can spell one of these heads; a host body is ONE
+opaque `hostbody` token, never tokenized as revl; so widening the set only
 ends the extern where it already ended.
 
 Each document below is lowered both ways and the IR compared in full: the

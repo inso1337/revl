@@ -2976,7 +2976,7 @@ fn p_extern(ts: List[Token], i: Int, pg: Prog) -> PStep {
   // beyond it. A qualified test is stopped at its qualifier ident, which the
   // forward scan always reaches before its `test` keyword. Nothing between an
   // extern's return type and the end of its host bodies can spell one of
-  // these heads — a host body is ONE opaque token, never tokenized as revl —
+  // these heads; a host body is ONE opaque token, never tokenized as revl ;
   // so widening the set only ends the extern where it already ended.
   while (k < ts.length() && !atw(ts, k, "service") && !atw(ts, k, "component")
          && !atw(ts, k, "extern") && !atw(ts, k, "fn") && !atw(ts, k, "pub")
