@@ -29,8 +29,11 @@ inside-realm re-add is refused earlier for that reason, not by the memory.)
 
 The four scenario tests boot a composition and need the cordis-py runtime,
 so they skip on a cordis-less interpreter (CI runs them); the `_reset` unit
-test is runtime-free. Run with the lane interpreter and this worktree on
-PYTHONPATH:
+test is runtime-free. The fork and restore scenarios bind a grant-all
+operator: since PR #4831 (issue #4826 part 2) those verbs are fail-closed
+with no operator bound, and the grant lets them through the dispatch gate
+without changing the memory behavior under test. Run with the lane
+interpreter and this worktree on PYTHONPATH:
   PYTHONPATH=<worktree>/src /Users/inso/Projects/revl/.venv/bin/python \\
       -m pytest tests/test_former_realm_memory_boots_4826.py -q
 """
@@ -45,6 +48,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from revl.mcp import server as server_mod  # noqa: E402
+from revl.mcp.operator import Grant, Operator  # noqa: E402
 from revl.mcp.session import Session  # noqa: E402
 from test_realm_set_shrink_2586 import (  # noqa: E402
     APP, APP_KV2, SHARED_KV2, _assert_shrink_refused, needs_cordis)
@@ -117,6 +121,32 @@ def isolated_session(tmp_path, monkeypatch):
         session.unload()
     server_mod.SESSION = old_session
     server_mod.AUTHORING = old_authoring
+
+
+@pytest.fixture
+def grant_all_operator(isolated_session):
+    """Bind a grant-all operator for the tests that drive fork/restore
+    through dispatch.
+
+    Issue #4826 part 2 (PR #4831, merged): `revl_fork`, `revl_fork_confirm`
+    and `revl_restore` are fail-closed with no operator bound
+    (`operator.FAIL_CLOSED_VERBS = {"fork", "restore"}`; `revl_load` and
+    `revl_unload` are deliberately not in it), so those calls are refused at
+    the dispatch gate before reaching the memory logic this file pins. The
+    grant-all operator reproduces the pre-change effective behavior (every
+    verb allowed) for all the other verbs these tests call, the pattern
+    test_persistence.py uses; the gate is orthogonal to the memory wipe:
+    with the grant the fork/restore proceeds and, unpatched, the boot still
+    forgets. `Session.operator` is set only in `__init__`, so the binding
+    survives the unload and restore boots on the same session object; the
+    fork branch mints with no operator, and the post-fork `revl_change`
+    calls are ungated anyway (edit is not fail-closed).
+    """
+    session = server_mod.SESSION
+    saved = session.operator
+    session.operator = Operator("test", (Grant(("*",), ("*",), True),))
+    yield
+    session.operator = saved
 
 
 def _load_tenants(tmp_path, record=False):
@@ -196,12 +226,14 @@ def test_withdraw_then_unload_load_then_readd_outside_is_refused(
 
 @needs_cordis
 def test_withdraw_then_fork_confirm_then_readd_on_branch_is_refused(
-        isolated_session):
+        isolated_session, grant_all_operator):
     """Boot path 2 (fresh Session mint): fork/fork_confirm. The branch is a
     new `Session()` whose `restore(snap)` boot rebuilds the memory from the
     snapshot alone on the base, so the re-add is admitted there. Fork
     requires recording on (`_timeline` refuses otherwise), so the load
-    records."""
+    records. The grant-all operator lets the fail-closed fork verbs through
+    the dispatch gate (issue #4826 part 2); the memory wipe it pins is
+    orthogonal to that gate."""
     path = _load_tenants(isolated_session, record=True)
     _withdraw_and_commit(path, APP)
     assert "TenantAApp" in server_mod.SESSION._former_realms
@@ -224,11 +256,13 @@ def test_withdraw_then_fork_confirm_then_readd_on_branch_is_refused(
 
 @needs_cordis
 def test_withdraw_then_snapshot_restore_then_readd_outside_is_refused(
-        isolated_session):
+        isolated_session, grant_all_operator):
     """Boot path 3 (same Session object, restore door): snapshot, unload,
     `revl_restore` replays admission into the same session object. On the
     base both the unload's `_reset` and the restore's `_boot` rebind the
-    memory, so the re-add is admitted there."""
+    memory, so the re-add is admitted there. The grant-all operator lets the
+    fail-closed restore verb through the dispatch gate (issue #4826 part 2);
+    the binding survives the unload and restore boots on this session object."""
     a, _b = _write_minimal(isolated_session)
     assert _call("revl_load", {"files": [str(a)]})["ok"] is True
     _withdraw_and_commit(a, VAULT_COMP)
