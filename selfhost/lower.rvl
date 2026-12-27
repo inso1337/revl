@@ -35287,13 +35287,13 @@ fn own_gen_arms_drop(arms: List[ArmN], i: Int, st: Map[Str, Int]) -> Map[Str, In
 // ------------------------------------------------------- the unmodelled step
 //
 // `ownership.py`'s `_kill_subtree`, ported: the fallback for a statement shape
-// the walker does not model — an `assert`, an expression statement, a
-// destructure — forgets every name reachable from it, bound or read, blind to
+// the walker does not model; an `assert`, an expression statement, a
+// destructure; forgets every name reachable from it, bound or read, blind to
 // the retention summary ("an unmodelled shape gets no benefit of the doubt").
 // It pops every `name`/`bind`/`rest`/`names` key at every depth, so a field
 // name and a record field's name go too, and a write whose name was forgotten
 // takes NO marker (`_apply` pops `unique` for a None level). Gensing the
-// statement with the summary instead — the old reading of the "other" branch —
+// statement with the summary instead; the old reading of the "other" branch ;
 // kept a name alive through an `assert` occurrence, so the reassignment after
 // it was stamped `unique` where the reference stamps nothing (issue #4277).
 fn own_kill(e: Expr, st: Map[Str, Int]) -> Map[Str, Int] {
@@ -35461,7 +35461,7 @@ fn own_stmt(s: OStep, st: WSt, a: WAcc, sm: Map[Str, Str]) -> WalkR {
     let m1 = own_gen(s.value, true, st.m, sm).remove(s.forBind)
     return own_loop(s.body, m1, NullLit, false, a, sm)
   }
-  // "other" — an unmodelled statement kills every name it mentions, blind to
+  // "other"; an unmodelled statement kills every name it mentions, blind to
   // the retention summary (`own_kill_step`, issue #4277).
   return { st: own_alive(own_kill_step(s, st.m)), a: a }
 }

@@ -1,14 +1,14 @@
 """Issue #4277: an occurrence inside an unmodelled statement (an `assert`, an
 expression statement, a destructure) kills the names it mentions, so a write
-after it carries no `unique` marker — exactly as the reference stamps.
+after it carries no `unique` marker; exactly as the reference stamps.
 
 The reference's ownership walk (`src/revl/ownership.py`) falls back to
 `_kill_subtree` for every step shape it does not model: it forgets every name
 reachable from the step, bound or read, blind to the retention summary, and a
 write whose name was forgotten takes no marker (`_apply` pops `unique` for a
 None level). The self-host scanned such a step as "other" but gensed its value
-WITH the retention summary, so a name read in a non-retaining position — the
-`seen` of `assert !has(seen, p)`, where `has` keeps nothing — stayed owned,
+WITH the retention summary, so a name read in a non-retaining position; the
+`seen` of `assert !has(seen, p)`, where `has` keeps nothing; stayed owned,
 and the reassignment after the assert was stamped `unique: true` where the
 reference stamps nothing. On the py tier that marker is the difference between
 the destructive `seen.append(p)` and the persistent form, so the divergence was
@@ -76,7 +76,7 @@ CASES = {
 }
 ''', None),
     # the issue's control: a `let` binding of the same call DOES consume, and
-    # both compilers stamp the reassignment — the fix must not over-kill
+    # both compilers stamp the reassignment; the fix must not over-kill
     "let_variant": (HAS + '''test "t" {
   var seen: List[Str] = []
   for (p of ["a", "b"]) {
@@ -184,8 +184,8 @@ def test_unmodelled_step_kills_like_the_reference(native_lower, name):
 
 
 def test_kernel_boundary_ir_is_byte_identical(native_lower):
-    """The real file the issue was found through: its whole IR — every test
-    body, every assert occurrence — must equal the reference's."""
+    """The real file the issue was found through: its whole IR; every test
+    body, every assert occurrence; must equal the reference's."""
     fname = "selfhost/kernel_boundary.rvl"
     source = (ROOT / fname).read_text(encoding="utf-8")
     assert _native_ir(native_lower, source, fname) == _reference_ir(source, fname)
@@ -220,8 +220,8 @@ def reference_emit():
 
 @pytest.mark.parametrize("tier", ("py", "ts"))
 def test_emitted_bytes_match_after_an_assert(native_driver, reference_emit, tier):
-    """End to end: the marker decides the emitted write — `unique` renders the
-    destructive in-place append on py, its absence the persistent form — so the
+    """End to end: the marker decides the emitted write; `unique` renders the
+    destructive in-place append on py, its absence the persistent form; so the
     bytes after an assert occurrence must equal the reference's."""
     source = CASES["issue_repro"][0]
     want = reference_emit[tier](compile_source(source, "t.rvl"))
