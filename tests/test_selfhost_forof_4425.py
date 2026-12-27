@@ -26,7 +26,7 @@ under `oracle`.
 Scope, stated rather than implied: provide-method bodies flatten their loop
 heads into plain `expr` statements (`p_block_stmt` reads arms inline), and the
 provide-method type walk (`mth_type_verdict`) checks neither `for` iterables
-nor `while` conditions there — a broader pre-existing gap this row set does not
+nor `while` conditions there; a broader pre-existing gap this row set does not
 close. The rows below cover the statement walk the issue's reproducer lives in:
 module `fn` bodies and `test` bodies, both walked by `fb_walk`.
 
