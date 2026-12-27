@@ -30,10 +30,10 @@ ARTIFACT_KINDS = ("source", "sdist", "wheel", "bundle", "installer")
 #: Preference order when a caller stages a release for a live apply.
 UNPACKABLE_KINDS = ("source", "sdist", "bundle", "wheel")
 
-_HEX40 = re.compile(r"^[0-9a-f]{40}$")
-_HEX64 = re.compile(r"^[0-9a-f]{64}$")
-_PROJECT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
-_URL = re.compile(r"^(?:https?|file)://\S+$")
+_HEX40 = re.compile(r"^[0-9a-f]{40}\Z")
+_HEX64 = re.compile(r"^[0-9a-f]{64}\Z")
+_PROJECT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*\Z")
+_URL = re.compile(r"^(?:https?|file)://\S+\Z")
 
 
 @dataclass(frozen=True)

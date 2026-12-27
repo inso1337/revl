@@ -229,10 +229,10 @@ _MODALITY_TYPE = {"text": "Str", "file": "Bytes"}
 _URL_RE = re.compile(
     r"^(?P<scheme>https?)://"
     r"[A-Za-z0-9\-._~%!$&'()*+,;=:@\[\]]+"
-    r"(?P<path>/[A-Za-z0-9\-._~%!$&'()*+,;=:@/]*)?$"
+    r"(?P<path>/[A-Za-z0-9\-._~%!$&'()*+,;=:@/]*)?\Z"
 )
 
-_IDENT_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+_IDENT_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 
 
 def _cap_token(host: str) -> str:
