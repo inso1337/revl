@@ -5243,9 +5243,9 @@ def _codec_offender(type_name: str, types: dict) -> tuple[str, str, str]:
 # issue #3611: the binders of the body being lowered whose WRITTEN type mentions
 # `Secret` (a parameter `xs: List[Secret[Str]]`, and a `let` that reads one),
 # name -> written type. The taint pass strips the qualifier off a parameter
-# before lowering and mints taint for the OUTERMOST `Secret[T]` alone, so a
-# nested secret reaches `encode` with no other trace; `_codec_secret_operand`
-# reads this table instead. Set per fn / provide-method body.
+# before lowering, so a secret declared in the binder's type reaches `encode`
+# with no trace in the lowered type; `_codec_secret_operand` reads this table
+# instead. Set per fn / provide-method body.
 _CODEC_SECRET_BINDERS: contextvars.ContextVar[dict] = contextvars.ContextVar(
     "codec_secret_binders", default={})
 
@@ -6969,11 +6969,16 @@ def _lower_tests(program: Program, filename: str, types: dict,
             # recorded and the next test is still lowered.
             lifecycle_body = _recover(errors, _lower_lifecycle_body, decl, program,
                                       services or {}, decl_file, callables, types)
-            tests.append({
+            unit = {
                 "name": decl.name,
                 "lifecycle": True,
                 "body": [] if lifecycle_body is _REFUSED else lifecycle_body,
-            })
+            }
+            # issue #3449: a lifecycle test takes the same `skip` modifier
+            skip = _recover(errors, _lower_test_skip, decl, callables, decl_file, types)
+            if skip is not _REFUSED and skip is not None:
+                unit["skip"] = skip
+            tests.append(unit)
             continue
         scope: dict[str, bool] = {}
         type_env: dict[str, str] = {}
@@ -6981,9 +6986,30 @@ def _lower_tests(program: Program, filename: str, types: dict,
         if _recover(errors, check_list_index_bounds, decl.body, decl_file) is not _REFUSED:
             _lower_pure_body(decl.body, scope, callables, {}, body, decl_file,
                              type_env, types, errors=errors)
-        tests.append({"name": decl.name, "body": body})
+        unit = {"name": decl.name, "body": body}
+        skip = _recover(errors, _lower_test_skip, decl, callables, decl_file, types)
+        if skip is not _REFUSED and skip is not None:
+            unit["skip"] = skip
+        tests.append(unit)
     return tests
 
+
+def _lower_test_skip(decl, callables: set, filename: str, types: dict):
+    """issue #3449: a test's `skip "reason"` / `skip when <expr> "reason"`
+    modifier as the unit's `skip` member: `{"reason": str}` plus `"when"`, the
+    lowered pure `Bool` condition, when the skip is conditional. The condition
+    is checked in a fresh scope: it is evaluated before the body runs, so no
+    body binding is in scope for it."""
+    if getattr(decl, "skip", None) is None:
+        return None
+    cond, reason = decl.skip
+    skip: dict = {"reason": reason}
+    if cond is not None:
+        type_env: dict[str, str] = {}
+        _bool_cond(cond, type_env, types, filename, "skip when")
+        skip["when"] = _lower_pure_expr(cond, {}, callables, {}, filename,
+                                        type_env, types)
+    return skip
 
 # ---------------------------------------------------------------- prop tests
 #
@@ -9292,6 +9318,80 @@ def _validate_default_params(program: Program, types: dict,
                                f"default for parameter `{p.name}`", p.type, dt)
 
 
+def _skip_cond_callees(node, out: set) -> None:
+    """Collect the name of every var-headed CALL anywhere inside a `skip when`
+    condition (issue #3449, PR #4241 review concern 2: the condition must be
+    pure, so `_validate_test_skip_conditions` refuses an effectful callee in
+    it).
+
+    This is a COMPLETE walk over every child node, unlike
+    `_default_expr_callees` (the item-187 walker this is modelled on), which
+    does not descend into arrow bodies, match arms or block arms: an
+    effectful call hidden in `(n => send(n))(1)` or `match 1 { _ => send(1) }`
+    would otherwise run from a condition the author reads as a plain Bool
+    check. Only var-headed call callees are collected, because an effectful
+    operation is always a named extern/fn; the collection is syntactic, so an
+    arrow body that is never called is still refused, which is the right
+    reading of a purity claim. The walk follows the generic
+    `dataclasses.fields` pattern `_codec_secret_reads` uses, so a node type
+    added tomorrow cannot open a new hiding place silently.
+    """
+    if isinstance(node, (list, tuple)):
+        for item in node:
+            _skip_cond_callees(item, out)
+        return
+    if not dataclasses.is_dataclass(node) or isinstance(node, type):
+        return
+    if isinstance(node, ExprCall) and isinstance(node.callee, ExprVar):
+        out.add(node.callee.name)
+    for field in dataclasses.fields(node):
+        _skip_cond_callees(getattr(node, field.name, None), out)
+
+
+def _validate_test_skip_conditions(program: Program, types: dict,
+                                   emitting_fns: set) -> None:
+    """issue #3449 (PR #4241 design-alignment review, concern 2): a `skip when
+    <expr>` condition must be PURE: the design doc specifies `skip when <pure
+    Bool expr>` and the review asks that the condition be evaluated in a
+    restricted context, so a skip condition cannot itself perform side effects
+    or be used to exfiltrate.
+
+    The parser reads the condition with `pure_expr()` and `_lower_test_skip`
+    type-checks it as `Bool`, but `pure_expr()` is the full expression ladder
+    and still parses CALLS, so the effect-freedom is enforced here, with the
+    same mechanism as the item-187 default-parameter check above: collect the
+    var-headed callees the condition reaches (an effectful operation is
+    always a named extern/fn) and refuse any that is an effectful extern (a
+    non-`pure` classification) or an emitting fn. Checked once the emission
+    fixed point is known, beside `_validate_default_params`.
+    """
+    effectful = {ext.name for ext in program.externs
+                 if ext.classification != "pure"} | set(emitting_fns or ())
+    for decl in program.tests:
+        skip = getattr(decl, "skip", None)
+        if not skip:
+            continue
+        cond, _reason = skip
+        if cond is None:
+            continue
+        # a test merged in from an imported module carries its own file
+        # (roadmap 312's rule, as `_lower_tests` applies it)
+        decl_file = program.decl_files.get(id(decl), program.filename)
+        reached: set = set()
+        _skip_cond_callees(cond, reached)
+        bad = sorted(reached & effectful)
+        if bad:
+            raise RevlError(
+                decl_file, getattr(cond, "line", decl.line),
+                f"`skip when` condition of test `{decl.name}` calls `{bad[0]}`, "
+                "which is effectful",
+                hint="a skip condition must be a pure Bool expression: it is "
+                     "evaluated before the test body on every run, and an "
+                     "effect there would be invisible in the source",
+                code="G6", category="purity",
+            )
+
+
 def _component_header_stub(comp: ComponentDecl, filename: str) -> dict:
     """A header-only placeholder for a component whose BODY lowering aborted
     (item 386, Stage 1, Change 1 — the soundness fix).
@@ -10493,6 +10593,10 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
         # here, once the emission fixed point is known, so an effectful default is
         # refused before any call site expands it.
         _validate_default_params(program, types, emitting_fns)
+
+        # issue #3449: a `skip when` condition must be pure, same mechanism and
+        # same point in the pipeline (PR #4241 design-alignment review).
+        _validate_test_skip_conditions(program, types, emitting_fns)
 
         # phase-2 async coloring (docs/design/async-extern.md §3): the async twin
         # of the emission fixed point above. Seed = async externs; a module `fn`
@@ -21294,6 +21398,59 @@ def _spawn_base_with_model(base: dict, components: list[dict], services: dict,
             for name, caps in base.items()}
 
 
+def _check_fallback_ceilings(comp: dict, actions: dict, roles: dict,
+                              where: str) -> None:
+    """A fallback runs within what the primary has left (issue #1193).
+
+    The reach fold strips ceilings (decision 6), so it never compares a
+    budget. A fallback in an item-515 ordered set is the HEAD's substitute,
+    so for every cone the head reaches it may bind no larger `calls`/`size`
+    budget and no later `time` deadline, and may not drop a ceiling the head
+    declares (a missing ceiling is unbounded, hence wider). The comparison is
+    `_ceiling_attenuation_check`, the item-260 rule, with the head on the left
+    in place of a spawner. A council placement is not a candidate set (its
+    `candidates` are members asked together), so it is skipped."""
+    for action in sorted(actions):
+        for origin in sorted(actions[action]):
+            placement = actions[action][origin]
+            if placement.get("council") is not None:
+                continue
+            candidates = placement.get("candidates") or ()
+            if len(candidates) < 2:
+                continue
+            head = roles[candidates[0]]
+            head_reach = _model_reach_caps(head)
+            for name in candidates[1:]:
+                bad = _ceiling_attenuation_check(
+                    head_reach, _model_reach_caps(roles[name]))
+                if not bad:
+                    continue
+                bad.sort(key=lambda v: (v["cap"].to_str(), v["param"]))
+                offending = ", ".join(
+                    (f"`{v['cap'].to_str()}` drops the `{v['param']}` "
+                     f"ceiling of {v['parent']} that `{head.name}` binds"
+                     if v["child"] is None else
+                     f"`{v['cap'].to_str()}` binds `{v['param']}` to "
+                     f"{v['child']} over `{head.name}`'s {v['parent']}")
+                    for v in bad)
+                raise RevlError(
+                    where, placement.get("line", comp.get("line", 1)),
+                    f"`{comp['name']}` routes `{action}` ({origin}) to "
+                    f"`{head.name}` with fallback `{name}`, which runs with "
+                    f"more than the primary has left: {offending} - a "
+                    f"fallback may only narrow the primary's budget and "
+                    f"deadline (G-MODEL-PLACE)",
+                    hint=f"a fallback is the primary's substitute, so its "
+                         f"`calls`/`size` budget and `time` deadline must be "
+                         f"at or below `{head.name}`'s, and a ceiling the "
+                         f"primary binds may not be dropped (a missing "
+                         f"ceiling is unbounded). Narrow `{name}`'s "
+                         f"`reaches [...]` ceilings, or widen `{head.name}`'s "
+                         f"(docs/design/541-model-in-attenuation.md)",
+                    code=_model_route.CODE,
+                    category="capability-attenuation",
+                )
+
 def _check_model_attenuation(components: list[dict], services: dict,
                              roles: dict, routes: dict,
                              filename: str,
@@ -21353,6 +21510,7 @@ def _check_model_attenuation(components: list[dict], services: dict,
         if not edges:
             continue
         where = comp.get("source") or filename
+        _check_fallback_ceilings(comp, actions, roles, where)
         held_str = _model_held_str(held)
         for edge in edges:
             role = roles[edge["role"]]

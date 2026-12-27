@@ -83,6 +83,30 @@ def _clean_session():
         server_mod.SESSION.unload()
 
 
+@pytest.fixture
+def grant_all_operator():
+    """issue #4826 part 2 (PR #4831): `revl_fork`, `revl_fork_confirm` and
+    `revl_restore` are fail-closed with no operator bound
+    (`operator.FAIL_CLOSED_VERBS = {"fork", "restore"}`), so the operator
+    gate refuses them at dispatch before their handler runs. The footer test
+    below drives EVERY advertised verb through dispatch with a stubbed
+    handler, so it binds an operator holding every grant, the pattern
+    tests/test_persistence.py uses: `Operator.allows` is closed by default
+    for every verb once any operator is bound, and the grant-all profile
+    reproduces the pre-change effective behavior (ungated) for all the other
+    verbs the test calls, letting each stub answer success and refusal
+    again. The no-operator fail-closed refusal itself stays pinned by
+    tests/test_operator_fail_closed_4826.py.
+    """
+    from revl.mcp.operator import Grant, Operator
+
+    saved = server_mod.SESSION.operator
+    server_mod.SESSION.operator = Operator(
+        "test", (Grant(("*",), ("*",), True),))
+    yield
+    server_mod.SESSION.operator = saved
+
+
 # ------------------------------------------------- on every verb, both ways
 
 _VERBS = sorted(server_mod._HANDLERS)
@@ -90,7 +114,7 @@ _VERBS = sorted(server_mod._HANDLERS)
 
 @pytest.mark.parametrize("ok", [True, False], ids=["success", "refusal"])
 @pytest.mark.parametrize("verb", _VERBS)
-def test_every_verb_carries_the_footer(monkeypatch, verb, ok):
+def test_every_verb_carries_the_footer(monkeypatch, grant_all_operator, verb, ok):
     monkeypatch.setitem(server_mod._HANDLERS, verb, lambda _arguments: {"ok": ok})
     result = _result(verb, {})
     payload = result["structuredContent"]
