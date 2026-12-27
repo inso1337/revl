@@ -2,6 +2,24 @@
 
 ["function", "activation-dispatcher-residuals-component-step-enters-witnes", "_component_step", 13, 13]
 
+["reason", "async-parallel-fan-out-item-259-ts", "Async parallel fan-out on the ts tier (item 259 slice 3), the ts twin of the py ledger's async-parallel-planner-boundary entry: `_ts_parallel_step_groups` reads the revl.parallel plan (its fail-soft import and plan-failure arms included), `_ts_parallel_leaders` keeps only contiguous multi-member groups, `_ts_call_idempotent` and `_ts_group_eligible` admit only awaited, idempotent req/extern emissions whose compensation is idempotent-or-absent and that carry no approval, `_emit_parallel_group` renders the revlParallel fire-then-join, `_component_body` dispatches a group leader to it, and `_uses_parallel` / `_parallel_imports` add the fan-out runtime imports. selfhost/emit_ts.rvl emits every group sequentially, as selfhost/emit_py.rvl does, so no corpus document can agree byte for byte with a fanned-out module; a corpus document whose group does not pass the gate already runs the sequential path. The input family is backends/typescript/test_parallel_259_ts.py, which asserts the emitted shape and runs it under node."]
+
+["function", "async-parallel-fan-out-item-259-ts", "_component_body", 2, 2]
+
+["function", "async-parallel-fan-out-item-259-ts", "_emit_parallel_group", 18, 18]
+
+["function", "async-parallel-fan-out-item-259-ts", "_parallel_imports", 2, 2]
+
+["function", "async-parallel-fan-out-item-259-ts", "_ts_call_idempotent", 17, 17]
+
+["function", "async-parallel-fan-out-item-259-ts", "_ts_group_eligible", 14, 14]
+
+["function", "async-parallel-fan-out-item-259-ts", "_ts_parallel_leaders", 8, 8]
+
+["function", "async-parallel-fan-out-item-259-ts", "_ts_parallel_step_groups", 4, 4]
+
+["function", "async-parallel-fan-out-item-259-ts", "_uses_parallel", 1, 1]
+
 ["reason", "backends-typescript-emit-py-reject-service-key-refuses", "backends/typescript/emit.py::_reject_service_key: refuses a provide/require key that would collide with a cordis Context member, an inherited JS prototype member, or the reserved _-prefixed namespace (a loud host-safety error over a silent wrong resolution). tests/fixtures/emit_ts_refusals/reserved_service_key.rvl (issue #2390) reaches the refusal through its first refused key, `then`; the reference stops there, so the other per-case message arms stay unrun."]
 
 ["function", "backends-typescript-emit-py-reject-service-key-refuses", "_reject_service_key", 3, 3]

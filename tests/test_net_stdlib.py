@@ -241,6 +241,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self._send(200, b"x" * 5000)
         elif path == "/redirect":
             self._send(302, b"moved", [("Location", "/target")])
+        elif path == "/redirect-external":
+            # a 3xx whose Location names a non-loopback host: the client must
+            # return it as data and never open a second connection.
+            self._send(302, b"moved", [("Location", "http://example.com/target")])
         elif path == "/target":
             self._send(200, b"reached")
         elif path == "/stream":
@@ -272,6 +276,61 @@ class _TLSServer(http.server.ThreadingHTTPServer):
 
     def handle_error(self, request, client_address):
         pass  # a timed-out client's broken pipe is not a test failure
+
+
+class _PlainServer(http.server.ThreadingHTTPServer):
+    """The same handler without TLS: the loopback plain-http stand-in."""
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        pass
+
+
+class _PlainServerV6(_PlainServer):
+    address_family = socket.AF_INET6
+
+
+class _Plain:
+    """Two plain-http loopback servers: 127.0.0.1 and, when the host has it,
+    ::1 (so the IPv6 literal path is exercised end to end)."""
+
+    def __init__(self, port: int, port6: int | None):
+        self.port = port
+        self.port6 = port6
+        self.host = "127.0.0.1"
+
+    def url(self, path: str) -> str:
+        return f"http://127.0.0.1:{self.port}{path}"
+
+    def url6(self, path: str) -> str:
+        assert self.port6 is not None
+        return f"http://[::1]:{self.port6}{path}"
+
+
+@pytest.fixture(scope="module")
+def plain_loopback():
+    RECORDS.clear()
+    v4 = _PlainServer(("127.0.0.1", 0), _Handler)
+    try:
+        v6 = _PlainServerV6(("::1", 0), _Handler)
+        port6 = v6.server_address[1]
+    except OSError:
+        v6 = None
+        port6 = None  # no IPv6 loopback on this host; the ::1 test skips
+    servers = [v4] + ([v6] if v6 is not None else [])
+    threads = []
+    for server in servers:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        threads.append(thread)
+    try:
+        yield _Plain(v4.server_address[1], port6)
+    finally:
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+        for thread in threads:
+            thread.join(timeout=5)
 
 
 class _Loopback:
@@ -505,6 +564,120 @@ def live_stream(loopback, tmp_path_factory):
     directory = tmp_path_factory.mktemp("net_stream")
     path, ir = _compile_app(directory, _stream_consumer(loopback.url(""), loopback.ca))
     return loopback, path, ir, _exec_python(ir)
+
+
+# ---------------------------------------------------------------------------
+# the loopback allowance: plain http to a LITERAL loopback host only
+# ---------------------------------------------------------------------------
+
+def _plain_consumer() -> str:
+    return '''\
+use "stdlib/http.rvl" { Header }
+use "stdlib/net.rvl" {
+  NetError, NetOptions, NetResponse,
+  get, get_loopback, post_json_loopback,
+}
+
+fn options() -> NetOptions {
+  return { timeout_ms: 2000, max_bytes: 1000000, ca_file: None }
+}
+
+// the allowance ON: plain http, accepted only for a literal loopback host.
+pub fn local_get(host: Str, url: Str, headers: List[Header])
+    -> Result[NetResponse, NetError] {
+  return get_loopback(host, url, headers, options())
+}
+
+pub fn local_post_json(host: Str, url: Str, body: Str, headers: List[Header])
+    -> Result[NetResponse, NetError] {
+  return post_json_loopback(host, url, body, headers, options())
+}
+
+// the allowance OFF: the ordinary surface, plain http refused.
+pub fn plain_get(host: Str, url: Str, headers: List[Header])
+    -> Result[NetResponse, NetError] {
+  return get(host, url, headers, options())
+}
+'''
+
+
+@pytest.fixture(scope="module")
+def live_plain(plain_loopback, tmp_path_factory):
+    directory = tmp_path_factory.mktemp("net_plain")
+    path, ir = _compile_app(directory, _plain_consumer())
+    return plain_loopback, path, ir, _exec_python(ir)
+
+
+def test_loopback_http_get_succeeds(live_plain):
+    plain, _path, _ir, ns = live_plain
+    mark = len(RECORDS)
+    reply = _ok(ns, ns["local_get"]("127.0.0.1", plain.url("/status"), []))
+    assert reply["status"] == 418
+    assert reply["body"] == "teapot"
+    assert _reply_header(reply["headers"], "X-Reply") == "teapot"
+    (record,) = RECORDS[mark:]
+    assert record["method"] == "GET"
+    assert record["path"] == "/status"
+
+
+def test_loopback_http_post_json_arrives_with_headers_and_body(live_plain):
+    plain, _path, _ir, ns = live_plain
+    mark = len(RECORDS)
+    result = ns["local_post_json"](
+        "127.0.0.1", plain.url("/json"), '{"hello":"world"}',
+        [{"name": "Authorization", "value": "Bearer local-token-1"}])
+    reply = _ok(ns, result)
+    assert reply["status"] == 201
+    assert reply["body"] == '{"received":true}'
+    (record,) = RECORDS[mark:]
+    assert record["method"] == "POST"
+    assert record["body"] == b'{"hello":"world"}'
+    assert _header(record["headers"], "content-type") == "application/json"
+    assert _header(record["headers"], "authorization") == "Bearer local-token-1"
+
+
+def test_loopback_http_over_ipv6_literal_succeeds(live_plain):
+    plain, _path, _ir, ns = live_plain
+    if plain.port6 is None:
+        pytest.skip("no IPv6 loopback on this host")
+    mark = len(RECORDS)
+    reply = _ok(ns, ns["local_get"]("::1", plain.url6("/status"), []))
+    assert reply["status"] == 418
+    (record,) = RECORDS[mark:]
+    assert record["path"] == "/status"
+
+
+def test_plain_http_names_and_non_loopback_hosts_are_refused(live_plain):
+    plain, _path, _ir, ns = live_plain
+    mark = len(RECORDS)
+    cases = [
+        ("localhost", f"http://localhost:{plain.port}/x"),   # needs a lookup
+        ("example.com", "http://example.com/x"),
+        ("10.0.0.1", f"http://10.0.0.1:{plain.port}/x"),       # not loopback
+    ]
+    for host, url in cases:
+        refusal = _err(ns, ns["local_get"](host, url, []))
+        assert refusal["code"] == "insecure_scheme", (host, refusal)
+    assert len(RECORDS) == mark  # every refusal happened before a socket opened
+
+
+def test_plain_http_loopback_is_refused_without_the_flag(live_plain):
+    plain, _path, _ir, ns = live_plain
+    mark = len(RECORDS)
+    refusal = _err(ns, ns["plain_get"]("127.0.0.1", plain.url("/x"), []))
+    assert refusal["code"] == "insecure_scheme"
+    assert len(RECORDS) == mark
+
+
+def test_a_loopback_redirect_to_a_non_loopback_host_is_not_followed(live_plain):
+    plain, _path, _ir, ns = live_plain
+    mark = len(RECORDS)
+    reply = _ok(ns, ns["local_get"]("127.0.0.1", plain.url("/redirect-external"), []))
+    assert reply["status"] == 302
+    assert _reply_header(reply["headers"], "Location") == "http://example.com/target"
+    # the 3xx is data: exactly one request was made, the redirect was not
+    # followed to the non-loopback host.
+    assert len(RECORDS) == mark + 1
 
 
 # ---------------------------------------------------------------------------

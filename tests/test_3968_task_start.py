@@ -1533,8 +1533,9 @@ def _kept(keys: list, remove: bool) -> str:
 
 @pytest.mark.parametrize("keys, remove, entries", [
     (["a", "b", "c", "d"], False, 4),
-    (["a", "b", "c", "d"], True, 8),  # removing releases nothing
-    (["a", "a", "a", "a"], True, 8),
+    # python: removing the handle lets go of both entries (#3304)
+    (["a", "b", "c", "d"], True, 0),
+    (["a", "a", "a", "a"], True, 0),
     (["a", "a", "a", "a"], False, 1),  # python coalesces an overwritten key
 ])
 def test_teardown_entries_a_stored_handle_keeps(tmp_path, keys, remove, entries):

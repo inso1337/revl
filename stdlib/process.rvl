@@ -1,0 +1,324 @@
+// The revl stdlib PROCESS module — start, identify, wait for and signal a
+// long-running process.
+//
+// ---------------------------------------------------------------- what this is
+// `stdlib/shell.rvl` runs a command to completion (`sh`) or through a
+// provider row (`Procs`). Nothing lets a program start a process and keep
+// managing it: learn its pid and a stable identity for it, ask whether it is
+// still running, wait for it with a bound, and signal it — so this module
+// closes exactly that. A supervisor written in revl starts a service, records
+// the handle, and later shows its state or stops it from an operator request.
+//
+//     use "stdlib/process.rvl" { start, identity, alive, wait, signal, stop,
+//                                  Proc, ProcIdentity, ExitStatus, Signal, ProcError }
+//
+//     let r = start(["/usr/bin/my-service", "--port", "8080"], env, "/srv/app", true)
+//     // ... later, from an operator request:
+//     let stopped = stop(record, 3000)   // TERM to the group, grace, KILL
+//
+// Starting a process is an `emission` (it leaves the system and cannot be
+// reverted), and its undo can be the signal: a component writes
+// `effect start(...) undo signal(...)` — see `stop` below for the
+// terminate-then-kill-after-a-grace procedure as one call.
+//
+// ------------------------------------------------------------------ the rules
+//   * argv is a list and is NEVER joined into a shell line; a program that
+//     wants a shell names one (`["sh", "-c", "..."]`). A bare argv[0] is
+//     looked up on the PATH of the process running revl, never on a PATH the
+//     child's own environment would supply.
+//   * `env` is the child's WHOLE environment: nothing is inherited unless it
+//     is a key of `env` — the caller asks for each variable by naming it.
+//   * `cwd` is the child's working directory; "" means the working directory
+//     of the process running revl.
+//   * `detached` puts the child in its own session and process group
+//     (pid == pgid), so it survives this process's terminal and a group
+//     signal reaches it and its children. A child started attached is not a
+//     group leader, and a group signal to it is refused — it would signal
+//     the caller's own group.
+//   * stdin/stdout/stderr are /dev/null: a started process is managed by
+//     pid, not by its pipes.
+//
+// ------------------------------------------------------ identity and reuse
+// A pid alone is not an identity: the OS reuses pids. `start` therefore
+// records the pid's start time and argv in the `Proc` handle, and every
+// later call (`alive`, `wait`, `signal`) re-reads the pid's identity from
+// the OS and refuses with `ProcReused` when the start time or command line
+// no longer matches — a stop can never signal a program that reused the
+// recorded pid. `identity(pid)` reads the same identity (start time, argv,
+// user) for any pid, so a handle can be rebuilt from a record.
+//
+// ------------------------------------------------------------------ the tiers
+// py + ts (the H1 reference on each). The py bodies delegate to
+// backends/python/revl_process.py; the ts bodies are `= @ts ref` imports of
+// backends/typescript/revl_process_ts.ts — the same door stdlib/shell.rvl's
+// table uses. Both hosts answer with one raw record; the wrappers below map
+// the `kind` onto the named `ProcError` cases.
+
+use "./result.rvl" { result_is_ok, result_unwrap_or }
+
+// A handle on a started process: the pid plus the identity recorded at start.
+pub type Proc = { pid: Int, start_ms: Int, argv: List[Str], detached: Bool }
+
+// What the OS says about a pid right now.
+pub type ProcIdentity = { pid: Int, start_ms: Int, argv: List[Str], user: Str }
+
+// How a waited-for process ended: its exit code, or the signal that ended it.
+pub type ExitStatus = ProcExited(Int) | ProcSignaled(Int)
+
+// The cases carry a `Proc` prefix: a case name is one symbol per tier, so a
+// bare `Term` would clash with a consumer's own `Term` (same rule as
+// stdlib/shell.rvl's `Sig` cases).
+pub type Signal = ProcTerm | ProcKill | ProcInt | ProcHup | ProcStop | ProcCont
+
+// The named errors. `ProcReused` is the safety-critical one: the pid is alive
+// but is no longer the recorded process, so nothing is signalled.
+pub type ProcError = ProcSpawn(Str) | ProcBadArg(Str) | ProcGone(Str)
+  | ProcReused(Str) | ProcDenied(Str)
+
+// One answer as the hosts hand it over. `kind` is the refusal's name ("" when
+// ok): "spawn", "badarg", "gone", "reused", "denied"; `status` is "exited" or
+// "signaled"; `done` false from `wait` means still running at the bound.
+type ProcRaw = {
+  ok: Bool, kind: Str, why: Str, pid: Int, start_ms: Int, argv: List[Str],
+  user: Str, detached: Bool, done: Bool, status: Str, code: Int, sent: Bool,
+}
+
+extern emission[process.start] fn process_start(argv: List[Str], env: Map[Str, Str], cwd: Str, detached: Bool) -> ProcRaw
+  = @py { from revl_process import start; return start(argv, env, cwd, detached) }
+  = @ts ref start from "../backends/typescript/revl_process_ts.ts"
+
+extern emission[process.identity] fn process_identity(pid: Int) -> ProcRaw
+  = @py { from revl_process import identity; return identity(pid) }
+  = @ts ref identity from "../backends/typescript/revl_process_ts.ts"
+
+extern emission[process.alive] fn process_alive(p: Proc) -> Bool
+  = @py { from revl_process import alive; return alive(p) }
+  = @ts ref alive from "../backends/typescript/revl_process_ts.ts"
+
+extern emission[process.wait] fn process_wait(p: Proc, timeout_ms: Int) -> ProcRaw
+  = @py { from revl_process import wait; return wait(p, timeout_ms) }
+  = @ts ref wait from "../backends/typescript/revl_process_ts.ts"
+
+extern emission[process.signal] fn process_signal(p: Proc, sig: Str, group: Bool) -> ProcRaw
+  = @py { from revl_process import signal; return signal(p, sig, group) }
+  = @ts ref signal from "../backends/typescript/revl_process_ts.ts"
+
+fn err_of(kind: Str, why: Str) -> ProcError {
+  if (kind == "gone") { return ProcGone(why) }
+  if (kind == "reused") { return ProcReused(why) }
+  if (kind == "denied") { return ProcDenied(why) }
+  if (kind == "badarg") { return ProcBadArg(why) }
+  return ProcSpawn(why)
+}
+
+fn sig_str(s: Signal) -> Str {
+  return match s {
+    ProcTerm => "Term",
+    ProcKill => "Kill",
+    ProcInt => "Int",
+    ProcHup => "Hup",
+    ProcStop => "Stop",
+    ProcCont => "Cont",
+  }
+}
+
+// ------------------------------------------------------------- the surface
+
+// Start one process: argv as a list (no shell), `env` as its whole
+// environment (nothing inherited), `cwd` ("" is this process's own), and
+// `detached` for its own session and process group.
+pub fn start(argv: List[Str], env: Map[Str, Str], cwd: Str, detached: Bool) -> Result[Proc, ProcError] {
+  let r = process_start(argv, env, cwd, detached)
+  if (r.ok) {
+    return Ok({ pid: r.pid, start_ms: r.start_ms, argv: r.argv, detached: r.detached })
+  }
+  return Err(err_of(r.kind, r.why))
+}
+
+// The identity of any pid: start time, argv, user. Err(ProcGone) when no
+// such process is running.
+pub fn identity(pid: Int) -> Result[ProcIdentity, ProcError] {
+  let r = process_identity(pid)
+  if (r.ok) {
+    return Ok({ pid: r.pid, start_ms: r.start_ms, argv: r.argv, user: r.user })
+  }
+  return Err(err_of(r.kind, r.why))
+}
+
+// Whether the handle's pid is still that same process. False when the pid is
+// gone or was reused by another program.
+pub fn alive(p: Proc) -> Bool {
+  return process_alive(p)
+}
+
+// Wait at most `timeout_ms` for a started process to end: Ok(Some(status))
+// with its exit status, Ok(None) when it is still running at the bound.
+// Err(ProcReused) when the pid now belongs to another program.
+pub fn wait(p: Proc, timeout_ms: Int) -> Result[Opt[ExitStatus], ProcError] {
+  let r = process_wait(p, timeout_ms)
+  if (!r.ok) { return Err(err_of(r.kind, r.why)) }
+  if (!r.done) { return Ok(None) }
+  if (r.status == "signaled") { return Ok(Some(ProcSignaled(r.code))) }
+  return Ok(Some(ProcExited(r.code)))
+}
+
+// Send `sig` to the process — or to its whole group when `group` is true and
+// the child was started detached. Ok(true) delivered, Ok(false) nothing was
+// left to signal. Err(ProcReused) refuses a pid another program now holds.
+pub fn signal(p: Proc, sig: Signal, group: Bool) -> Result[Bool, ProcError] {
+  let r = process_signal(p, sig_str(sig), group)
+  if (!r.ok) { return Err(err_of(r.kind, r.why)) }
+  return Ok(r.sent)
+}
+
+// Stop a process: TERM to it (its group when it is detached), wait out
+// `grace_ms`, then KILL what is left. Ok(true) when it ended.
+pub fn stop(p: Proc, grace_ms: Int) -> Result[Bool, ProcError] {
+  return match signal(p, ProcTerm, p.detached) {
+    Err(e) => Err(e),
+    Ok(_) => match wait(p, grace_ms) {
+      Err(e) => Err(e),
+      Ok(o) => match o {
+        Some(_) => Ok(true),
+        None => match signal(p, ProcKill, p.detached) {
+          Err(e) => Err(e),
+          Ok(sent) => Ok(sent),
+        },
+      },
+    },
+  }
+}
+
+// True when the result is the named error case.
+fn is_err_named[T](r: Result[T, ProcError], name: Str) -> Bool {
+  return match r {
+    Ok(_) => false,
+    Err(e) => error_name(e) == name,
+  }
+}
+
+fn error_name(e: ProcError) -> Str {
+  return match e {
+    ProcSpawn(_) => "spawn",
+    ProcBadArg(_) => "badarg",
+    ProcGone(_) => "gone",
+    ProcReused(_) => "reused",
+    ProcDenied(_) => "denied",
+  }
+}
+
+// ------------------------------------------------------------------ the tests
+
+fn _no_proc() -> Proc {
+  return { pid: 0, start_ms: 0, argv: [], detached: false }
+}
+
+fn _started(r: Result[Proc, ProcError]) -> Proc {
+  assert result_is_ok(r)
+  return result_unwrap_or(r, _no_proc())
+}
+
+test "a started process is found again by identity, and alive tracks it" {
+  let p = _started(start(["/bin/sleep", "30"], Map.empty(), "", true))
+  assert p.pid > 0
+  assert p.argv.join(" ") == "/bin/sleep 30"
+  let id = identity(p.pid)
+  assert result_is_ok(id)
+  let got = result_unwrap_or(id, { pid: 0, start_ms: 0, argv: [], user: "" })
+  assert got.start_ms == p.start_ms
+  assert got.argv.join(" ") == p.argv.join(" ")
+  assert got.user != ""
+  assert alive(p)
+  let killed = signal(p, ProcKill, true)
+  assert killed == Ok(true)
+  let w = wait(p, 5000)
+  assert w == Ok(Some(ProcSignaled(9)))
+  assert !alive(p)
+}
+
+test "a bounded wait returns the exit status, and a bound that runs out says so" {
+  let p = _started(start(["/bin/sh", "-c", "exit 7"], Map.empty(), "", false))
+  let w = wait(p, 5000)
+  assert w == Ok(Some(ProcExited(7)))
+  let q = _started(start(["/bin/sleep", "30"], Map.empty(), "", false))
+  let slow = wait(q, 200)
+  assert slow == Ok(None)
+  assert alive(q)
+  // an attached child is not a group leader: a group signal to it is refused
+  // (it would signal the caller's own group)
+  assert is_err_named(signal(q, ProcKill, true), "badarg")
+  assert signal(q, ProcKill, false) == Ok(true)
+  assert wait(q, 5000) == Ok(Some(ProcSignaled(9)))
+}
+
+test "a reused pid is told apart from the record, and a matching record can stop the process" {
+  let p = _started(start(["/bin/sleep", "30"], Map.empty(), "", true))
+  let id = result_unwrap_or(identity(p.pid), { pid: 0, start_ms: 0, argv: [], user: "" })
+  // a handle whose start time does not match is refused: this is what a
+  // reused pid looks like to signal
+  let forged = { pid: p.pid, start_ms: id.start_ms + 1, argv: p.argv, detached: true }
+  let r1 = signal(forged, ProcKill, true)
+  assert is_err_named(r1, "reused")
+  // same for a handle whose command line does not match
+  let mismatched = { pid: p.pid, start_ms: p.start_ms, argv: ["/bin/other"], detached: true }
+  let r2 = signal(mismatched, ProcKill, true)
+  assert is_err_named(r2, "reused")
+  // a handle rebuilt from the OS identity (a persisted record) can signal it
+  let rebuilt = { pid: p.pid, start_ms: id.start_ms, argv: id.argv, detached: true }
+  assert signal(rebuilt, ProcStop, false) == Ok(true)
+  assert signal(rebuilt, ProcCont, false) == Ok(true)
+  assert alive(p)
+  assert stop(p, 2000) == Ok(true)
+  assert wait(p, 5000) == Ok(Some(ProcSignaled(15)))
+  // a pid that is not running has no identity at all
+  let gone = identity(99999999)
+  assert is_err_named(gone, "gone")
+}
+
+test "a group signal stops the child and its children" {
+  // the leader spawns a child of its own and waits on it; both share the
+  // leader's process group because the leader was started detached
+  let p = _started(start(["/bin/sh", "-c", "sleep 30 & wait"], Map.empty(), "", true))
+  assert alive(p)
+  assert signal(p, ProcTerm, true) == Ok(true)
+  let w = wait(p, 5000)
+  assert w == Ok(Some(ProcSignaled(15)))
+  // the group is empty now: the grandchild died with the leader. A group
+  // signal to a dead group delivers to nothing (Ok(false)); if the
+  // grandchild had survived, this would be Ok(true).
+  var empty = false
+  var i = 0
+  let ticker = _started(start(["/bin/sleep", "30"], Map.empty(), "", true))
+  while (i < 40 && !empty) {
+    let again = signal(p, ProcKill, true)
+    empty = again == Ok(false)
+    if (!empty) { let _ = wait(ticker, 50) }
+    i += 1
+  }
+  assert empty
+  assert signal(ticker, ProcKill, true) == Ok(true)
+  let _ = wait(ticker, 5000)
+}
+
+test "the environment is the child's own: nothing is inherited" {
+  let env = Map.empty().set("REVL_PROCESS_MODULE_TEST_7f3a", "given")
+  let a = _started(start(["/bin/sh", "-c", "test \"$REVL_PROCESS_MODULE_TEST_7f3a\" = given"], env, "", false))
+  assert wait(a, 5000) == Ok(Some(ProcExited(0)))
+  let b = _started(start(["/bin/sh", "-c", "test -z \"$REVL_PROCESS_MODULE_TEST_7f3a\""], Map.empty(), "", false))
+  assert wait(b, 5000) == Ok(Some(ProcExited(0)))
+}
+
+test "argv is never a shell line, and cwd is the child's own" {
+  // the semicolon is data, not a command separator: echo just prints it
+  let p = _started(start(["/bin/echo", "a; b"], Map.empty(), "", false))
+  assert wait(p, 5000) == Ok(Some(ProcExited(0)))
+  // cwd "" is this process's own working directory (the repository root)
+  let q = _started(start(["/bin/sh", "-c", "test -f README.md"], Map.empty(), "", false))
+  assert wait(q, 5000) == Ok(Some(ProcExited(0)))
+  // a working directory that does not exist is refused before any fork
+  let bad = start(["/bin/sleep", "30"], Map.empty(), "/nonexistent-revl-probe-dir", true)
+  assert is_err_named(bad, "spawn")
+  // an empty argv is a bad argument, and nothing is forked
+  let empty = start([], Map.empty(), "", true)
+  assert is_err_named(empty, "badarg")
+}

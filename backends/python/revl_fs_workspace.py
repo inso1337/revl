@@ -281,9 +281,20 @@ PATH_FAMILIES: dict[str, tuple[str, ...]] = {
 #: install tree. Widening this tuple is still a deliberate edit: a read helper
 #: is a new way to LOOK at the filesystem through the jail, and it must be
 #: listed before a body may call it.
+#:
+#: `same_file_identity` and `path_relation` are the one deliberate exception to
+#: "through the jail": they answer a question ABOUT the boundary rather than
+#: inside it — whether two spellings name the same file on disk — so they take
+#: ARBITRARY absolute or relative paths and never consult the workspace root.
+#: That is what `stdlib/fs.rvl`'s `same_file`/`relation` need: an operator grant
+#: is checked against the application's own state directory, the user's home and
+#: the filesystem root, all of which live outside any session workspace. They
+#: observe identity only (device and inode along each resolved ancestry), never
+#: content, and every failure is a named `FsOpError` — never a guessed answer.
 READ_HELPERS: tuple[str, ...] = ("lexists_confined", "is_dir_confined",
                                  "read_pinned_confined", "read_bytes_confined",
-                                 "read_text_confined")
+                                 "read_text_confined", "list_dir_confined",
+                                 "same_file_identity", "path_relation")
 
 #: Which positional arguments of a `syscall-time` entry point are PATHS (and so
 #: must have come from a family 1-3 guard). The rest are handles or data.
@@ -2871,6 +2882,82 @@ def read_text_confined(real: str) -> str:
             _sanitized(real)) from None
 
 
+def _dir_entry_kind(entry: os.DirEntry) -> str:
+    """`file`, `dir`, `link` or `other` for one listed entry, from the entry
+    ITSELF: a link is a link whatever it points at, and nothing is followed.
+    An entry the host cannot type (it vanished mid-listing on a filesystem
+    without `d_type`) is `other`, never an error naming it."""
+    try:
+        if entry.is_symlink():
+            return "link"
+        if entry.is_dir(follow_symlinks=False):
+            return "dir"
+        if entry.is_file(follow_symlinks=False):
+            return "file"
+    except OSError:
+        pass
+    return "other"
+
+
+def _link_inside(real_dir: str, name: str) -> bool:
+    """Does the link `name` in `real_dir` resolve inside the jail? Asked of the
+    family-1 guard, plus one check: the resolved path must hold no symlink
+    component. `os.path.realpath` leaves a link LOOP unresolved rather than
+    raising, so without it a loop would answer inside; the ts peer refuses a
+    loop, and both tiers answer `False` for it. The target is never opened."""
+    try:
+        resolved = resolve_within(os.path.join(real_dir, name))
+    except FsOpError:
+        return False
+    root = workspace_root()
+    rel = os.path.relpath(resolved, root)
+    cur = root
+    for part in ([] if rel == os.curdir else rel.split(os.sep)):
+        cur = os.path.join(cur, part)
+        try:
+            if stat.S_ISLNK(os.lstat(cur).st_mode):
+                return False
+        except OSError:
+            return True     # a missing component: a dangling target, by place
+    return True
+
+
+def list_dir_confined(real: str) -> list[dict]:
+    """The entries of the directory `real`, one level, sorted by name. A READ
+    helper (issue #3979): `stdlib/fs.rvl`'s `list_dir` is built from this.
+
+    The directory is opened through the root-anchored `O_NOFOLLOW` directory
+    walk (`_open_dirfd`) and listed from THAT descriptor, so the
+    check-to-syscall window the mutations close is closed here too. Each entry
+    is `{name, kind, inside}`: `kind` comes from the entry itself (a link is
+    reported as `link`, never followed), and `inside` says whether
+    `resolve_within` admits it, which for a link is whether its target lands in
+    the jail. Hidden names are listed; `.` and `..` are not. The order is the
+    code point order of the names, which is the UTF-8 byte order the ts peer
+    sorts by. A missing path is `ENOENT`, a path that is not a directory
+    `ENOTDIR`; an unreadable directory is `EACCES` through the totality
+    wrapper."""
+    try:
+        fd = _open_dirfd(real)
+    except FileNotFoundError:
+        raise FsOpError(
+            "ENOENT", "the directory to list does not exist",
+            _sanitized(real)) from None
+    except NotADirectoryError:
+        raise FsOpError(
+            "ENOTDIR", "the path to list is not a directory",
+            _sanitized(real)) from None
+    try:
+        with os.scandir(fd) as it:
+            found = [(e.name, _dir_entry_kind(e)) for e in it]
+    finally:
+        os.close(fd)
+    found.sort(key=lambda pair: pair[0].encode("utf-8", "surrogateescape"))
+    return [{"name": name, "kind": kind,
+             "inside": kind != "link" or _link_inside(real, name)}
+            for name, kind in found]
+
+
 def is_dir_confined(real: str) -> bool:
     """Is `real` a directory? A READ, the peer of `lexists_confined`, and the
     only observation `stdlib/fs.rvl`'s `is_dir` needs beyond it.
@@ -2890,6 +2977,117 @@ def is_dir_confined(real: str) -> bool:
         st = _bound_stat(real)
         return st is not None and stat.S_ISDIR(st.st_mode)
     return os.path.isdir(real)
+
+
+# ---------------------------------------------------------------------------
+# disk-identity queries: same file / containment, decided by (dev, ino)
+# ---------------------------------------------------------------------------
+# `same_file`/`relation` on `stdlib/fs.rvl` answer "do these two spellings
+# name the same thing on disk?" A lexical comparison of resolved strings misses
+# the cases an operator grant actually meets: a symlink, `/var` against
+# `/private/var`, `..` through a link, a case-only difference on a
+# case-insensitive volume, a bind mount, a hard link. So the answer is walked
+# from file identity instead: strict-realpath each spelling (every existing
+# component resolved, so links and `..`-through-a-link are canonicalized), then
+# stat each prefix of the result from the filesystem root down and compare the
+# `(st_dev, st_ino)` chains. A case-only difference on a case-insensitive
+# volume stats to the same inode; a bind mount and a hard link share the leaf's
+# inode; a symlink spelling collapses in realpath. What cannot be decided is
+# refused with a named `FsOpError` — a dangling link, a missing path, an
+# unreadable component — and never answered `Disjoint`.
+#
+# These two are READ helpers in the enumeration (so a body may call them and they
+# are total), but they are NOT confined to the workspace root: the grant check
+# compares a candidate directory against paths outside any session jail (the
+# application's state directory, the home directory, the filesystem root). They
+# observe identity only, never content, and their refusals name the caller's own
+# spelling, never a resolved target.
+
+
+def _identity_chain(spelled: str) -> list[tuple[int, int]]:
+    """The `(st_dev, st_ino)` of every component of `spelled`'s strict realpath,
+    from the filesystem root down to the leaf. Raises `FsOpError` (ENOENT for a
+    missing path or a dangling link, ELOOP for a link loop, EACCES for an
+    unreadable component, EINVAL for a NUL) naming the caller's spelling."""
+    refuse_unusable_path(spelled)
+    try:
+        real = os.path.realpath(spelled, strict=True)
+    except OSError as exc:
+        code = _errno_code(exc)
+        if code == "ENOENT":
+            try:
+                dangling = os.path.islink(spelled)
+            except (OSError, ValueError):
+                dangling = False
+            if dangling:
+                # the message carries the code only, as the ts peer's does: it
+                # names no path, and the refusal's `path` is the caller's own
+                # spelling, never the resolved one
+                raise FsOpError(
+                    "ENOENT",
+                    "dangling symlink: its target does not exist (ENOENT)",
+                    _sanitized(spelled)) from None
+        raise FsOpError(
+            code, f"path cannot be resolved ({code})",
+            _sanitized(spelled)) from None
+    # the realpath'd spelling has no symlink components left, so stat'ing each
+    # prefix follows nothing new; a component that vanished or was swapped
+    # mid-walk is the lost race this observation honestly cannot close, and it
+    # raises rather than answering.
+    chain: list[str] = []
+    cur = real
+    while True:
+        chain.append(cur)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    chain.reverse()
+    ids: list[tuple[int, int]] = []
+    for prefix in chain:
+        try:
+            st = os.stat(prefix)
+        except OSError as exc:
+            code = _errno_code(exc)
+            raise FsOpError(
+                code,
+                f"a component of the resolved path cannot be stat'ed ({code})",
+                _sanitized(spelled)) from None
+        ids.append((st.st_dev, st.st_ino))
+    return ids
+
+
+def same_file_identity(a: str, b: str) -> bool:
+    """Do `a` and `b` name the same file on disk, whatever the spelling? A READ:
+    the leaf `(st_dev, st_ino)` of each strict-realpath'd chain, compared. True
+    for a symlinked spelling, `/var` against `/private/var`, a case-only
+    difference on a case-insensitive volume, a bind mount and a hard link —
+    every case a lexical string comparison misses. Total through `_make_total`;
+    a missing or dangling path is a named `FsOpError`, never a `False`."""
+    return _identity_chain(a)[-1] == _identity_chain(b)[-1]
+
+
+def path_relation(a: str, b: str) -> str:
+    """How `a` and `b` relate on disk: "same", "contains" (`a` is an ancestor
+    directory of `b`), "within" (`b` is an ancestor directory of `a`) or
+    "disjoint". Decided by identity along each path's resolved ancestry, so it
+    holds for every spelling that names the same files. "disjoint" is answered
+    only when both chains were fully walked and share no prefix beyond the
+    common ancestors; any failure raises instead. Total through `_make_total`."""
+    chain_a = _identity_chain(a)
+    chain_b = _identity_chain(b)
+    if chain_a[-1] == chain_b[-1]:
+        return "same"
+    common = 0
+    for id_a, id_b in zip(chain_a, chain_b):
+        if id_a != id_b:
+            break
+        common += 1
+    if common == len(chain_a):
+        return "contains"
+    if common == len(chain_b):
+        return "within"
+    return "disjoint"
 
 
 # ---------------------------------------------------------------------------

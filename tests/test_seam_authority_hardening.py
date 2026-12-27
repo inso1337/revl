@@ -37,6 +37,7 @@ D (HIGH) the wire DECODER was FAIL-OPEN in the same way B was, on the other
 """
 
 import asyncio
+import json
 import dataclasses
 import importlib.util
 import sys
@@ -49,6 +50,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from revl import compile_files  # noqa: E402
+from revl._process_runner import _load_module  # noqa: E402
 from revl.distribute import _resource_taint  # noqa: E402
 from revl.placement import (  # noqa: E402
     cross_tier_boundary_check,
@@ -294,127 +296,101 @@ def test_b_is_emitted_case_discriminates():
 
 
 # --------------------------------------------------------------------------
-# Finding D — a wire `$kind` may only name a DECLARED case
+# Finding D: a wire `$kind` may only name a DECLARED case, and a value is read
+# by its declared type (issues #4237, #4238)
 # --------------------------------------------------------------------------
 
-_INVOKED: list = []
+_CODEC = ROOT / "tests" / "fixtures" / "py_seam" / "codec.rvl"
 
 
-def _record(*args):
-    """Stands in for an emitted program fn: a module-level `def` that a forged
-    `$kind` could name. Records the call so a test can prove it never ran."""
-    _INVOKED.append(args)
-    return "ran"
+def _show(value) -> str:
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{k!r}: {_show(v)}" for k, v in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(map(_show, value)) + "]"
+    if type(value).__module__ == "builtins":
+        return repr(value)
+    return f"{type(value).__name__}({_show(value.value) if hasattr(value, 'value') else ''})"
 
 
-def _emitted_module():
-    """A module-shaped object holding what an emitted program module holds: its
-    own functions as module-level names, the declared case classes, and the
-    non-case classes (a record) that share the namespace."""
-    mod = types.ModuleType("revl_emitted_probe")
-    mod._record = _record
-    mod.privileged = _record          # a fn the seam never exported
-    mod._Live = _Live
-    mod._Dead = _Dead
-    mod._Ok = _Ok
-    mod._Rec = _Rec
-    return mod
+def test_d_a_wire_value_is_read_by_its_declared_type():
+    # every `//= <type> <- <wire> => <value>` line of the program
+    b, ir = _bridge(), compile_files([str(_CODEC)])
+    module, got, want = _load_module(ir), [], []
+    for line in _CODEC.read_text(encoding="utf-8").splitlines():
+        if line.startswith("//= "):
+            declared, rest = line[4:].split(" <- ")
+            wire, answer = rest.split(" => ")
+            try:
+                shown = _show(b.decode_as(b._parse_wire(wire.encode()),
+                                          None if declared == "_" else declared, ir["types"], module))
+            except b.SeamTagError as err:
+                shown = f"refused: {err}"
+            got.append((declared, wire, shown))
+            want.append((declared, wire, answer))
+    assert got == want and len(got) > 50
 
 
-def test_d_the_probe_fn_is_reachable_by_name():
-    # non-vacuity: the gadget set is real — these names ARE module attributes and
-    # calling one DOES record, so the refusals below are not passing by accident.
-    mod = _emitted_module()
-    _INVOKED.clear()
-    assert mod._record("x") == "ran"
-    assert _INVOKED == [("x",)]
-    assert getattr(mod, "privileged") is _record
+@pytest.mark.parametrize("typing", [None, {
+    "signatures": {"svc": {"ping": {"params": ["Acc"], "returns": "Str"}}},
+    "types": {"Acc": {"kind": "variant", "cases": [{"name": "_Live", "payload": "Str"}]}}}])
+def test_d_a_forged_kind_never_reaches_a_function_outside_exports(typing):
+    # `_invoke` decodes args BEFORE it consults `exports`, so a tag resolved with
+    # a bare `getattr` invoked `privileged`, a fn the seam does not export. It is
+    # answered, not raised, and only a declared case is delivered.
+    b, module, seen = _bridge(), types.ModuleType("probe"), []
+    module.privileged, module._Live = seen.append, _Live
+    service = types.SimpleNamespace(ping=lambda arg: seen.append(arg) or "pong")
 
+    def call(kind):
+        req = {"key": "svc", "method": "ping", "args": [{"$kind": kind, "$value": "victim"}]}
+        return asyncio.run(b._invoke({"svc": service}, {"svc": ["ping"]}, req, module, typing))
 
-@pytest.mark.parametrize("kind", ["_record", "privileged", "_Rec", "__builtins__",
-                                  "__spec__", "no_such_name", 7, None, ["_Ok"]])
-def test_d_forged_kind_is_refused_and_never_invoked(kind):
-    b = _bridge()
-    mod = _emitted_module()
-    _INVOKED.clear()
-    with pytest.raises(b.SeamTagError) as err:
-        b._decode_value({"$kind": kind, "$value": "victim"}, mod)
-    assert _INVOKED == []                     # the fn was never CALLED
-    assert repr(kind) in str(err.value)       # and the tag is named in the text
-
-
-def test_d_refusal_is_a_marshal_error_so_existing_catchers_hold():
-    # `SeamTagError` subclasses `SeamMarshalError`, so every existing catcher
-    # (and the provider's marshalling of a failed call) still sees a refusal.
-    b = _bridge()
+    refused = call("privileged")
+    assert not refused["ok"] and seen == []
+    assert "SeamTagError" in refused["error"] and "privileged" not in refused["error"]
     assert issubclass(b.SeamTagError, b.SeamMarshalError)
-    with pytest.raises(b.SeamMarshalError):
-        b._decode_value({"$kind": "_record"}, _emitted_module())
-
-
-def test_d_forged_kind_never_reaches_a_function_outside_exports():
-    # THE pin for the authorisation bypass: `_invoke` decodes args BEFORE it
-    # consults `exports`, so pre-fix this frame invoked `privileged` — a fn the
-    # seam does not export — with an attacker-chosen argument. It must now be
-    # refused, with no invocation, and answered rather than raised.
-    b = _bridge()
-    mod = _emitted_module()
-    _INVOKED.clear()
-    req = {"key": "svc", "method": "ping",
-           "args": [{"$kind": "privileged", "$value": "victim"}]}
-    reply = asyncio.run(b._invoke({"svc": object()}, {"svc": ["ping"]}, req, mod))
-    assert _INVOKED == []
-    assert reply["ok"] is False
-    # answered, not raised, and the tag is scrubbed out of the text by the same
-    # funnel every other failure crosses (item 421 F5) rather than echoed back.
-    assert "SeamTagError" in reply["error"]
-    assert "<redacted:arg>" in reply["error"]
-
-
-def test_d_a_legitimate_tagged_arg_still_reaches_the_exported_method():
-    # non-vacuity for the pin above: the same call path with a DECLARED case
-    # decodes, passes the allow-list, and is delivered.
-    b = _bridge()
-    seen = []
-
-    class _Svc:
-        def ping(self, arg):
-            seen.append(arg)
-            return "pong"
-
-    req = {"key": "svc", "method": "ping",
-           "args": [{"$kind": "_Live", "$value": 3}]}
-    reply = asyncio.run(b._invoke({"svc": _Svc()}, {"svc": ["ping"]}, req,
-                                  _emitted_module()))
-    assert reply == {"ok": True, "value": "pong"}
-    assert len(seen) == 1 and isinstance(seen[0], _Live) and seen[0].value == 3
-
-
-def test_d_legit_cases_still_decode():
-    b = _bridge()
-    mod = _emitted_module()
-    assert b._decode_value({"$kind": "_Ok", "$value": 4}, mod).value == 4
-    assert isinstance(b._decode_value({"$kind": "_Dead"}, mod), _Dead)
-    nested = b._decode_value({"$kind": "_Live", "$value": {"$kind": "_Ok",
-                                                          "$value": 1}}, mod)
-    assert isinstance(nested, _Live) and nested.value.value == 1
+    assert call("_Live") == {"ok": True, "value": "pong"}
+    assert [type(arg) for arg in seen] == [_Live] and seen[0].value == "victim"
 
 
 def test_d_without_a_module_a_tagged_dict_still_passes_through():
-    # the legacy serve form has no module to resolve tags against, so the
-    # pre-existing pass-through is unchanged.
     b = _bridge()
     assert b._decode_value({"$kind": "anything"}, None) == {"$kind": "anything"}
+    assert b.decode_as({"$kind": "Sta"}, "Acc", {"Acc": {"kind": "variant", "cases": [
+        {"name": "Sta", "payload": None}]}}, None) == {"$kind": "Sta"}
 
 
 def test_d_is_case_class_discriminates():
     # the predicate's discriminator is `__slots__`: emitted cases declare it, a
-    # record does not — which is what keeps `$kind: "<record name>"` refused.
+    # record does not, which is what keeps `$kind: "<record name>"` refused.
     b = _bridge()
-    assert b._is_case_class(_Live) and b._is_case_class(_Dead)
-    assert b._is_case_class(_Ok) and b._is_case_class(_Base)
-    assert not b._is_case_class(_Rec)
-    assert not b._is_case_class(object)
-    assert not b._is_case_class(_Live(1))      # an instance, not the class
-    assert not b._is_case_class(_record)       # a function
-    assert not b._is_case_class(None)
+    assert all(map(b._is_case_class, (_Live, _Dead, _Ok, _Base)))
+    assert not any(map(b._is_case_class, (_Rec, object, _Live(1), _show, None)))
+
+
+def test_d_a_refusal_shows_its_place_and_an_overdeep_request_is_answered(tmp_path_factory):
+    # the text of a refusal is made of declared names, so an argument that is
+    # spelled like one of them does not hide it; a request too deep to read, or
+    # to decode, gets an error reply and the connection stays up
+    b = _bridge()
+    typing = {"signatures": {"svc": {"ping": {"params": ["Acc"], "returns": "Str", "names": ["v"]}}},
+              "types": {"Acc": {"kind": "variant", "cases": [{"name": "Sta", "payload": None}]}}}
+    path = str(tmp_path_factory.mktemp("s") / "s")
+
+    async def run(*args):
+        server = await b.serve({"svc": types.SimpleNamespace(ping=lambda v: "pong")}, {"svc": ["ping"]},
+                               path, module=types.SimpleNamespace(Sta=_Dead), typing=typing)
+        reader, writer = await asyncio.open_unix_connection(path)
+        replies = []
+        for arg in args:
+            writer.write(b'{"key": "svc", "method": "ping", "args": [' + arg + b"]}\n")
+            replies.append(json.loads(await reader.readline()))
+        writer.close()
+        server.close()
+        return [reply.get("value") or reply["error"] for reply in replies]
+
+    assert asyncio.run(run(b'{"$kind": "Sta", "$value": "Sta"}', b"[" * 3000 + b"]" * 3000,
+                           b"[" * 90000 + b"]" * 90000, b'{"$kind": "Sta"}')) == [
+        "SeamTagError: argument 0 of svc.ping (`v`): expected one of Sta",
+        "RecursionError: the arguments nest too deep", "the request nests too deep", "pong"]

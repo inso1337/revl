@@ -100,13 +100,16 @@ def self_check(diagnostics: list[dict] | None, holes: list | None = None,
 
     rows = []
     for code in CORE:
+        if code not in failing and compiled:
+            # issue #2847: a pass is the default, so the row says only that;
+            # the guarantee sentence is for a row a caller has to act on
+            rows.append({"code": code, "status": "pass"})
+            continue
         row = {"code": code, "guarantee": GUARANTEES[code]}
         if code in failing:
             row["status"] = "fail"
             row["fix"] = failing[code][0].get("fix") or FIXES.get(code)
             row["failures"] = [_failure(r) for r in failing[code]]
-        elif compiled:
-            row["status"] = "pass"
         else:
             row["status"] = "unchecked"
         rows.append(row)

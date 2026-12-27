@@ -193,7 +193,7 @@ def test_a_held_composition_is_checkable_without_resending_it(monkeypatch):
     artifact steps 1-4 built (issue #2117)."""
     held = _held(monkeypatch, _HeldSession(READONLY))
 
-    payload = _call("revl_check", {})
+    payload = _call("revl_check", {"profile": "full"})
 
     assert payload["ok"] is True, payload
     assert payload["checked"] == "session"
