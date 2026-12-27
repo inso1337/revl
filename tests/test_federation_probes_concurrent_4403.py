@@ -24,6 +24,9 @@ What is pinned here:
 
 import os
 import sys
+from unittest.mock import Mock
+
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -133,3 +136,46 @@ def test_the_lock_still_covers_the_probe_window(tmp_path, monkeypatch):
         "the generation lock must still be held across the probe window: "
         "settle_stranded reads a held lock as 'the apply is still running, "
         "its decision is not final'")
+
+
+def test_interrupt_during_startup_stops_already_started_probes(monkeypatch):
+    first = {"process": Mock(), "out": Mock(), "err": Mock()}
+    starts = 0
+    stopped = []
+
+    def start(argv, cwd, timeout):
+        nonlocal starts
+        starts += 1
+        if starts == 2:
+            raise KeyboardInterrupt
+        return first, None
+
+    monkeypatch.setattr(federation_apply, "_start_probe", start)
+    monkeypatch.setattr(federation_apply, "_stop_group",
+                        lambda process: stopped.append(process))
+    plan = {"compositions": {
+        "alpha": {"health_probe": ["alpha"]},
+        "beta": {"health_probe": ["beta"]},
+    }}
+
+    with pytest.raises(KeyboardInterrupt):
+        federation_apply.run_health_probes(plan)
+
+    assert stopped == [first["process"]]
+    first["out"].close.assert_called_once_with()
+    first["err"].close.assert_called_once_with()
+
+
+def test_interrupt_while_spawning_closes_capture_files(monkeypatch):
+    out = Mock()
+    err = Mock()
+    monkeypatch.setattr(federation_apply.tempfile, "TemporaryFile",
+                        Mock(side_effect=[out, err]))
+    monkeypatch.setattr(federation_apply.subprocess, "Popen",
+                        Mock(side_effect=KeyboardInterrupt))
+
+    with pytest.raises(KeyboardInterrupt):
+        federation_apply._start_probe(["probe"], ".", 1.0)
+
+    out.close.assert_called_once_with()
+    err.close.assert_called_once_with()

@@ -514,6 +514,10 @@ def _start_probe(argv: Sequence[str], cwd: str, timeout: float):
         err.close()
         return None, {"ok": False, "exit": None,
                       "reason": f"the probe could not be run: {error}"}
+    except BaseException:
+        out.close()
+        err.close()
+        raise
     handle = {"process": process, "out": out, "err": err, "timeout": timeout,
               "deadline": time.monotonic() + timeout}
     return handle, None
@@ -588,21 +592,21 @@ def run_health_probes(plan: Mapping, *, timeout: float = 30.0) -> list[dict]:
     rows: dict[str, dict] = {}
     base = plan.get("base") or "."
     running: list[tuple[str, Sequence[str], dict]] = []
-    for composition_id in sorted(plan["compositions"]):
-        argv = plan["compositions"][composition_id]["health_probe"]
-        if not argv:
-            rows[composition_id] = {"composition": composition_id,
-                                    "declared": False, "ok": True,
-                                    "reason": "no health probe declared"}
-            continue
-        handle, error = _start_probe(argv, base, timeout)
-        if error is not None:
-            rows[composition_id] = {"composition": composition_id,
-                                    "declared": True, "argv": list(argv),
-                                    **error}
-            continue
-        running.append((composition_id, argv, handle))
     try:
+        for composition_id in sorted(plan["compositions"]):
+            argv = plan["compositions"][composition_id]["health_probe"]
+            if not argv:
+                rows[composition_id] = {"composition": composition_id,
+                                        "declared": False, "ok": True,
+                                        "reason": "no health probe declared"}
+                continue
+            handle, error = _start_probe(argv, base, timeout)
+            if error is not None:
+                rows[composition_id] = {"composition": composition_id,
+                                        "declared": True, "argv": list(argv),
+                                        **error}
+                continue
+            running.append((composition_id, argv, handle))
         while running:
             composition_id, argv, handle = running.pop(0)
             row = {"composition": composition_id, "declared": True,
