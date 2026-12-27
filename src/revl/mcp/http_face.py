@@ -238,7 +238,7 @@ def _template_regex(template: str) -> "re.Pattern":
             parts.append(f"(?P<{token[1:-1]}>[^/]+)")
         else:
             parts.append(re.escape(token))
-    return re.compile("^" + "".join(parts) + "$")
+    return re.compile("^" + "".join(parts) + r"\Z")
 
 
 def _coerce_scalar(raw: str, type_name: str):
