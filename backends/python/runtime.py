@@ -6018,7 +6018,7 @@ def _resolve_call(module: Any, services: dict, call: dict) -> Optional[Callable]
     # emitted module, getattr(module, "__class__") answers ModuleType even
     # when the module binds its own __class__ (the type's data descriptor
     # wins over the module __dict__), and on a service provider it answers
-    # the provider's class — callable with the descriptor's args. Refuse
+    # the provider's class; callable with the descriptor's args. Refuse
     # dunder-shaped names outright so they resolve as `unresolved`.
     # `__`, `___`, `____` are legal revl identifiers (the emit corpus uses
     # them) and no Python dunder is that short, so only `__x__` with

@@ -3,11 +3,11 @@ methods with an unvalidated `getattr`, so a dunder-shaped method bypassed
 the owner's own binding.
 
 On the emitted module, `getattr(module, "__class__")` answers `ModuleType`
-even when the module binds its own `__class__` — the type's data descriptor
-wins over the module `__dict__` — and on a service provider it answers the
+even when the module binds its own `__class__`; the type's data descriptor
+wins over the module `__dict__`; and on a service provider it answers the
 provider's class. Both are callable with the descriptor's args: reproduced
 on base, a discharge descriptor naming `__class__` with args `["pwned"]`
-replayed as `ran` — `ModuleType("pwned")` was constructed.
+replayed as `ran`; `ModuleType("pwned")` was constructed.
 
 `_resolve_call` now refuses dunder-shaped method names (`__x__` with
 content between the underscores), so they resolve as `unresolved` and
@@ -82,7 +82,7 @@ def _descriptor(seq, method, args=None) -> dict:
 
 
 def test_replay_never_fires_a_dunder_shaped_call(tmp_path):
-    """End to end: on base the dunder descriptor replayed as `ran` —
+    """End to end: on base the dunder descriptor replayed as `ran`;
     ModuleType("pwned") was constructed with the descriptor's args."""
     wal = tmp_path / "probe.wal"
     wal.write_text("", encoding="utf-8")
@@ -103,8 +103,8 @@ def test_replay_still_runs_a_legitimate_call(tmp_path):
 
 
 def test_replay_of_a_short_double_underscore_name_is_untouched(tmp_path):
-    """Control: `__` and `____` — legal revl identifiers the emit corpus
-    declares — still resolve and run; only `__x__` shapes are refused."""
+    """Control: `__` and `____`; legal revl identifiers the emit corpus
+    declares; still resolve and run; only `__x__` shapes are refused."""
     wal = tmp_path / "probe.wal"
     wal.write_text("", encoding="utf-8")
     outcome = _replay(_module(), [
