@@ -198,6 +198,11 @@
 //        sorted by name, links reported and never followed, under the same
 //        jail as `resolve_within`. A vendored copy under the old stamp has no
 //        listing, so its author is still writing a host body for it.
+//  29 -> `stdlib/jose.rvl` verifies on the ts tier too: `rs256_verify` and
+//        `es256_verify` gain `@ts` bodies over node:crypto's synchronous
+//        `verify`, so `verify` keeps one sync signature on py and ts. A
+//        vendored copy under the old stamp has py bodies only, so its ts
+//        emit refuses the module by naming the missing signature body.
 pub fn stdlib_version() -> Str {
-  return "28"
+  return "29"
 }
