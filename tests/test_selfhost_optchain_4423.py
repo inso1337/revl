@@ -15,7 +15,7 @@ These rows live in their own file rather than in `tests/test_selfhost_lower.py`'
 ACCEPTED_PROGRAMS/REJECTED_PROGRAMS on purpose: those two lists are the scored
 census/selfhost_oracle corpora, and `tests/fixtures/corpus_provenance.json`'s
 selfhost_oracle floor (82% independent of generation 1 and up) has no headroom
-for new loop-authored programs — every row added there is measured against that
+for new loop-authored programs; every row added there is measured against that
 floor. This file runs the same differential oracle (the reference's verdict and
 message against the gate's) over the optchain surface without feeding the scored
 lists. `tools/selfhost_oracle_tests.json` maps it to `lower.rvl` so the

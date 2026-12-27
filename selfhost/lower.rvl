@@ -19028,7 +19028,7 @@ fn tk_optchain(target: Expr, member: Str, args: List[Expr], is_call: Bool,
 }
 
 // the chain always yields an optional: the member's type wrapped in `Opt`,
-// unless it already is one — the reference does not double-wrap. A refusal or
+// unless it already is one; the reference does not double-wrap. A refusal or
 // an unknown member type passes through unchanged.
 fn tk_opt_wrap(r: TInf) -> TInf {
   if (r.v != "" || r.ty == "") { return r }
