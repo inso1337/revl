@@ -270,7 +270,8 @@ def _merge_resulting_ir(running_ir: dict | None, candidate_ir: dict,
 def plan(source: str | None = None, files: list[str] | None = None,
          manifest: dict | None = None, modules: dict[str, str] | None = None,
          replacing: tuple[str, ...] = (), include_ir: bool = False,
-         operator_sources: set[str] | None = None) -> dict:
+         operator_sources: set[str] | None = None,
+         compile_files_with=None) -> dict:
     """What admitting this candidate would do to the running composition.
 
     `manifest` is a compiled IR document of what is running (or its
@@ -285,6 +286,11 @@ def plan(source: str | None = None, files: list[str] | None = None,
     `operator_sources` names operator-supplied sources also passed through
     `modules`; their host bodies are excluded from candidate provenance in an
     apply artifact. Paths are compared after resolving them to absolute paths.
+
+    `compile_files_with(files, manifest, replacing, report)`, when given,
+    makes the admission compile of a files-only candidate with no `modules`;
+    it must return what `compile_files` returns for those arguments (the MCP
+    ship shares one compile across its stages this way).
 
     Returns a structured dict; `render()` turns it into the CLI's prose.
     """
@@ -330,8 +336,13 @@ def plan(source: str | None = None, files: list[str] | None = None,
             diagnostics.append(record)
 
     try:
-        candidate_ir = _compile(source, files, modules, manifest=running_ir,
-                                replacing=replacing, report=compile_report)
+        if compile_files_with is not None and source is None and files \
+                and not modules:
+            candidate_ir = compile_files_with(files, running_ir, replacing,
+                                              compile_report)
+        else:
+            candidate_ir = _compile(source, files, modules, manifest=running_ir,
+                                    replacing=replacing, report=compile_report)
         basis, admissible = "admitted", True
     except RevlError as error:
         admissible = False
