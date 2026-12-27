@@ -57,6 +57,13 @@ use "stdlib/auth.rvl" { Auth, Bearer }
 
 type Note = { id: Str, owner: Str }
 
+extern pure fn session_subject(who: Principal) -> Str = @py {
+    subject = who.get("subject") if isinstance(who, dict) else None
+    if not isinstance(subject, str) or not subject.strip():
+        raise ValueError("Auth.subject: not a principal with a subject")
+    return subject
+}
+
 service NoteStore {
   fn get(who: Principal, id: Str) -> Result[Note, ApiError]
 }
@@ -81,6 +88,7 @@ PROVIDER = '''
 component SessionAuth provides auth: Auth {
   provide auth {
     fn validate(b) = session_validate(b)
+    fn subject(who) = session_subject(who)
   }
 }
 '''
@@ -166,6 +174,7 @@ def test_an_aliased_minter_called_from_the_provide_body_compiles(tmp_path):
 component SessionAuth provides auth: Auth {
   provide auth {
     fn validate(b) = sv(b)
+    fn subject(who) = session_subject(who)
   }
 }
 ''' + STORE + HANDLER),
@@ -198,6 +207,7 @@ fn helper(b: Bearer) -> Result[Principal, ApiError] { return session_validate(b)
 component SessionAuth provides auth: Auth {
   provide auth {
     fn validate(b) = helper(b)
+    fn subject(who) = session_subject(who)
   }
 }
 ''' + STORE + HANDLER})
@@ -212,6 +222,7 @@ component SessionAuth provides auth: Auth {
       let f = session_validate
       return f(b)
     }
+    fn subject(who) = session_subject(who)
   }
 }
 ''' + STORE + HANDLER})

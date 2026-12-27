@@ -81,6 +81,12 @@ extern pure fn session_validate(b: Bearer) -> Result[Principal, ApiError] = @ts 
     return { kind: "Err", value: { status: 401n, code: "unauthorized", message: "unknown session id" } };
 }
 
+extern pure fn session_subject(who: Principal) -> Str = @ts {
+    const s = (who as any)?.subject;
+    if (typeof s !== "string" || !s.trim()) throw new Error("Auth.subject: not a principal with a subject");
+    return s;
+}
+
 extern pure fn owned_note(who: Principal, id: Str) -> Result[Note, ApiError] = @ts {
     const g = globalThis as any;
     g.__revl3991OpCalls = (g.__revl3991OpCalls ?? 0) + 1;
@@ -110,6 +116,7 @@ service NotesApi {
 component SessionAuth provides auth: Auth {
   provide auth {
     fn validate(b) = session_validate(b)
+    fn subject(who) = session_subject(who)
   }
 }
 
