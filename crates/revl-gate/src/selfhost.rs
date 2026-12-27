@@ -5826,6 +5826,24 @@ fn at_pub_prefix(ts: &[Token], i: i64) -> bool {
     return ((((atw(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "fn") || atw(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "type")) || atw(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "service")) || atw(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "extern")) || (atw(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "verified") && atw(ts, (i).checked_add(2i64).expect("revl: Int overflow"), "fn")));
 }
 
+fn pub_endorse_slots_end(ts: &[Token], i: i64) -> i64 {
+    if ((!ati(ts, i, "endorse")) || (!atk(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "["))) {
+        return (0i64).checked_sub(1i64).expect("revl: Int overflow");
+    }
+    let mut j = i;
+    while (ati(ts, j, "endorse") && atk(ts, (j).checked_add(1i64).expect("revl: Int overflow"), "[")) {
+        let mut k = (j).checked_add(2i64).expect("revl: Int overflow");
+        while ((k < ts.revl_length()) && (!atk(ts, k.clone(), "]"))) {
+            k = (k).checked_add(1i64).expect("revl: Int overflow");
+        }
+        if (k >= ts.revl_length()) {
+            return (0i64).checked_sub(1i64).expect("revl: Int overflow");
+        }
+        j = (k).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return j;
+}
+
 fn is_builtin_type_name(name: &str) -> bool {
     return (((((((((((((name == "Int") || (name == "Int32")) || (name == "Float")) || (name == "Str")) || (name == "Bool")) || (name == "Bytes")) || (name == "Unit")) || (name == "Opt")) || (name == "List")) || (name == "Map")) || (name == "Result")) || (name == "Any")) || (name == "Never"));
 }
@@ -8769,6 +8787,12 @@ fn p_top(ts: Vec<Token>, i: i64, pg: Prog) -> Prog {
         let vf = py_word_repr(tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")));
         if (vf != "") {
             return p_top(ts.clone(), skip_line(&ts, i), bad_prog(pg, String::from("expected `fn` after `verified`, found ").revl_concat(&vf)));
+        }
+    }
+    if atw(&ts, i, "pub") {
+        let pe = pub_endorse_slots_end(&ts, (i).checked_add(1i64).expect("revl: Int overflow"));
+        if ((pe != (0i64).checked_sub(1i64).expect("revl: Int overflow")) && (((atw(&ts, pe, "fn") || atw(&ts, pe, "type")) || atw(&ts, pe, "service")) || atw(&ts, pe, "extern"))) {
+            return p_top(ts, pe, pg);
         }
     }
     if at_pub_prefix(&ts, i) {
