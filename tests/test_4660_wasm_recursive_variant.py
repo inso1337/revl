@@ -2,8 +2,8 @@
 recursive variant type the frontend admits.
 
 `_check_type` (backends/wasm/emit.py) recursed into a tagged union's payload
-types with no cycle guard, so `type Tree = Leaf | Node(Tree)` — and mutually
-recursive variants — recursed until Python's recursion limit: a raw
+types with no cycle guard, so `type Tree = Leaf | Node(Tree)`; and mutually
+recursive variants; recursed until Python's recursion limit: a raw
 `RecursionError` on frontend-admitted input, surfacing through
 `gate.compile_to(src, "wasm")` as a `COMPILER_FAULT` verdict. Per the
 project's refusal taxonomy (src/revl/refusal.py, issue #1406) an emitter
@@ -15,19 +15,19 @@ recursive one (the rust tier boxes recursive payloads, issues #919/#2328,
 and the other reference tiers emit them clean), so the fix is the named
 refusal: `_check_type` now threads a visited set through its recursion and
 raises an `EmitError` naming the recursive type. Recursive RECORD fields are
-unaffected — the record arm only inspects function-typed fields, and the
+unaffected; the record arm only inspects function-typed fields, and the
 rest of a record's surface is checked where the field is read, so the
 control program still emits.
 
 The self-hosted wasm port (selfhost/emit_wasm.rvl's `type_refusal`) had the
 same unguarded recursion and crashed identically; it now threads the same
-visited set and answers with its standing convention — the
-`<<UNSUPPORTED-TYPE:...>>` marker naming the recursive type — instead of
+visited set and answers with its standing convention; the
+`<<UNSUPPORTED-TYPE:...>>` marker naming the recursive type; instead of
 crashing.
 
 Checked here:
   * the reference raises a named `EmitError` (not `RecursionError`) on a
-    directly recursive variant and on mutually recursive variants — on the
+    directly recursive variant and on mutually recursive variants; on the
     base emitter both crash with `RecursionError`;
   * `gate.compile_to(src, "wasm")` returns a `TIER_REFUSED` verdict naming
     the recursion, where the base returned `COMPILER_FAULT`;

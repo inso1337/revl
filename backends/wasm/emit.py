@@ -3656,13 +3656,13 @@ class _V3Emitter:
         if ty in _seen:
             # issue #4660: a recursive variant payload (`type Tree = Leaf |
             # Node(Tree)`, mutually recursive variants too) recursed here until
-            # the host stack overflowed — a raw RecursionError on
+            # the host stack overflowed; a raw RecursionError on
             # frontend-admitted input. This tier renders a tagged payload in a
             # single slot and cannot box a recursive one, so it refuses by name
             # instead; the rust tier boxes recursive payloads (issues
             # #919/#2328) and the other tiers emit them clean.
             raise EmitError(
-                f"{where}: type {ty!r} is recursive — this tier renders a "
+                f"{where}: type {ty!r} is recursive; this tier renders a "
                 f"variant payload in one slot and cannot box a recursive "
                 f"payload; use `--backend rust`, which boxes recursive "
                 f"payloads, or restructure the type (issue #4660)"
