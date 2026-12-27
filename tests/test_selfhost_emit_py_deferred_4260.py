@@ -1,9 +1,9 @@
 """Issue #4260: the self-host py emitter fired a deferred emission at once in
 value positions, and dropped an emission extern's DECLARED compensate at a
-provide-method emit site — both silent, neither marked.
+provide-method emit site; both silent, neither marked.
 
 Gap 1 (byte-exact fix): a call to a `deferred` emission extern is ENQUEUED
-wherever its `emit` marker appears — a step, the tail `= emit d(..)`, a
+wherever its `emit` marker appears; a step, the tail `= emit d(..)`, a
 `let`/`assign`/`return` value (reference issue #1457: "the step above and every
 value position render the same text"). The reference makes the check in its
 shared expression renderer; the port now makes it in `method_value`, before
@@ -19,7 +19,7 @@ DECLARES its own `compensate`, emitted from a provide-method site with no
 site-spelled clause, owes a registration the reference makes
 (`_method_compensated_fire`, item 254 / #1592). Porting that registration
 byte-exact needs the reference's `_method_compensation` / `_named_call_kwarg` /
-`_inverse_expr` machinery — a dedicated change — so the port now marks the form
+`_inverse_expr` machinery; a dedicated change; so the port now marks the form
 `<<UNSUPPORTED-METHODSTEP:extern-declared-compensate>>` (emit_py.rvl::method_step)
 and the driver refuses it before emitting (compile.rvl::method_compensate_refusal
 walks the IR for method emit steps AND value positions; dropped_shape_marker
@@ -34,7 +34,7 @@ pinned unchanged here.
 Both repository documents are pinned: `ok_emit_tail.rvl` joined the
 `tests/test_selfhost_emit_py.py` CORPUS sweep (byte-exact, with the
 statement-position `ok_emit_step.rvl`), and `extern_compensate.rvl` is pinned
-here as a refusal — its py output is now a marked refusal, not reference
+here as a refusal; its py output is now a marked refusal, not reference
 bytes, so it cannot join the byte-comparison corpus by construction. The
 let/assign/return value positions are pinned inline below with the same
 oracle the corpus test uses; they are not separate corpus documents because
@@ -179,7 +179,7 @@ def test_driver_emits_ok_emit_tail_byte_identical(driver, reference_py):
 
 def test_ts_driver_output_unchanged(driver, reference_ts):
     """Control: the ts port already renders the declared compensate
-    byte-identically, and the driver must not refuse its output — the marker
+    byte-identically, and the driver must not refuse its output; the marker
     recognition is output-based, and ts output carries no marker."""
     path = ROOT / EXTERN_COMPENSATE
     src = path.read_text(encoding="utf-8")
