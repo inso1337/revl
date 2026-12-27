@@ -91,6 +91,24 @@ class FakeProvider:
                     echoed = " ".join(f"{k}={v}" for k, v in self.headers.items())
                     self._send(401, {"error": f"invalid credential: {echoed}"})
                     return
+                if outer.mode == "echo-encoded-401":
+                    # a gateway that echoes the rejected key re-encoded,
+                    # split or masked rather than verbatim
+                    import base64, binascii, urllib.parse  # noqa: E401
+                    key = (self.headers.get("x-api-key")
+                           or self.headers.get("Authorization", "")
+                           .removeprefix("Bearer "))
+                    raw = key.encode("utf-8")
+                    half = len(key) // 2
+                    forms = [base64.b64encode(raw).decode(),
+                             base64.urlsafe_b64encode(raw).decode().rstrip("="),
+                             urllib.parse.quote(key, safe=""),
+                             binascii.hexlify(raw).decode(),
+                             binascii.hexlify(raw).decode().upper(),
+                             f"{key[:half]}...{key[half:]}",
+                             f"{key[:10]}****{key[-8:]}"]
+                    self._send(401, {"error": "bad key " + " / ".join(forms)})
+                    return
                 if outer.mode == "not-object":
                     self._send(200, ["not", "an", "object"])
                     return
@@ -280,6 +298,68 @@ def test_an_unreachable_endpoint_is_a_named_error():
     with pytest.raises(ProviderError, match="cannot reach"):
         request_json("http://127.0.0.1:1/v1/chat/completions", body={},
                      timeout=5)
+
+
+@pytest.mark.parametrize("provider,path", [
+    ("anthropic", ""), ("openai-compatible", "/v1")])
+def test_a_key_echoed_re_encoded_split_or_masked_is_redacted(
+        fake, provider, path):
+    # the 2026-11-07 review: a 401 that echoes the key base64-encoded, split
+    # in two halves or masked passed the exact-match redaction
+    import base64
+    import binascii
+    import urllib.parse
+    fake.mode = "echo-encoded-401"
+    b = _binding(provider=provider, base_url=fake.base + path, model="m",
+                 api_key_env=ENV)
+    with pytest.raises(ProviderError) as exc:
+        Adapter(b, environ=_env()).complete(CompletionRequest(prompt="hi"))
+    text = str(exc.value)
+    assert exc.value.status == 401
+    raw = SECRET.encode("utf-8")
+    half = len(SECRET) // 2
+    for form in (SECRET, base64.b64encode(raw).decode(),
+                 base64.urlsafe_b64encode(raw).decode().rstrip("="),
+                 urllib.parse.quote(SECRET, safe=""),
+                 binascii.hexlify(raw).decode(),
+                 binascii.hexlify(raw).decode().upper(),
+                 SECRET[:half], SECRET[half:], SECRET[:10], SECRET[-8:]):
+        assert form not in text, form
+    # the server really did echo the key
+    assert any(SECRET in json.dumps(r["headers"]) for r in fake.requests)
+    assert "HTTP 401" in text
+
+
+def _echoed_forms(key):
+    import base64
+    import binascii
+    import urllib.parse
+    raw = key.encode("utf-8")
+    half = len(key) // 2
+    return {"exact": key,
+            "base64": base64.b64encode(raw).decode(),
+            "base64url": base64.urlsafe_b64encode(raw).decode().rstrip("="),
+            "url-encoded": urllib.parse.quote(key, safe=""),
+            "hex": binascii.hexlify(raw).decode(),
+            "HEX": binascii.hexlify(raw).decode().upper(),
+            "first half": key[:half], "second half": key[half:],
+            "leading 10": key[:10], "trailing 8": key[-8:]}
+
+
+@pytest.mark.parametrize("name", list(_echoed_forms(SECRET)))
+def test_redact_removes_re_encoded_split_and_masked_forms(name):
+    from revl.providers.transport import REDACTED, redact
+    form = _echoed_forms(SECRET)[name]
+    out = redact(f'{{"error": "bad key <{form}>"}}', (SECRET,))
+    assert form not in out, out
+    assert REDACTED in out
+    assert out.startswith('{"error": "bad key <')
+
+
+def test_redact_leaves_ordinary_text_alone():
+    from revl.providers.transport import redact
+    text = "HTTP 401 from http://127.0.0.1:8000/v1/messages: invalid x-api-key"
+    assert redact(text, (SECRET,)) == text
 
 
 # --------------------------------------------------------------------------
