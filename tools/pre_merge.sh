@@ -315,7 +315,7 @@ step() {
 # a batch `step` backgrounds its command (each subshell snapshots PAR_N at
 # fork, so every step records its exit code and output under its own number);
 # par_end waits, then replays each step through `step` itself via
-# `replay_step`, in submission order — the verdict lines, the SKIP_RC mapping
+# `replay_step`, in submission order; the verdict lines, the SKIP_RC mapping
 # and the ran/skipped/fail counts are the serial path's own code, so the loud
 # ok/FAILED/SKIPPED contract is unchanged and the batch costs the slowest
 # step, not the sum. Steps that write in the tree stay OUTSIDE the batch: a
@@ -563,7 +563,7 @@ gemit java "backend-java (emit goldens)" backends/java/test_emit_java.py
 # gate, but it must not read as "ok" either (issue #2209). `--strict` makes the
 # driver exit 3 (its SKIPPED code) only when a target skipped and nothing
 # drifted or broke, and `skip_on 3` turns that into a SKIPPED line here.
-# issue #4451: the read-only checks from here to `par_end` run as one batch —
+# issue #4451: the read-only checks from here to `par_end` run as one batch:
 # each starts in the background and `par_end` replays the verdicts in order,
 # so this stretch costs the slowest check, not the sum. The site-wheel check
 # and the formal build write in the tree and stay outside the batch.
@@ -696,7 +696,7 @@ par_end
 # published artifact), so its gate checks the deploy contract instead: that
 # pages.yml still builds it, under the name the two playground pages fetch.
 # It builds in a .wheelcheck dir INSIDE the tree, so it runs outside the
-# batch — a concurrent whole-tree scanner must never see its scratch files.
+# batch, so a concurrent whole-tree scanner must never see its scratch files.
 if want gate site-wheel; then
     step "site wheel deploy contract"        "$PYTHON" tools/check_site_wheel.py
 else

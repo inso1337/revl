@@ -4,7 +4,7 @@
 gate's wall time was the sum of the step durations. `par_begin`..`par_end`
 batch them: inside a batch `step` backgrounds its command (exit code and
 output recorded per step) and `par_end` waits, then replays each step through
-`step` itself via `replay_step`, in submission order — so the verdict lines,
+`step` itself via `replay_step`, in submission order, so the verdict lines,
 the SKIP_RC mapping and the ran/skipped/fail counts are the serial path's own
 code, and the batch costs the slowest step, not the sum.
 
@@ -39,7 +39,7 @@ def _slice(start: str, end: str) -> str:
 
 def _machinery() -> str:
     """The counter init plus `step`, `par_begin`, `replay_step`, `par_end`,
-    `skip_on` and `skip` — the same region #2209's pin slices."""
+    `skip_on` and `skip`, the same region #2209's pin slices."""
     return _slice("\nfail=0\n", '\n# note "<label>"')
 
 
