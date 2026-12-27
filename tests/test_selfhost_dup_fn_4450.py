@@ -1,8 +1,8 @@
 """Issue #4450: the self-host gate refuses a duplicate top-level `fn` name.
 
 The reference's `_lower_fns` name scan refuses a second module `fn` of one
-name in the same file — "duplicate function `f`" at the second declaration's
-line — and aborts before any body is lowered, so the refusal rides alone ahead
+name in the same file; "duplicate function `f`" at the second declaration's
+line; and aborts before any body is lowered, so the refusal rides alone ahead
 of the fn binding discipline. The self-host gate had no such scan: it admitted
 the program and the python tier emitted two `def f`, the later silently
 shadowing the earlier. `dup_fn_scan` (selfhost/lower.rvl) now ports the

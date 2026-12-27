@@ -23388,8 +23388,8 @@ fn collect_nonlink(ts: List[Token], pg: Prog, hands: List[MHand],
   let vtv = verified_totality_refusal(pg)
   if (vtv.v != "") { return { done: true, refs: [vtv] } }
   // issue #4450: `_lower_fns` runs its name scan after `_check_verified_totality`
-  // and before any body is lowered, and the duplicate ABORTS — the reference
-  // raises it before the collect-all sink holds anything — so this phase
+  // and before any body is lowered, and the duplicate ABORTS; the reference
+  // raises it before the collect-all sink holds anything; so this phase
   // returns alone, ahead of the fn binding discipline below.
   let dfnv = dup_fn_scan(ts)
   if (dfnv.v != "") { return { done: true, refs: [dfnv] } }
