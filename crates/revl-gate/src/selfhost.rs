@@ -673,13 +673,6 @@ pub struct CshU {
     comps: Vec<CshSp>,
     tests: Vec<CshSp>,
     props: Vec<CshSp>,
-    open: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct CshD {
-    v: Verd,
-    stop: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -21469,6 +21462,21 @@ fn fb_one(ts: Vec<Token>, i: i64, hi: i64, al: std::collections::HashMap<String,
         if (!atk(&ts, j, "=")) {
             return FbStepR { step: fb_bail(), i: hi };
         }
+        if (((t.text == "let") && atw(&ts, (j).checked_add(1i64).expect("revl: Int overflow"), "effect")) && (!atw(&ts, (j).checked_add(2i64).expect("revl: Int overflow"), "spawn"))) {
+            let r = expr_at(ts.clone(), (j).checked_add(2i64).expect("revl: Int overflow"));
+            if (is_bad(r.e.clone()) || (r.i <= (j).checked_add(2i64).expect("revl: Int overflow"))) {
+                return FbStepR { step: fb_bail(), i: hi };
+            }
+            let mut endi = r.i;
+            if atw(&ts, endi, "undo") {
+                let u = expr_at(ts.clone(), (endi).checked_add(1i64).expect("revl: Int overflow"));
+                if (is_bad(u.e.clone()) || (u.i <= (endi).checked_add(1i64).expect("revl: Int overflow"))) {
+                    return FbStepR { step: fb_bail(), i: hi };
+                }
+                endi = u.i;
+            }
+            return FbStepR { step: fb_step7(String::from("let"), name, false, t.line, r.e.clone(), dty, String::from("")), i: endi };
+        }
         let r = lir_rhs(ts.clone(), (j).checked_add(1i64).expect("revl: Int overflow"), vec![], std::collections::HashMap::new());
         if (!r.ok) {
             return FbStepR { step: fb_bail(), i: hi };
@@ -21539,6 +21547,21 @@ fn fb_one(ts: Vec<Token>, i: i64, hi: i64, al: std::collections::HashMap<String,
             return FbStepR { step: fb_bail(), i: hi };
         }
         return FbStepR { step: fb_block(String::from("for"), bind, t.line, it.e.clone(), vec![], vec![], fb_scan(ts, (it.i).checked_add(2i64).expect("revl: Int overflow"), (bend).checked_sub(1i64).expect("revl: Int overflow"), al)), i: bend };
+    }
+    if (((t.kind == "kw") && (t.text == "effect")) && (!atw(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), "spawn"))) {
+        let r = expr_at(ts.clone(), (i).checked_add(1i64).expect("revl: Int overflow"));
+        if (is_bad(r.e.clone()) || (r.i <= (i).checked_add(1i64).expect("revl: Int overflow"))) {
+            return FbStepR { step: fb_bail(), i: hi };
+        }
+        let mut endi = r.i;
+        if atw(&ts, endi, "undo") {
+            let u = expr_at(ts.clone(), (endi).checked_add(1i64).expect("revl: Int overflow"));
+            if (is_bad(u.e.clone()) || (u.i <= (endi).checked_add(1i64).expect("revl: Int overflow"))) {
+                return FbStepR { step: fb_bail(), i: hi };
+            }
+            endi = u.i;
+        }
+        return FbStepR { step: fb_step7(String::from("expr"), String::from(""), false, t.line, r.e.clone(), String::from(""), String::from("")), i: endi };
     }
     if ((t.kind == "ident") && atk(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), "=")) {
         let r = expr_at(ts.clone(), (i).checked_add(2i64).expect("revl: Int overflow"));
@@ -22510,7 +22533,6 @@ fn csh_universe(ts: Vec<Token>) -> CshU {
     let mut comps: Vec<CshSp> = vec![];
     let mut tests: Vec<CshSp> = vec![];
     let mut props: Vec<CshSp> = vec![];
-    let mut open = false;
     let mut i = 0i64;
     while ((i < ts.revl_length()) && (!atk(&ts, i, "eof"))) {
         let t = tkc(&ts, i);
@@ -22579,7 +22601,6 @@ fn csh_universe(ts: Vec<Token>) -> CshU {
                                                             heads.push(i);
                                                             nx = sp.next;
                                                         } else {
-                                                            open = true;
                                                             nx = skip_line(&ts, i);
                                                         }
                                                     }
@@ -22600,7 +22621,26 @@ fn csh_universe(ts: Vec<Token>) -> CshU {
             i = nx;
         }
     }
-    return CshU { all: all, exts: exts, heads: heads, comps: comps, tests: tests, props: props, open: open };
+    return CshU { all: all, exts: exts, heads: heads, comps: comps, tests: tests, props: props };
+}
+
+fn csh_templ_calls(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    if (text == "") {
+        return out;
+    }
+    let parts = text.revl_split("|");
+    let mut q = 0i64;
+    while (q < parts.revl_length()) {
+        if starts_with__m2(&(parts)[(q) as usize], "v:") {
+            let e = parse_expr_str(unesc((parts)[(q) as usize].revl_slice(2i64, (parts)[(q) as usize].revl_length())));
+            if (!is_bad(e.clone())) {
+                out = union_into(out.clone(), &calls_in(e.clone(), vec![]));
+            }
+        }
+        q = (q).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return out;
 }
 
 fn csh_called(ts: &[Token], lo: i64, hi: i64) -> Vec<String> {
@@ -22609,6 +22649,9 @@ fn csh_called(ts: &[Token], lo: i64, hi: i64) -> Vec<String> {
     while (j < hi) {
         if ((((tkc(ts, j).kind == "ident") && atk(ts, (j).checked_add(1i64).expect("revl: Int overflow"), "(")) && (!atk(ts, (j).checked_sub(1i64).expect("revl: Int overflow"), "."))) && (!atk(ts, (j).checked_sub(1i64).expect("revl: Int overflow"), "?."))) {
             out = union_into(out.clone(), &(vec![tkc(ts, j).text]));
+        }
+        if (tkc(ts, j).kind == "template") {
+            out = union_into(out.clone(), &csh_templ_calls(&tkc(ts, j).text));
         }
         j = (j).checked_add(1i64).expect("revl: Int overflow");
     }
@@ -22730,20 +22773,15 @@ fn csh_walk(ts: Vec<Token>, u: CshU, i: i64) -> Verd {
     return csh_walk(ts, u, (i).checked_add(1i64).expect("revl: Int overflow"));
 }
 
-fn csh_clean() -> CshD {
-    return CshD { v: no_verd(), stop: false };
-}
-
-fn csh_stop() -> CshD {
-    return CshD { v: no_verd(), stop: true };
-}
-
 fn csh_called_decl(ts: &[Token], lo: i64, hi: i64) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     let mut j = lo;
     while (j < hi) {
         if (((((tkc(ts, j).kind == "ident") && atk(ts, (j).checked_add(1i64).expect("revl: Int overflow"), "(")) && (!atk(ts, (j).checked_sub(1i64).expect("revl: Int overflow"), "."))) && (!atk(ts, (j).checked_sub(1i64).expect("revl: Int overflow"), "?."))) && (!atw(ts, (j).checked_sub(1i64).expect("revl: Int overflow"), "fn"))) {
             out = union_into(out.clone(), &(vec![tkc(ts, j).text]));
+        }
+        if (tkc(ts, j).kind == "template") {
+            out = union_into(out.clone(), &csh_templ_calls(&tkc(ts, j).text));
         }
         j = (j).checked_add(1i64).expect("revl: Int overflow");
     }
@@ -22835,31 +22873,31 @@ fn csh_inside(ts: &[Token], lo: i64, hi: i64, names: &[String], sps: &[CshSp]) -
     return true;
 }
 
-fn csh_component(ts: Vec<Token>, sp: CshSp, u: CshU) -> CshD {
+fn csh_component(ts: Vec<Token>, sp: CshSp, u: CshU) -> Verd {
     let amb = csh_inter(&csh_called_decl(&ts, sp.lo, sp.hi), &u.all);
     if (amb.revl_length() == 0i64) {
-        return csh_clean();
+        return no_verd();
     }
     let live = csh_live(&ts, sp.lo, sp.hi, &amb);
     if (live.revl_length() == 0i64) {
-        return csh_clean();
+        return no_verd();
     }
     if (!csh_arrow_free(&ts, sp.lo, sp.hi)) {
-        return csh_stop();
+        return no_verd();
     }
     let mut ob = sp.lo;
     while ((ob < sp.hi) && (!atk(&ts, ob, "{"))) {
         ob = (ob).checked_add(1i64).expect("revl: Int overflow");
     }
     if ((ob >= sp.hi) || (close_brace(&ts, ob) != sp.hi)) {
-        return csh_stop();
+        return no_verd();
     }
     let bodies = csh_comp_bodies(ts.clone(), ob, sp.hi);
     if (!bodies.ok) {
-        return csh_stop();
+        return no_verd();
     }
     if (!csh_inside(&ts, sp.lo, sp.hi, &live, &bodies.sps)) {
-        return csh_stop();
+        return no_verd();
     }
     let mut bs = CshBs { bs: vec![], ok: true };
     let mut k = 0i64;
@@ -22869,12 +22907,12 @@ fn csh_component(ts: Vec<Token>, sp: CshSp, u: CshU) -> CshD {
         k = (k).checked_add(1i64).expect("revl: Int overflow");
     }
     if (!bs.ok) {
-        return csh_stop();
+        return no_verd();
     }
-    return CshD { v: csh_first(&bs.bs, 0i64, &live, u), stop: false };
+    return csh_first(&bs.bs, 0i64, &live, u);
 }
 
-fn csh_test(ts: Vec<Token>, sp: CshSp, u: CshU) -> CshD {
+fn csh_test(ts: Vec<Token>, sp: CshSp, u: CshU) -> Verd {
     let t = tkc(&ts, sp.lo);
     let plain = (t.kind == "kw");
     let prop = ((!plain) && (t.text == "prop"));
@@ -22882,21 +22920,21 @@ fn csh_test(ts: Vec<Token>, sp: CshSp, u: CshU) -> CshD {
     let lo = if prop { (close_paren(&ts, (nm).checked_add(1i64).expect("revl: Int overflow"))).checked_add(1i64).expect("revl: Int overflow") } else { (nm).checked_add(2i64).expect("revl: Int overflow") };
     let hi = (sp.hi).checked_sub(1i64).expect("revl: Int overflow");
     if (lo > hi) {
-        return csh_clean();
+        return no_verd();
     }
     let amb = csh_inter(&csh_called(&ts, lo.clone(), hi.clone()), &u.all);
     if (amb.revl_length() == 0i64) {
-        return csh_clean();
+        return no_verd();
     }
     let live = csh_live(&ts, nm.clone(), hi.clone(), &amb);
     if (live.revl_length() == 0i64) {
-        return csh_clean();
+        return no_verd();
     }
     if ((!plain) && (!prop)) {
-        return csh_stop();
+        return no_verd();
     }
     if (!csh_arrow_free(&ts, nm.clone(), hi.clone())) {
-        return csh_stop();
+        return no_verd();
     }
     let mut seed = CshBs { bs: vec![], ok: true };
     if prop {
@@ -22904,47 +22942,21 @@ fn csh_test(ts: Vec<Token>, sp: CshSp, u: CshU) -> CshD {
     }
     let bs = csh_binders(&fb_scan(ts.clone(), lo.clone(), hi.clone(), std::collections::HashMap::new()), 0i64, seed.clone());
     if (!bs.ok) {
-        return csh_stop();
+        return no_verd();
     }
-    return CshD { v: csh_first(&bs.bs, 0i64, &live, u), stop: false };
+    return csh_first(&bs.bs, 0i64, &live, u);
 }
 
-fn csh_decls(ts: Vec<Token>, u: CshU, sps: &[CshSp], comp: bool) -> CshD {
+fn csh_decls(ts: Vec<Token>, u: CshU, sps: &[CshSp], comp: bool) -> Verd {
     let mut k = 0i64;
     while (k < sps.revl_length()) {
-        let d = if comp { csh_component(ts.clone(), (sps)[(k) as usize].clone(), u.clone()) } else { csh_test(ts.clone(), (sps)[(k) as usize].clone(), u.clone()) };
-        if (d.stop || (d.v.v != "")) {
-            return d;
+        let v = if comp { csh_component(ts.clone(), (sps)[(k) as usize].clone(), u.clone()) } else { csh_test(ts.clone(), (sps)[(k) as usize].clone(), u.clone()) };
+        if (v.v != "") {
+            return v;
         }
         k = (k).checked_add(1i64).expect("revl: Int overflow");
     }
-    return csh_clean();
-}
-
-fn csh_fns_settled(ts: Vec<Token>, u: CshU) -> bool {
-    if u.open {
-        return false;
-    }
-    let mut k = 0i64;
-    while (k < u.heads.revl_length()) {
-        let h = (u.heads)[(k) as usize].clone();
-        let sp = fb_span(ts.clone(), h);
-        if (!sp.ok) {
-            return false;
-        }
-        let amb = csh_inter(&csh_called(&ts, sp.lo, sp.hi), &u.all);
-        if ((amb.revl_length() > 0i64) && (csh_live(&ts, h, sp.hi, &amb).revl_length() > 0i64)) {
-            if (!csh_arrow_free(&ts, h, sp.hi)) {
-                return false;
-            }
-            let bs = csh_binders(&fb_scan(ts.clone(), sp.lo, sp.hi, std::collections::HashMap::new()), 0i64, CshBs { bs: vec![], ok: true });
-            if (!bs.ok) {
-                return false;
-            }
-        }
-        k = (k).checked_add(1i64).expect("revl: Int overflow");
-    }
-    return true;
+    return no_verd();
 }
 
 fn csh_refusal(ts: Vec<Token>) -> Verd {
@@ -22957,16 +22969,13 @@ fn csh_refusal(ts: Vec<Token>) -> Verd {
         return fv;
     }
     let mut d = csh_decls(ts.clone(), u.clone(), &u.comps, true);
-    if ((!d.stop) && (d.v.v == "")) {
+    if (d.v == "") {
         d = csh_decls(ts.clone(), u.clone(), &u.tests, false);
     }
-    if ((!d.stop) && (d.v.v == "")) {
+    if (d.v == "") {
         d = csh_decls(ts.clone(), u.clone(), &u.props, false);
     }
-    if (d.stop || (d.v.v == "")) {
-        return no_verd();
-    }
-    return if csh_fns_settled(ts, u) { d.v.clone() } else { no_verd() };
+    return d;
 }
 
 fn closure_assign_msg(name: &str) -> String {
