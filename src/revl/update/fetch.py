@@ -499,8 +499,8 @@ def _read_provenance(directory: Path) -> dict:
 def _staged(directory: Path, provenance: dict) -> StagedRelease:
     source_root = directory / "source"
     files = _rvl_files(source_root)
-    # P4-UPD-005 (#4470): a provenance whose "artifact" is not an object —
-    # a hand-edited or corrupted staging directory — crashed here with a raw
+    # P4-UPD-005 (#4470): a provenance whose "artifact" is not an object
+    # (a hand-edited or corrupted staging directory) crashed here with a raw
     # AttributeError that find_staged does not catch (it catches UpdateError
     # only), taking down the whole listing. Type-check it the way
     # "signature" is checked below; an absent or malformed artifact reads as

@@ -6,7 +6,7 @@ assuming it is an object:
 
 - `_staged` did `provenance.get("artifact") or {}`, which tolerates a
   missing or null artifact but crashes on any other non-object (a string, a
-  list) — and `find_staged` catches only `UpdateError`, so one corrupted
+  list), and `find_staged` catches only `UpdateError`, so one corrupted
   `provenance.json` took down the whole staged-release listing.
 - `stage_release`'s reuse check did `existing.get("artifact", {}).get(
   "sha256")`, which crashes on a null artifact (the default `{}` applies
@@ -14,7 +14,7 @@ assuming it is an object:
 
 Both now type-check the value the way `_staged` already type-checks
 `signature`: a non-object artifact reads as empty. That is fail-closed
-everywhere it matters — an empty digest never equals a manifest's sha256,
+everywhere it matters: an empty digest never equals a manifest's sha256,
 so the MCP apply path skips the staging, and `staged_artifact_intact`
 compares hashes, so an empty digest is never intact.
 
