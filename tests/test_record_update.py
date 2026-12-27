@@ -8,7 +8,9 @@ Checked here:
   * the checker enforces all three type rules of §3 and refuses violations;
   * the python tier executes exactly — fresh value, original untouched;
   * the typescript tier emits the documented spread shape;
-  * rust/java refuse at emit time naming their tier (go and wasm emit it);
+  * rust emits the struct update, wraps a keyword-named recursive field in
+    Box::new (the #4515 raw-key lookup) and builds-and-runs it; java still
+    refuses at emit time, naming its tier (go and wasm emit it);
   * the record update row and the prose of docs/records.md §6 match what each
     emitter does with the same program;
   * block arms parse, typecheck, and lower: the imperative subset (`var`,
@@ -130,10 +132,11 @@ def test_typescript_emits_spread():
 
 
 # ---------------------------------------------------------------- refusals
-# wasm (#3830) and go (#3889) emit a record update now; they left this list.
+# wasm (#3830), go (#3889) and rust emit a record update now; they left this
+# list.
 
 @pytest.mark.parametrize("backend,tier", [
-    ("rust", "rust"), ("java", "java"),
+    ("java", "java"),
 ])
 def test_deferred_tiers_refuse_naming_the_tier(backend, tier):
     sys.path.insert(0, str(ROOT / "backends" / backend))
@@ -149,6 +152,152 @@ def test_deferred_tiers_refuse_naming_the_tier(backend, tier):
     message = str(excinfo.value)
     assert tier in message
     assert "python" in message and "typescript" in message
+
+
+# ---------------------------------------------------------------- rust
+
+RUST_RECORD_UPDATE_SRC = """\
+type Point = { x: Int, y: Int }
+
+fn swapped(p: Point) -> Point { return {p | x = p.y, y = p.x} }
+
+test "an update copies the base and replaces the named fields" {
+  let p = { x: 1, y: 2 }
+  let q = {p | x = p.x + 10}
+  assert q.x == 11
+  assert q.y == 2
+  assert p.x == 1
+  assert p.y == 2
+}
+
+test "several updates read the same base" {
+  let s = swapped({ x: 3, y: 4 })
+  assert s.x == 4
+  assert s.y == 3
+}
+"""
+
+
+def _rust_emit(src: str) -> str:
+    backend = ROOT / "backends" / "rust"
+    sys.path.insert(0, str(backend))
+    try:
+        module = load_by_path("emit_ru_rust_exec", backend / "emit.py")
+        return module.emit(compile_source(src))
+    finally:
+        sys.path.remove(str(backend))
+
+
+def test_rust_emits_struct_update_binding_the_base_first():
+    # the base is bound once before any replacement runs, and both
+    # replacements read that same base (a swap, not a shift)
+    out = _rust_emit(RUST_RECORD_UPDATE_SRC)
+    assert "{ let _r = p.clone(); Point { x: p.y, y: p.x, .._r } }" in out, out
+
+
+def test_rust_record_update_builds_and_runs():
+    from revl.test import RUNNERS  # noqa: PLC0415
+    ir = compile_source(RUST_RECORD_UPDATE_SRC, "record_update.rvl")
+    status, message = RUNNERS["rust"](ir)
+    if status == "skip":
+        pytest.skip(f"rust: {message}")
+    assert status == "pass", f"rust tier did not pass: {message}"
+    assert RUNNERS["py"](ir)[0] == "pass"
+
+
+# ------------------------------------- rust: keyword-named boxed field (#4515)
+
+# Regression pin for the rescue merge's semantic resolution on PR #4324.
+# The record_update emission must look ctx.field_is_boxed up by the RAW
+# field name, like the construction site after #4515 and the read site
+# already do: boxed_fields is keyed by raw (type, field) names, so a
+# mangled lookup misses exactly when mangling changed the name (a Rust
+# keyword). Pre-fix failure mode: the update emitted `box_: None`
+# against the declared `box_: Box<Option<Node>>` and `cargo build`
+# failed with E0308. Red on base: with the mangled lookup the wrap
+# assertions below fail and the cargo build-and-run fails with E0308.
+
+KEYWORD_BOXED_SRC = """\
+type Node = { label: Str, box: Opt[Node] }
+
+fn inner_label(n: Node) -> Str {
+  return match n.box {
+    Some(inner) => { inner.label },
+    None => { "none" }
+  }
+}
+
+fn rebox(n: Node, m: Node) -> Node { return { n | box = Some(m) } }
+
+fn unbox(n: Node) -> Node { return { n | box = None } }
+
+test "an update wraps a keyword-named boxed field" {
+  let leaf = { label: "leaf", box: None }
+  let root = { label: "root", box: Some(leaf) }
+  let fresh = { label: "fresh", box: None }
+  let moved = rebox(root, fresh)
+  assert moved.label == "root"
+  assert inner_label(moved) == "fresh"
+}
+
+test "an update can clear a keyword-named boxed field" {
+  let leaf = { label: "leaf", box: None }
+  let root = { label: "root", box: Some(leaf) }
+  let cleared = unbox(root)
+  assert inner_label(cleared) == "none"
+}
+"""
+
+PLAIN_KEYWORD_SRC = """\
+type Plain = { box: Int, label: Str }
+
+test "a non-recursive keyword field stays unboxed" {
+  let p = { box: 1, label: "p" }
+  let q = { p | box = p.box + 1 }
+  assert q.box == 2
+  assert q.label == "p"
+  assert p.box == 1
+}
+"""
+
+
+def _rust_update_lines(out: str) -> list[str]:
+    # the struct-update syntax `.._r` appears only in record_update
+    # emission, so these lines cannot be masked by the construction
+    # site's own Box::new wraps
+    return [line for line in out.splitlines() if ".._r" in line]
+
+
+def test_rust_record_update_wraps_keyword_named_boxed_field():
+    out = _rust_emit(KEYWORD_BOXED_SRC)
+    updates = _rust_update_lines(out)
+    assert updates, out
+    # the recursive keyword field `box` is declared `box_: Box<Option<Node>>`;
+    # every update of it wraps in Box::new under the MANGLED name box_
+    assert any("box_: Box::new(Some(" in line for line in updates), out
+    assert any("box_: Box::new(None" in line for line in updates), out
+    # the non-boxed `label` field is never wrapped
+    assert not any("label: Box::new" in line for line in updates), out
+
+
+def test_rust_record_update_nonrecursive_keyword_field_stays_unboxed():
+    # control: the raw-key fix widens which lookups hit, not which edges
+    # exist; a keyword-named field of a NON-recursive record stays unboxed
+    out = _rust_emit(PLAIN_KEYWORD_SRC)
+    updates = _rust_update_lines(out)
+    assert updates, out
+    assert any("box_:" in line for line in updates), out
+    assert not any("Box::new(" in line for line in updates), out
+
+
+def test_rust_record_update_keyword_boxed_field_builds_and_runs():
+    from revl.test import RUNNERS  # noqa: PLC0415
+    ir = compile_source(KEYWORD_BOXED_SRC, "record_update_keyword_boxed.rvl")
+    status, message = RUNNERS["rust"](ir)
+    if status == "skip":
+        pytest.skip(f"rust: {message}")
+    assert status == "pass", f"rust tier did not pass: {message}"
+    assert RUNNERS["py"](ir)[0] == "pass"
 
 
 # ---------------------------------------------- docs/records.md §6 (#4072)

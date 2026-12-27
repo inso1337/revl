@@ -43,6 +43,29 @@ def no_runtime():
     server.set_runtime_available(None)
 
 
+@pytest.fixture
+def grant_all_operator():
+    """issue #4826 part 2 (PR #4831): `revl_fork`, `revl_fork_confirm` and
+    `revl_restore` are fail-closed with no operator bound
+    (`operator.FAIL_CLOSED_VERBS = {"fork", "restore"}`), so the operator
+    gate refuses them at dispatch before the #1692 runtime gate answers.
+    The test below measures the RUNTIME gate's named refusal, so it binds an
+    operator holding every grant, the pattern tests/test_persistence.py
+    uses: with a profile bound the ordinary grant flow is unchanged, the
+    grant reproduces the pre-change effective behavior (ungated) for every
+    other verb the test calls, and the runtime gate answers fork and restore
+    by name again. The no-operator fail-closed refusal itself stays pinned
+    by tests/test_operator_fail_closed_4826.py.
+    """
+    from revl.mcp.operator import Grant, Operator
+
+    saved = server.SESSION.operator
+    server.SESSION.operator = Operator(
+        "test", (Grant(("*",), ("*",), True),))
+    yield
+    server.SESSION.operator = saved
+
+
 def _call(name: str, arguments: dict) -> dict:
     response = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                               "params": {"name": name, "arguments": arguments}})
@@ -81,7 +104,9 @@ def test_initialize_says_nothing_extra_when_the_runtime_is_there():
 
 
 @pytest.mark.parametrize("verb", sorted(gate.RUNTIME_VERBS))
-def test_each_runtime_verb_answers_with_the_named_refusal(no_runtime, verb):
+def test_each_runtime_verb_answers_with_the_named_refusal(no_runtime,
+                                                          grant_all_operator,
+                                                          verb):
     payload = _call(verb, {})
     assert payload["ok"] is False and payload["refused"] is True, payload
     assert payload["unavailable"] == "cordis-py runtime"
