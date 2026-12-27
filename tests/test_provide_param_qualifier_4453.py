@@ -12,7 +12,7 @@ T1. The fix compares the annotation as written and keeps the declared-side
 strip.
 
 Every REFUSAL case asserts the gate's `admit_src` wire is
-`T1|<the reference's exact message>` — the message compared live against the
+`T1|<the reference's exact message>`; the message compared live against the
 reference compiler's `RevlError.message`, so a wording drift on either side
 fails here. ADMISSION cases assert both trees admit, so the fix cannot become
 a false refusal.

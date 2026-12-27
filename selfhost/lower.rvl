@@ -8575,8 +8575,8 @@ fn a6_param_msg(pm: ProvM, decl: MSig, svcName: Str, i: Int,
   // normalises a service operation's parameter types in place
   // (`extract_and_normalize` rewrites `method.params` to `strip_qualifiers`
   // of each) before `_lower_provide` reads them. The ANNOTATION is compared as
-  // written — the reference hands `method.param_types` to `compatible`
-  // unchanged — so a qualifier the author wrote on the provide method is a
+  // written; the reference hands `method.param_types` to `compatible`
+  // unchanged; so a qualifier the author wrote on the provide method is a
   // disagreement even when the service declared the same qualified type
   // (issue #4453: stripping both sides admitted `v: Secret[Str]` against a
   // `v: Str` operation).
