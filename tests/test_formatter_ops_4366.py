@@ -1,9 +1,9 @@
 """PERF-16: formatter reuses _OPERATORS_BY_FIRST instead of double-probing (issue #4366).
 
 The formatter's operator scan did `any(source.startswith(op, i) for op in
-_OPERATORS)` followed by `for op in _OPERATORS: if source.startswith(op, i)`
-— up to 56 startswith probes per source position (28 operators probed
-twice). The fix reuses the lexer's `_OPERATORS_BY_FIRST` bucketing, probing
+_OPERATORS)` followed by `for op in _OPERATORS: if source.startswith(op, i)`,
+which means up to 56 startswith probes per source position (28 operators
+probed twice). The fix reuses the lexer's `_OPERATORS_BY_FIRST` bucketing, probing
 only operators that start with the current character (typically 1-3) in a
 single pass, matching the lexer's own approach.
 
@@ -72,7 +72,7 @@ def test_fewer_startswith_probes():
     """The fixed scan makes significantly fewer startswith probes.
 
     On the base code, each operator position does `any(...)` over all ~28
-    operators, then a `for` loop over all ~28 again — up to 56 probes.
+    operators, then a `for` loop over all ~28 again; up to 56 probes.
     With `_OPERATORS_BY_FIRST`, only operators sharing the current character's
     first byte are probed (typically 1-3), in a single pass.
     """
@@ -96,7 +96,7 @@ def test_fewer_startswith_probes():
         assert avg_probes < 10, (
             f"expected <10 avg startswith probes per operator position, "
             f"got {avg_probes:.1f} ({source.startswith_count} total for "
-            f"{op_positions} operator chars) — the double-probe over all "
+            f"{op_positions} operator chars); the double-probe over all "
             f"operators is still present"
         )
 
