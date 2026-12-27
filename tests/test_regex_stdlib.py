@@ -233,7 +233,12 @@ test "nested quantifiers and overlap terminate (ReDoS shapes)" {
 '''
 
 TIERS = ("py", "ts", "go", "wasm")
-SLOW_TIERS = ("rust", "java")
+# java is absent on purpose: the java tier cannot compile any program that
+# `use`s stdlib/str.rvl yet (javac refuses `dedent`'s untyped list loop), and
+# this program imports str_newline/str_tab from it — the same defect
+# tests/test_2285_str_char_control_cross_tier.py enumerates for its own
+# stdlib-using program. rust runs the full table under REVL_CROSS_TIER_SLOW=1.
+SLOW_TIERS = ("rust",)
 
 
 @pytest.fixture(scope="module")
