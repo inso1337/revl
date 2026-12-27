@@ -1041,6 +1041,7 @@ pub struct SubQ {
     pol: String,
     buf: String,
     drn: String,
+    rep: i64,
     at: i64,
     ok: bool,
 }
@@ -28522,44 +28523,61 @@ fn ir_methods(ts: Vec<Token>, i: i64, end: i64, acc: String, v3: bool, al: std::
     let mut isValidated = false;
     let mut retryN = 0i64;
     let mut caps: Vec<String> = vec![];
-    while (((((atw(&ts, j, "emission") || atw(&ts, j, "async")) || atw(&ts, j, "idempotent")) || atw(&ts, j, "commutative")) || ati(&ts, j, "validated")) || ati(&ts, j, "retry")) {
-        if atw(&ts, j, "emission") {
-            em = true;
+    let mut isWitOp = false;
+    let mut witCaps: Vec<String> = vec![];
+    while ((((((atw(&ts, j, "emission") || atw(&ts, j, "async")) || atw(&ts, j, "idempotent")) || atw(&ts, j, "commutative")) || ati(&ts, j, "witnessed")) || ati(&ts, j, "validated")) || ati(&ts, j, "retry")) {
+        if ati(&ts, j, "witnessed") {
+            isWitOp = true;
             j = (j).checked_add(1i64).expect("revl: Int overflow");
             if atk(&ts, j, "[") {
-                scoped = true;
-                let mut k = (j).checked_add(1i64).expect("revl: Int overflow");
-                while ((k < end) && (!atk(&ts, k.clone(), "]"))) {
-                    if atk(&ts, k.clone(), "ident") {
-                        caps.push(tkc(&ts, k.clone()).text);
+                let mut wk = (j).checked_add(1i64).expect("revl: Int overflow");
+                while ((wk < end) && (!atk(&ts, wk.clone(), "]"))) {
+                    if atk(&ts, wk.clone(), "ident") {
+                        witCaps.push(tkc(&ts, wk.clone()).text);
                     }
-                    k = (k).checked_add(1i64).expect("revl: Int overflow");
+                    wk = (wk).checked_add(1i64).expect("revl: Int overflow");
                 }
-                j = (k).checked_add(1i64).expect("revl: Int overflow");
+                j = (wk).checked_add(1i64).expect("revl: Int overflow");
             }
         } else {
-            if atw(&ts, j, "idempotent") {
-                isIdempotent = true;
+            if atw(&ts, j, "emission") {
+                em = true;
                 j = (j).checked_add(1i64).expect("revl: Int overflow");
+                if atk(&ts, j, "[") {
+                    scoped = true;
+                    let mut k = (j).checked_add(1i64).expect("revl: Int overflow");
+                    while ((k < end) && (!atk(&ts, k.clone(), "]"))) {
+                        if atk(&ts, k.clone(), "ident") {
+                            caps.push(tkc(&ts, k.clone()).text);
+                        }
+                        k = (k).checked_add(1i64).expect("revl: Int overflow");
+                    }
+                    j = (k).checked_add(1i64).expect("revl: Int overflow");
+                }
             } else {
-                if atw(&ts, j, "commutative") {
-                    isCommutative = true;
+                if atw(&ts, j, "idempotent") {
+                    isIdempotent = true;
                     j = (j).checked_add(1i64).expect("revl: Int overflow");
                 } else {
-                    if ati(&ts, j, "validated") {
-                        isValidated = true;
+                    if atw(&ts, j, "commutative") {
+                        isCommutative = true;
                         j = (j).checked_add(1i64).expect("revl: Int overflow");
                     } else {
-                        if ati(&ts, j, "retry") {
-                            retryN = match { let _s = (tkc(&ts, (j).checked_add(1i64).expect("revl: Int overflow")).text); if _s.starts_with('+') { None } else { _s.parse::<i64>().ok() } } {
+                        if ati(&ts, j, "validated") {
+                            isValidated = true;
+                            j = (j).checked_add(1i64).expect("revl: Int overflow");
+                        } else {
+                            if ati(&ts, j, "retry") {
+                                retryN = match { let _s = (tkc(&ts, (j).checked_add(1i64).expect("revl: Int overflow")).text); if _s.starts_with('+') { None } else { _s.parse::<i64>().ok() } } {
     Some(n) => n,
     None => 0i64,
     _ => unreachable!(),
 };
-                            j = (j).checked_add(2i64).expect("revl: Int overflow");
-                        } else {
-                            isAsync = true;
-                            j = (j).checked_add(1i64).expect("revl: Int overflow");
+                                j = (j).checked_add(2i64).expect("revl: Int overflow");
+                            } else {
+                                isAsync = true;
+                                j = (j).checked_add(1i64).expect("revl: Int overflow");
+                            }
                         }
                     }
                 }
@@ -28607,6 +28625,9 @@ fn ir_methods(ts: Vec<Token>, i: i64, end: i64, acc: String, v3: bool, al: std::
     mj = (mj.revl_concat(", \"emission\": ")).revl_concat(&if em { String::from("true") } else { String::from("false") });
     if scoped {
         mj = ((mj.revl_concat(", \"capabilities\": [")).revl_concat(&ir_caps_json(&caps))).revl_concat("]");
+    }
+    if isWitOp {
+        mj = ((mj.revl_concat(", \"witnessed\": [")).revl_concat(&ir_caps_json(&witCaps))).revl_concat("]");
     }
     if isAsync {
         mj.push_str(", \"async\": true");
@@ -31172,15 +31193,47 @@ fn cir_emit_steps(ts: Vec<Token>, lo: i64, hi: i64, cx: CCtx, sc: Vec<Bind>, hos
     if ((lo >= hi) || atk(&ts, lo, "}")) {
         return mk_irres(true, acc);
     }
-    if (!atw(&ts, lo, "emit")) {
+    let ei = if (atw(&ts, lo, "await") && atw(&ts, (lo).checked_add(1i64).expect("revl: Int overflow"), "emit")) { (lo).checked_add(1i64).expect("revl: Int overflow") } else { lo };
+    if (!atw(&ts, ei.clone(), "emit")) {
         return mk_irres(false, String::from(""));
     }
-    let em = cir_emit_step(ts.clone(), lo, cx.clone(), sc.clone(), hostSc);
+    let em = cir_emit_step(ts.clone(), ei.clone(), cx.clone(), sc.clone(), hostSc);
     if (!em.ok) {
         return mk_irres(false, String::from(""));
     }
     let nacc = if (acc == "") { em.js.clone() } else { (acc.revl_concat(", ")).revl_concat(&em.js) };
     return cir_emit_steps(ts, em.i, hi, cx, sc, hostSc, nacc);
+}
+
+fn cir_iter_steps(ts: Vec<Token>, lo: i64, hi: i64, cx: CCtx, sc: Vec<Bind>, hostSc: &[String], acc: String) -> IrRes {
+    if ((lo >= hi) || atk(&ts, lo, "}")) {
+        return mk_irres(true, acc);
+    }
+    if atw(&ts, lo, "fail") {
+        let r = expr_at(ts.clone(), (lo).checked_add(1i64).expect("revl: Int overflow"));
+        if is_bad(r.e.clone()) {
+            return mk_irres(false, String::from(""));
+        }
+        let m = cir_expr(r.e.clone(), sc.clone(), hostSc, cx_at(cx.clone(), tkc(&ts, (lo).checked_add(1i64).expect("revl: Int overflow")).line));
+        if (!m.ok) {
+            return mk_irres(false, String::from(""));
+        }
+        let step = (String::from("{\"step\": \"fail\", \"message\": ").revl_concat(&m.js)).revl_concat("}");
+        let nacc = if (acc == "") { step.clone() } else { (acc.revl_concat(", ")).revl_concat(&step) };
+        return cir_iter_steps(ts, r.i, hi, cx, sc, hostSc, nacc.clone());
+    }
+    let isAsync = (atw(&ts, lo, "await") && atw(&ts, (lo).checked_add(1i64).expect("revl: Int overflow"), "emit"));
+    let ei = if isAsync { (lo).checked_add(1i64).expect("revl: Int overflow") } else { lo };
+    if (!atw(&ts, ei.clone(), "emit")) {
+        return mk_irres(false, String::from(""));
+    }
+    let em = cir_emit_step(ts.clone(), ei.clone(), cx.clone(), sc.clone(), hostSc);
+    if (!em.ok) {
+        return mk_irres(false, String::from(""));
+    }
+    let js = if isAsync { step_async(&em.js) } else { em.js.clone() };
+    let nacc = if (acc == "") { js.clone() } else { (acc.revl_concat(", ")).revl_concat(&js) };
+    return cir_iter_steps(ts, em.i, hi, cx, sc, hostSc, nacc.clone());
 }
 
 fn cir_emit_step(ts: Vec<Token>, lo: i64, cx: CCtx, sc: Vec<Bind>, hostSc: &[String]) -> StepR {
@@ -31212,6 +31265,20 @@ fn cir_emit_step(ts: Vec<Token>, lo: i64, cx: CCtx, sc: Vec<Bind>, hostSc: &[Str
             step = ((step.revl_concat(", \"compensate_captures\": [")).revl_concat(&caps.js)).revl_concat("]");
         }
         nx = cmp.i;
+    }
+    if (atw(&ts, nx, "with") && atk(&ts, (nx).checked_add(1i64).expect("revl: Int overflow"), "ident")) {
+        let an = tkc(&ts, (nx).checked_add(1i64).expect("revl: Int overflow")).text;
+        let aty = tenv_get(&sc, &an);
+        if ((!starts_with__m2(&aty, "Approval[")) || (aty.revl_slice((aty.revl_length()).checked_sub(1i64).expect("revl: Int overflow"), aty.revl_length()) != "]")) {
+            return StepR { ok: false, js: String::from(""), i: lo };
+        }
+        let ae = cir_expr(Expr::Var(an.clone()), sc.clone(), hostSc, cx_at(cx.clone(), tkc(&ts, (nx).checked_add(1i64).expect("revl: Int overflow")).line));
+        if (!ae.ok) {
+            return StepR { ok: false, js: String::from(""), i: lo };
+        }
+        let capW = aty.revl_slice(9i64, (aty.revl_length()).checked_sub(1i64).expect("revl: Int overflow"));
+        step = ((((step.revl_concat(", \"approval\": {\"capability\": ")).revl_concat(&jstr(&capW))).revl_concat(", \"expr\": ")).revl_concat(&ae.js)).revl_concat("}");
+        nx = (nx).checked_add(2i64).expect("revl: Int overflow");
     }
     return StepR { ok: true, js: step.revl_concat("}"), i: nx };
 }
@@ -31464,7 +31531,25 @@ fn cir_method_stmts(ts: Vec<Token>, lo: i64, hi: i64, cx: CCtx, sc: Vec<Bind>, h
         }
         let name = tkc(&ts, (lo).checked_add(1i64).expect("revl: Int overflow")).text;
         if atw(&ts, (lo).checked_add(4i64).expect("revl: Int overflow"), "spawn") {
-            return cir_fail_why(&ts, lo, String::from("a per-invocation `spawn` handle"));
+            let sp = cir_spawn(ts.clone(), (lo).checked_add(4i64).expect("revl: Int overflow"), sc.clone(), &hostSc, cx_at(cx.clone(), tkc(&ts, (lo).checked_add(4i64).expect("revl: Int overflow")).line));
+            if (!sp.ok) {
+                return cir_fail_why(&ts, lo, String::from("a per-invocation `spawn` head"));
+            }
+            if (!atw(&ts, sp.i, "undo")) {
+                return cir_fail_why(&ts, lo, String::from("a `spawn` without `undo`"));
+            }
+            let ssc = sc.revl_push(Bind { name: name.clone(), ty: instance_ty(&sp.comp) });
+            let sund = expr_at(ts.clone(), (sp.i).checked_add(1i64).expect("revl: Int overflow"));
+            if is_bad(sund.e.clone()) {
+                return cir_fail_why(&ts, lo, String::from("a `spawn` undo expression"));
+            }
+            let sue = cir_expr(sund.e.clone(), ssc.clone(), &hostSc, cx_at(cx.clone(), tkc(&ts, (sp.i).checked_add(1i64).expect("revl: Int overflow")).line));
+            if (!sue.ok) {
+                return cir_fail_why(&ts, lo, String::from("a `spawn` undo expression outside the producer's expression surface"));
+            }
+            let sstep = with_inverse((((((String::from("{\"step\": \"let-effect\", \"bind\": ").revl_concat(&jstr(&name))).revl_concat(", \"acquire\": ")).revl_concat(&sp.js)).revl_concat(", \"undo\": ")).revl_concat(&sue.js)).revl_concat("}"), "asserted");
+            let snacc = if (acc == "") { sstep.clone() } else { (acc.revl_concat(", ")).revl_concat(&sstep) };
+            return cir_method_stmts(ts, sund.i, hi, cx, ssc, hostSc, snacc, top);
         }
         let acq = expr_at(ts.clone(), (lo).checked_add(4i64).expect("revl: Int overflow"));
         if is_bad(acq.e.clone()) {
@@ -31538,6 +31623,24 @@ fn cir_method_stmts(ts: Vec<Token>, lo: i64, hi: i64, cx: CCtx, sc: Vec<Bind>, h
             return cir_fail_why(&ts, lo, String::from("an assignment value"));
         }
         let ve = cir_expr(r.e.clone(), sc.clone(), &hostSc, cx_at(cx.clone(), tkc(&ts, (lo).checked_add(2i64).expect("revl: Int overflow")).line));
+        if (!ve.ok) {
+            return cir_fail_why(&ts, lo, String::from("an assignment value outside the producer's expression surface"));
+        }
+        let step = (((String::from("{\"step\": \"assign\", \"name\": ").revl_concat(&jstr(&cir_safe_of(&sc, name.clone())))).revl_concat(", \"value\": ")).revl_concat(&ve.js)).revl_concat("}");
+        let nacc = if (acc == "") { step.clone() } else { (acc.revl_concat(", ")).revl_concat(&step) };
+        return cir_method_stmts(ts, r.i, hi, cx, sc, hostSc, nacc.clone(), top);
+    }
+    if ((atk(&ts, lo, "ident") && is_compound_op(&ts, &tkc(&ts, (lo).checked_add(1i64).expect("revl: Int overflow")).kind)) && atk(&ts, (lo).checked_add(2i64).expect("revl: Int overflow"), "=")) {
+        let name = tkc(&ts, lo).text;
+        if (!scope_has(&sc, &name)) {
+            return cir_fail_why(&ts, lo, String::from("a reassignment of a name the method did not declare"));
+        }
+        let r = expr_at(ts.clone(), (lo).checked_add(3i64).expect("revl: Int overflow"));
+        if (is_bad(r.e.clone()) || (r.i <= (lo).checked_add(3i64).expect("revl: Int overflow"))) {
+            return cir_fail_why(&ts, lo, String::from("an assignment value"));
+        }
+        let binE = Expr::Bin(Box::new(BinN { op: tkc(&ts, (lo).checked_add(1i64).expect("revl: Int overflow")).text, l: Expr::Var(name.clone()), r: r.e.clone(), paren: false }));
+        let ve = cir_expr(binE.clone(), sc.clone(), &hostSc, cx_at(cx.clone(), tkc(&ts, (lo).checked_add(3i64).expect("revl: Int overflow")).line));
         if (!ve.ok) {
             return cir_fail_why(&ts, lo, String::from("an assignment value outside the producer's expression surface"));
         }
@@ -31990,14 +32093,14 @@ fn cir_sub_stages(ts: Vec<Token>, k: i64, sc: Vec<Bind>, hostSc: &[String], cx: 
 }
 
 fn at_sub_qual(ts: &[Token], i: i64) -> bool {
-    return ((ati(ts, i, "policy") || ati(ts, i, "buffer")) || ati(ts, i, "drain"));
+    return (((ati(ts, i, "policy") || ati(ts, i, "buffer")) || ati(ts, i, "drain")) || (ati(ts, i, "replay") && atk(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "(")));
 }
 
-fn cir_sub_quals(ts: &[Token], k: i64, pol: String, buf: String, drn: String) -> SubQ {
+fn cir_sub_quals(ts: &[Token], k: i64, pol: String, buf: String, drn: String, rep: i64) -> SubQ {
     if (!at_sub_qual(ts, k)) {
-        return SubQ { pol: pol, buf: buf, drn: drn, at: k, ok: true };
+        return SubQ { pol: pol, buf: buf, drn: drn, rep: rep, at: k, ok: true };
     }
-    let bad = SubQ { pol: String::from(""), buf: String::from(""), drn: String::from(""), at: k, ok: false };
+    let bad = SubQ { pol: String::from(""), buf: String::from(""), drn: String::from(""), rep: 0i64, at: k, ok: false };
     let w = tkc(ts, k).text;
     if (w == "policy") {
         if ((pol != "") || (!atk(ts, (k).checked_add(1i64).expect("revl: Int overflow"), "ident"))) {
@@ -32007,13 +32110,27 @@ fn cir_sub_quals(ts: &[Token], k: i64, pol: String, buf: String, drn: String) ->
         if (!((((p == "error") || (p == "drop_newest")) || (p == "drop_oldest")) || (p == "block"))) {
             return bad;
         }
-        return cir_sub_quals(ts, (k).checked_add(2i64).expect("revl: Int overflow"), p, buf, drn);
+        return cir_sub_quals(ts, (k).checked_add(2i64).expect("revl: Int overflow"), p, buf, drn, rep);
     }
     if (w == "buffer") {
         if ((buf != "") || (!atk(ts, (k).checked_add(1i64).expect("revl: Int overflow"), "int"))) {
             return bad;
         }
-        return cir_sub_quals(ts, (k).checked_add(2i64).expect("revl: Int overflow"), pol, tkc(ts, (k).checked_add(1i64).expect("revl: Int overflow")).text, drn);
+        return cir_sub_quals(ts, (k).checked_add(2i64).expect("revl: Int overflow"), pol, tkc(ts, (k).checked_add(1i64).expect("revl: Int overflow")).text, drn, rep);
+    }
+    if (w == "replay") {
+        if (((rep != 0i64) || (!atk(ts, (k).checked_add(2i64).expect("revl: Int overflow"), "int"))) || (!atk(ts, (k).checked_add(3i64).expect("revl: Int overflow"), ")"))) {
+            return bad;
+        }
+        let n = match { let _s = (tkc(ts, (k).checked_add(2i64).expect("revl: Int overflow")).text); if _s.starts_with('+') { None } else { _s.parse::<i64>().ok() } } {
+    Some(v) => v,
+    None => (0i64).checked_sub(1i64).expect("revl: Int overflow"),
+    _ => unreachable!(),
+};
+        if (n < 1i64) {
+            return bad;
+        }
+        return cir_sub_quals(ts, (k).checked_add(4i64).expect("revl: Int overflow"), pol, buf, drn, n.clone());
     }
     if (((drn != "") || (!atk(ts, (k).checked_add(1i64).expect("revl: Int overflow"), "int"))) || (!atk(ts, (k).checked_add(2i64).expect("revl: Int overflow"), "ident"))) {
         return bad;
@@ -32022,7 +32139,7 @@ fn cir_sub_quals(ts: &[Token], k: i64, pol: String, buf: String, drn: String) ->
     if (d == "") {
         return bad;
     }
-    return cir_sub_quals(ts, (k).checked_add(3i64).expect("revl: Int overflow"), pol, buf, d);
+    return cir_sub_quals(ts, (k).checked_add(3i64).expect("revl: Int overflow"), pol, buf, d, rep);
 }
 
 fn ev_decl_at(ts: &[Token], evn: &str) -> i64 {
@@ -32097,10 +32214,11 @@ fn timer_scan_req(ts: Vec<Token>, lo: i64, hi: i64, cx: CCtx) -> bool {
     if ((lo >= hi) || atk(&ts, lo, "}")) {
         return false;
     }
-    if (!atw(&ts, lo, "emit")) {
+    let ei = if (atw(&ts, lo, "await") && atw(&ts, (lo).checked_add(1i64).expect("revl: Int overflow"), "emit")) { (lo).checked_add(1i64).expect("revl: Int overflow") } else { lo };
+    if (!atw(&ts, ei.clone(), "emit")) {
         return false;
     }
-    let r = expr_at(ts.clone(), (lo).checked_add(1i64).expect("revl: Int overflow"));
+    let r = expr_at(ts.clone(), (ei).checked_add(1i64).expect("revl: Int overflow"));
     if is_bad(r.e.clone()) {
         return false;
     }
@@ -32214,10 +32332,11 @@ fn timer_scan_calls(ts: Vec<Token>, lo: i64, hi: i64, sl: std::collections::Hash
     if ((lo >= hi) || atk(&ts, lo, "}")) {
         return acc;
     }
-    if (!atw(&ts, lo, "emit")) {
+    let ei = if (atw(&ts, lo, "await") && atw(&ts, (lo).checked_add(1i64).expect("revl: Int overflow"), "emit")) { (lo).checked_add(1i64).expect("revl: Int overflow") } else { lo };
+    if (!atw(&ts, ei.clone(), "emit")) {
         return acc;
     }
-    let r = expr_at(ts.clone(), (lo).checked_add(1i64).expect("revl: Int overflow"));
+    let r = expr_at(ts.clone(), (ei).checked_add(1i64).expect("revl: Int overflow"));
     if is_bad(r.e.clone()) {
         return acc;
     }
@@ -32288,6 +32407,97 @@ fn cir_body(ts: Vec<Token>, i: i64, end: i64, cx: CCtx, provs: &[Bind], sc: Vec<
         let nacc = if (acc == "") { step.clone() } else { (acc.revl_concat(", ")).revl_concat(&step) };
         return cir_body(ts, pend, end, cx, provs, sc, hostSc, nacc.clone());
     }
+    if ((((atw(&ts, i, "let") && atk(&ts, (i).checked_add(2i64).expect("revl: Int overflow"), "=")) && atw(&ts, (i).checked_add(3i64).expect("revl: Int overflow"), "await")) && ati(&ts, (i).checked_add(4i64).expect("revl: Int overflow"), "approval")) && atk(&ts, (i).checked_add(5i64).expect("revl: Int overflow"), "[")) {
+        let name = tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).text;
+        let mut k = (i).checked_add(6i64).expect("revl: Int overflow");
+        let mut capA = String::from("");
+        while ((k < end) && (!atk(&ts, k.clone(), "]"))) {
+            capA.push_str(&tkc(&ts, k.clone()).text);
+            k = (k).checked_add(1i64).expect("revl: Int overflow");
+        }
+        if (((capA == "") || (!atk(&ts, k.clone(), "]"))) || (!atk(&ts, (k).checked_add(1i64).expect("revl: Int overflow"), "{"))) {
+            return cir_fail(&ts, i);
+        }
+        let fr = expr_at(ts.clone(), (k).checked_add(1i64).expect("revl: Int overflow"));
+        if is_bad(fr.e.clone()) {
+            return cir_fail(&ts, i);
+        }
+        let afs = match fr.e.clone() {
+    Expr::Rec(rc) => rc.fields,
+    _ => vec![],
+};
+        let mut fj = String::from("");
+        let mut fi = 0i64;
+        while (fi < afs.revl_length()) {
+            let fv = cir_expr((afs)[(fi) as usize].value.clone(), sc.clone(), &hostSc, cx_at(cx.clone(), tkc(&ts, (k).checked_add(1i64).expect("revl: Int overflow")).line));
+            if (!fv.ok) {
+                return cir_fail(&ts, i);
+            }
+            let one = (((String::from("[").revl_concat(&jstr(&(afs)[(fi) as usize].name))).revl_concat(", ")).revl_concat(&fv.js)).revl_concat("]");
+            fj = if (fj == "") { one.clone() } else { (fj.revl_concat(", ")).revl_concat(&one) };
+            fi = (fi).checked_add(1i64).expect("revl: Int overflow");
+        }
+        let safe = safe_name(name.clone(), &sc, &hostSc);
+        let sc2 = cir_bind_scope(&sc, name.clone(), (String::from("Approval[").revl_concat(&capA)).revl_concat("]"), safe.clone());
+        let step = (((((String::from("{\"step\": \"approval\", \"bind\": ").revl_concat(&jstr(&safe))).revl_concat(", \"capability\": ")).revl_concat(&jstr(&capA))).revl_concat(", \"fields\": [")).revl_concat(&fj)).revl_concat("]}");
+        let nacc = if (acc == "") { step.clone() } else { (acc.revl_concat(", ")).revl_concat(&step) };
+        return cir_body(ts, fr.i, end, cx, provs, sc2, hostSc, nacc.clone());
+    }
+    if ((((atw(&ts, i, "let") && atk(&ts, (i).checked_add(2i64).expect("revl: Int overflow"), "=")) && atw(&ts, (i).checked_add(3i64).expect("revl: Int overflow"), "effect")) && at_word(&ts, (i).checked_add(4i64).expect("revl: Int overflow"), "lease")) && atk(&ts, (i).checked_add(5i64).expect("revl: Int overflow"), "ident")) {
+        let name = tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).text;
+        let ln = tkc(&ts, (i).checked_add(4i64).expect("revl: Int overflow")).line;
+        let root_ = tkc(&ts, (i).checked_add(5i64).expect("revl: Int overflow")).text;
+        let mut k = (i).checked_add(6i64).expect("revl: Int overflow");
+        let mut cap = root_.clone();
+        while (atk(&ts, k.clone(), ".") && atk(&ts, (k).checked_add(1i64).expect("revl: Int overflow"), "ident")) {
+            cap = (cap.revl_concat(".")).revl_concat(&tkc(&ts, (k).checked_add(1i64).expect("revl: Int overflow")).text);
+            k = (k).checked_add(2i64).expect("revl: Int overflow");
+        }
+        if atk(&ts, k.clone(), "(") {
+            if (!(((atk(&ts, (k).checked_add(1i64).expect("revl: Int overflow"), "ident") && atk(&ts, (k).checked_add(2i64).expect("revl: Int overflow"), "=")) && atk(&ts, (k).checked_add(3i64).expect("revl: Int overflow"), "string")) && atk(&ts, (k).checked_add(4i64).expect("revl: Int overflow"), ")"))) {
+                return cir_fail(&ts, i);
+            }
+            if str_has(&tkc(&ts, (k).checked_add(3i64).expect("revl: Int overflow")).text, "\"") {
+                return cir_fail(&ts, i);
+            }
+            cap = ((((cap.revl_concat("(")).revl_concat(&tkc(&ts, (k).checked_add(1i64).expect("revl: Int overflow")).text)).revl_concat("=\"")).revl_concat(&tkc(&ts, (k).checked_add(3i64).expect("revl: Int overflow")).text)).revl_concat("\")");
+            k = (k).checked_add(5i64).expect("revl: Int overflow");
+        }
+        let mut ttl = String::from("null");
+        let mut uses = String::from("null");
+        let mut go = true;
+        while go {
+            if (((ati(&ts, k.clone(), "ttl") && (ttl == "null")) && atk(&ts, (k).checked_add(1i64).expect("revl: Int overflow"), "int")) && atk(&ts, (k).checked_add(2i64).expect("revl: Int overflow"), "ident")) {
+                let d = duration_ms_str(&tkc(&ts, (k).checked_add(1i64).expect("revl: Int overflow")).text, &tkc(&ts, (k).checked_add(2i64).expect("revl: Int overflow")).text);
+                if (d == "") {
+                    return cir_fail(&ts, i);
+                }
+                ttl = d.clone();
+                k = (k).checked_add(3i64).expect("revl: Int overflow");
+            } else {
+                if ((ati(&ts, k.clone(), "uses") && (uses == "null")) && atk(&ts, (k).checked_add(1i64).expect("revl: Int overflow"), "int")) {
+                    uses = tkc(&ts, (k).checked_add(1i64).expect("revl: Int overflow")).text;
+                    k = (k).checked_add(2i64).expect("revl: Int overflow");
+                } else {
+                    go = false;
+                }
+            }
+        }
+        if ((ttl == "null") && (uses == "null")) {
+            return cir_fail(&ts, i);
+        }
+        if (!((((((atw(&ts, k.clone(), "undo") && atk(&ts, (k).checked_add(1i64).expect("revl: Int overflow"), "ident")) && (tkc(&ts, (k).checked_add(1i64).expect("revl: Int overflow")).text == name)) && atk(&ts, (k).checked_add(2i64).expect("revl: Int overflow"), ".")) && ati(&ts, (k).checked_add(3i64).expect("revl: Int overflow"), "revoke")) && atk(&ts, (k).checked_add(4i64).expect("revl: Int overflow"), "(")) && atk(&ts, (k).checked_add(5i64).expect("revl: Int overflow"), ")"))) {
+            return cir_fail(&ts, i);
+        }
+        let safe = safe_name(name.clone(), &sc, &hostSc);
+        let sc2 = cir_bind_scope(&sc, name.clone(), String::from("Lease"), safe.clone());
+        let keyJs = if contains__m2(&cx.reqs, &root_) { String::from(", \"key\": ").revl_concat(&jstr(&root_)) } else { String::from("") };
+        let lb = ((((String::from("\"capability\": ").revl_concat(&jstr(&cap))).revl_concat(", \"ttlMs\": ")).revl_concat(&ttl)).revl_concat(", \"uses\": ")).revl_concat(&uses);
+        let lnS = (ln).to_string();
+        let step = (((((((((((((String::from("{\"step\": \"let-effect\", \"bind\": ").revl_concat(&jstr(&safe))).revl_concat(", \"lease\": {")).revl_concat(&lb)).revl_concat(&keyJs)).revl_concat("}, \"acquire\": {\"kind\": \"lease-acquire\", ")).revl_concat(&lb)).revl_concat(", \"line\": ")).revl_concat(&lnS)).revl_concat(&keyJs)).revl_concat("}, \"undo\": {\"kind\": \"lease-revoke\", \"handle\": ")).revl_concat(&jstr(&safe))).revl_concat(", \"line\": ")).revl_concat(&lnS)).revl_concat("}}");
+        let nacc = if (acc == "") { step.clone() } else { (acc.revl_concat(", ")).revl_concat(&step) };
+        return cir_body(ts, (k).checked_add(6i64).expect("revl: Int overflow"), end, cx, provs, sc2, hostSc, nacc.clone());
+    }
     if (((atw(&ts, i, "let") && atk(&ts, (i).checked_add(2i64).expect("revl: Int overflow"), "=")) && atw(&ts, (i).checked_add(3i64).expect("revl: Int overflow"), "effect")) && atw(&ts, (i).checked_add(4i64).expect("revl: Int overflow"), "spawn")) {
         let name = tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).text;
         let sp = cir_spawn(ts.clone(), (i).checked_add(4i64).expect("revl: Int overflow"), sc.clone(), &hostSc, cx_at(cx.clone(), tkc(&ts, (i).checked_add(4i64).expect("revl: Int overflow")).line));
@@ -32311,19 +32521,23 @@ fn cir_body(ts: Vec<Token>, i: i64, end: i64, cx: CCtx, provs: &[Bind], sc: Vec<
         let nacc = if (acc == "") { step.clone() } else { (acc.revl_concat(", ")).revl_concat(&step) };
         return cir_body(ts, und.i, end, cx, provs, sc2, hostSc, nacc.clone());
     }
-    if ((atw(&ts, i, "let") && atk(&ts, (i).checked_add(2i64).expect("revl: Int overflow"), "=")) && atw(&ts, (i).checked_add(3i64).expect("revl: Int overflow"), "effect")) {
+    if ((atw(&ts, i, "let") && atk(&ts, (i).checked_add(2i64).expect("revl: Int overflow"), "=")) && (atw(&ts, (i).checked_add(3i64).expect("revl: Int overflow"), "effect") || (atw(&ts, (i).checked_add(3i64).expect("revl: Int overflow"), "verified") && atw(&ts, (i).checked_add(4i64).expect("revl: Int overflow"), "effect")))) {
         let name = tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).text;
-        let isAsync = atw(&ts, (i).checked_add(4i64).expect("revl: Int overflow"), "await");
-        let aq0 = if isAsync { (i).checked_add(5i64).expect("revl: Int overflow") } else { (i).checked_add(4i64).expect("revl: Int overflow") };
+        let isVer = atw(&ts, (i).checked_add(3i64).expect("revl: Int overflow"), "verified");
+        let eff = if isVer { (i).checked_add(4i64).expect("revl: Int overflow") } else { (i).checked_add(3i64).expect("revl: Int overflow") };
+        let isShared = (at_word(&ts, (eff).checked_add(1i64).expect("revl: Int overflow"), "shared") && atk(&ts, (eff).checked_add(2i64).expect("revl: Int overflow"), "ident"));
+        let e0 = if isShared { (eff).checked_add(1i64).expect("revl: Int overflow") } else { eff.clone() };
+        let isAsync = atw(&ts, (e0).checked_add(1i64).expect("revl: Int overflow"), "await");
+        let aq0 = if isAsync { (e0).checked_add(2i64).expect("revl: Int overflow") } else { (e0).checked_add(1i64).expect("revl: Int overflow") };
         if atw(&ts, aq0.clone(), "spawn") {
             return cir_fail(&ts, i);
         }
-        if ((!isAsync) && atk(&ts, (i).checked_add(4i64).expect("revl: Int overflow"), "{")) {
-            let bend = close_brace(&ts, (i).checked_add(4i64).expect("revl: Int overflow"));
+        if ((!isAsync) && atk(&ts, (e0).checked_add(1i64).expect("revl: Int overflow"), "{")) {
+            let bend = close_brace(&ts, (e0).checked_add(1i64).expect("revl: Int overflow"));
             if (bend == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
                 return cir_fail(&ts, i);
             }
-            let blk = cir_effect_block(ts.clone(), (i).checked_add(5i64).expect("revl: Int overflow"), (bend).checked_sub(1i64).expect("revl: Int overflow"), cx.clone(), sc.clone(), &hostSc);
+            let blk = cir_effect_block(ts.clone(), (e0).checked_add(2i64).expect("revl: Int overflow"), (bend).checked_sub(1i64).expect("revl: Int overflow"), cx.clone(), sc.clone(), &hostSc);
             if (!blk.ok) {
                 return cir_fail(&ts, i);
             }
@@ -32365,25 +32579,52 @@ fn cir_body(ts: Vec<Token>, i: i64, end: i64, cx: CCtx, provs: &[Bind], sc: Vec<
         if (!ae.ok) {
             return cir_fail(&ts, i);
         }
-        if (!atw(&ts, acq.i, "undo")) {
-            return cir_fail(&ts, i);
-        }
         let safe = safe_name(name.clone(), &sc, &hostSc);
         let sc2 = cir_bind_scope(&sc, name.clone(), value_ty(acq.e.clone(), cenv_ir(cx.clone(), &sc)), safe.clone());
+        let isRep = (((ati(&ts, acq.i, "replay") && atk(&ts, (acq.i).checked_add(1i64).expect("revl: Int overflow"), "(")) && atk(&ts, (acq.i).checked_add(2i64).expect("revl: Int overflow"), "int")) && atk(&ts, (acq.i).checked_add(3i64).expect("revl: Int overflow"), ")"));
+        if (isRep && (!str_has(&ae.js, "\"fn\": \"Stream.source\""))) {
+            return cir_fail(&ts, i);
+        }
+        let ui = if isRep { (acq.i).checked_add(4i64).expect("revl: Int overflow") } else { acq.i };
+        let repN = if isRep { match { let _s = (tkc(&ts, (acq.i).checked_add(2i64).expect("revl: Int overflow")).text); if _s.starts_with('+') { None } else { _s.parse::<i64>().ok() } } {
+    Some(v) => v,
+    None => (0i64).checked_sub(1i64).expect("revl: Int overflow"),
+    _ => unreachable!(),
+} } else { (0i64).checked_sub(1i64).expect("revl: Int overflow") };
+        if (isRep && (repN < 0i64)) {
+            return cir_fail(&ts, i);
+        }
+        let repJs = if isRep { (String::from("{\"count\": ").revl_concat(&(repN).to_string())).revl_concat("}") } else { String::from("") };
+        if (!atw(&ts, ui.clone(), "undo")) {
+            if (isRep || (!is_witnessed_acq(acq.e.clone(), cx.clone()))) {
+                return cir_fail(&ts, i);
+            }
+            let wstep00 = (((String::from("{\"step\": \"let-effect\", \"acquire\": ").revl_concat(&ae.js)).revl_concat(", \"bind\": ")).revl_concat(&jstr(&safe))).revl_concat("}");
+            let wstep0 = if isVer { (wstep00.revl_slice(0i64, (wstep00.revl_length()).checked_sub(1i64).expect("revl: Int overflow"))).revl_concat(", \"verified\": true}") } else { wstep00.clone() };
+            let wstep = if isAsync { step_async(&wstep0) } else { wstep0.clone() };
+            let wacc = if (acc == "") { wstep.clone() } else { (acc.revl_concat(", ")).revl_concat(&wstep) };
+            return cir_body(ts, acq.i, end, cx, provs, sc2, hostSc, wacc.clone());
+        }
         let hostSc2 = if starts_with__m2(&ae.js, "{\"kind\": \"host\"") { hostSc.revl_push(name.clone()) } else { hostSc.clone() };
-        let und = expr_at(ts.clone(), (acq.i).checked_add(1i64).expect("revl: Int overflow"));
+        let und = expr_at(ts.clone(), (ui).checked_add(1i64).expect("revl: Int overflow"));
         if is_bad(und.e.clone()) {
             return cir_fail(&ts, i);
         }
-        let ue = cir_expr(und.e.clone(), sc2.clone(), &hostSc2, cx_at(cx.clone(), tkc(&ts, (acq.i).checked_add(1i64).expect("revl: Int overflow")).line));
+        let ue = cir_expr(und.e.clone(), sc2.clone(), &hostSc2, cx_at(cx.clone(), tkc(&ts, (ui).checked_add(1i64).expect("revl: Int overflow")).line));
         if (!ue.ok) {
             return cir_fail(&ts, i);
         }
-        let step0 = (((((String::from("{\"step\": \"let-effect\", \"acquire\": ").revl_concat(&ae.js)).revl_concat(", \"undo\": ")).revl_concat(&ue.js)).revl_concat(", \"bind\": ")).revl_concat(&jstr(&safe))).revl_concat("}");
-        let step1 = with_inverse(step0.clone(), &site_effect_inverse(acq.e.clone(), &ae.js, und.e.clone(), &ue.js, &hostSc2, cx_at(cx.clone(), tkc(&ts, (acq.i).checked_add(1i64).expect("revl: Int overflow")).line)));
-        let step = if isAsync { step_async(&step1) } else { step1.clone() };
+        let aeR = if isRep { (((ae.js.revl_slice(0i64, (ae.js.revl_length()).checked_sub(1i64).expect("revl: Int overflow"))).revl_concat(", \"replay\": ")).revl_concat(&repJs)).revl_concat("}") } else { ae.js.clone() };
+        let step0 = (((((String::from("{\"step\": \"let-effect\", \"acquire\": ").revl_concat(&aeR)).revl_concat(", \"undo\": ")).revl_concat(&ue.js)).revl_concat(", \"bind\": ")).revl_concat(&jstr(&safe))).revl_concat("}");
+        let inv = site_effect_inverse(acq.e.clone(), &ae.js, und.e.clone(), &ue.js, &hostSc2, cx_at(cx.clone(), tkc(&ts, (ui).checked_add(1i64).expect("revl: Int overflow")).line));
+        let stepA = if isAsync { step_async(&step0) } else { step0.clone() };
+        let stepM = (stepA.revl_slice(0i64, (stepA.revl_length()).checked_sub(1i64).expect("revl: Int overflow"))).revl_concat(", \"mode\": \"shared\"}");
+        let step1 = with_inverse(step0.clone(), &inv);
+        let stepI = if isShared { with_inverse(stepM, &inv) } else { if isAsync { step_async(&step1) } else { step1.clone() } };
+        let step = if isRep { (((stepI.revl_slice(0i64, (stepI.revl_length()).checked_sub(1i64).expect("revl: Int overflow"))).revl_concat(", \"replay\": ")).revl_concat(&repJs)).revl_concat("}") } else { stepI.clone() };
         let nacc = if (acc == "") { step.clone() } else { (acc.revl_concat(", ")).revl_concat(&step) };
-        return cir_body(ts, und.i, end, cx, provs, sc2, hostSc2.clone(), nacc.clone());
+        let sc3 = if isRep { sc2.revl_push(Bind { name: String::from("replay ").revl_concat(&safe), ty: (repN).to_string() }) } else { sc2.clone() };
+        return cir_body(ts, und.i, end, cx, provs, sc3, hostSc2.clone(), nacc.clone());
     }
     if atw(&ts, i, "effect") {
         let isAsync = atw(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), "await");
@@ -32406,7 +32647,7 @@ fn cir_body(ts: Vec<Token>, i: i64, end: i64, cx: CCtx, provs: &[Bind], sc: Vec<
             let wstep0 = (String::from("{\"step\": \"effect\", \"acquire\": ").revl_concat(&ae.js)).revl_concat("}");
             let wstep = if isAsync { step_async(&wstep0) } else { wstep0.clone() };
             let wacc = if (acc == "") { wstep.clone() } else { (acc.revl_concat(", ")).revl_concat(&wstep) };
-            return cir_body(ts, acq.i, end, cx, provs, sc, hostSc, wacc);
+            return cir_body(ts, acq.i, end, cx, provs, sc, hostSc, wacc.clone());
         }
         let und = expr_at(ts.clone(), (acq.i).checked_add(1i64).expect("revl: Int overflow"));
         if is_bad(und.e.clone()) {
@@ -32473,6 +32714,27 @@ fn cir_body(ts: Vec<Token>, i: i64, end: i64, cx: CCtx, provs: &[Bind], sc: Vec<
         let nacc = if (acc == "") { step.clone() } else { (acc.revl_concat(", ")).revl_concat(&step) };
         return cir_body(ts, r.i, end, cx, provs, sc, hostSc, nacc.clone());
     }
+    if (ati(&ts, i, "route") && ati(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), "model")) {
+        let mut rk = (i).checked_add(2i64).expect("revl: Int overflow");
+        while ((rk < end) && (!atk(&ts, rk.clone(), "{"))) {
+            rk = (rk).checked_add(1i64).expect("revl: Int overflow");
+        }
+        if (!atk(&ts, rk.clone(), "{")) {
+            return cir_fail(&ts, i);
+        }
+        let rce = close_brace(&ts, rk.clone());
+        if (rce == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
+            return cir_fail(&ts, i);
+        }
+        return cir_body(ts, rce, end, cx, provs, sc, hostSc, acc);
+    }
+    if ((atw(&ts, i, "handoff") && atk(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), "ident")) && atk(&ts, (i).checked_add(2i64).expect("revl: Int overflow"), ":")) {
+        let hr = type_at(ts.clone(), (i).checked_add(3i64).expect("revl: Int overflow"));
+        if (!hr.ok) {
+            return cir_fail(&ts, i);
+        }
+        return cir_body(ts, hr.i, end, cx, provs, sc, hostSc, acc);
+    }
     if atw(&ts, i, "isolate") {
         let kl = qkey_len(&ts, (i).checked_add(1i64).expect("revl: Int overflow"));
         if ((((atw(&ts, ((i).checked_add(1i64).expect("revl: Int overflow")).checked_add(kl).expect("revl: Int overflow"), "in") && atw(&ts, ((i).checked_add(2i64).expect("revl: Int overflow")).checked_add(kl).expect("revl: Int overflow"), "realm")) && atk(&ts, ((i).checked_add(3i64).expect("revl: Int overflow")).checked_add(kl).expect("revl: Int overflow"), "(")) && atk(&ts, ((i).checked_add(4i64).expect("revl: Int overflow")).checked_add(kl).expect("revl: Int overflow"), "string")) && atk(&ts, ((i).checked_add(5i64).expect("revl: Int overflow")).checked_add(kl).expect("revl: Int overflow"), ")")) {
@@ -32511,9 +32773,24 @@ fn cir_body(ts: Vec<Token>, i: i64, end: i64, cx: CCtx, provs: &[Bind], sc: Vec<
         if (!stg.ok) {
             return cir_fail(&ts, i);
         }
-        let q = cir_sub_quals(&ts, stg.at, String::from(""), String::from(""), String::from(""));
+        let q = cir_sub_quals(&ts, stg.at, String::from(""), String::from(""), String::from(""), 0i64);
         if (!q.ok) {
             return cir_fail(&ts, i);
+        }
+        if (q.rep > 0i64) {
+            if (!starts_with__m2(&head.sub, "{\"kind\": \"name\", \"id\": ")) {
+                return cir_fail(&ts, i);
+            }
+            let srcId = head.sub.revl_slice(24i64, (head.sub.revl_length()).checked_sub(2i64).expect("revl: Int overflow"));
+            let decl = tenv_get(&sc, &(String::from("replay ").revl_concat(&srcId)));
+            let dn = match { let _s = (decl); if _s.starts_with('+') { None } else { _s.parse::<i64>().ok() } } {
+    Some(v) => v,
+    None => (0i64).checked_sub(1i64).expect("revl: Int overflow"),
+    _ => unreachable!(),
+};
+            if ((dn < 1i64) || (q.rep > dn)) {
+                return cir_fail(&ts, i);
+            }
         }
         let pol = if (q.pol == "") { String::from("error") } else { q.pol.clone() };
         if ((((((!atw(&ts, q.at, "undo")) || (!ati(&ts, (q.at).checked_add(1i64).expect("revl: Int overflow"), &name))) || (!atk(&ts, (q.at).checked_add(2i64).expect("revl: Int overflow"), "."))) || (!ati(&ts, (q.at).checked_add(3i64).expect("revl: Int overflow"), "close"))) || (!atk(&ts, (q.at).checked_add(4i64).expect("revl: Int overflow"), "("))) || (!atk(&ts, (q.at).checked_add(5i64).expect("revl: Int overflow"), ")"))) {
@@ -32531,6 +32808,9 @@ fn cir_body(ts: Vec<Token>, i: i64, end: i64, cx: CCtx, provs: &[Bind], sc: Vec<
         if (q.drn != "") {
             acq = (acq.revl_concat(", \"drain\": ")).revl_concat(&q.drn);
         }
+        if (q.rep > 0i64) {
+            acq = ((acq.revl_concat(", \"replay\": {\"count\": ")).revl_concat(&(q.rep).to_string())).revl_concat("}");
+        }
         acq.push_str("}");
         let mut step = (((((((String::from("{\"step\": \"let-effect\", \"subscribe\": true, \"policy\": ").revl_concat(&jstr(&pol))).revl_concat(", \"acquire\": ")).revl_concat(&acq)).revl_concat(", \"undo\": {\"kind\": \"call\", \"target\": {\"kind\": \"name\", \"id\": ")).revl_concat(&jstr(&safe))).revl_concat("}, \"method\": \"close\", \"args\": []}")).revl_concat(", \"bind\": ")).revl_concat(&jstr(&safe));
         if (q.buf != "") {
@@ -32538,6 +32818,9 @@ fn cir_body(ts: Vec<Token>, i: i64, end: i64, cx: CCtx, provs: &[Bind], sc: Vec<
         }
         if (q.drn != "") {
             step = (step.revl_concat(", \"drain\": ")).revl_concat(&q.drn);
+        }
+        if (q.rep > 0i64) {
+            step = ((step.revl_concat(", \"replay\": {\"count\": ")).revl_concat(&(q.rep).to_string())).revl_concat("}");
         }
         step.push_str("}");
         let nacc = if (acc == "") { step.clone() } else { (acc.revl_concat(", ")).revl_concat(&step) };
@@ -32555,7 +32838,7 @@ fn cir_body(ts: Vec<Token>, i: i64, end: i64, cx: CCtx, provs: &[Bind], sc: Vec<
         let item = tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).text;
         let safe = safe_name(item.clone(), &sc, &hostSc);
         let isc = (sc.revl_push(Bind { name: item.clone(), ty: String::from("") })).revl_push(Bind { name: String::from("rename ").revl_concat(&item), ty: safe.clone() });
-        let bodyR = cir_emit_steps(ts.clone(), (subj.at).checked_add(1i64).expect("revl: Int overflow"), (bend).checked_sub(1i64).expect("revl: Int overflow"), cx.clone(), isc.clone(), &hostSc, String::from(""));
+        let bodyR = cir_iter_steps(ts.clone(), (subj.at).checked_add(1i64).expect("revl: Int overflow"), (bend).checked_sub(1i64).expect("revl: Int overflow"), cx.clone(), isc.clone(), &hostSc, String::from(""));
         if (!bodyR.ok) {
             return cir_fail(&ts, i);
         }
@@ -32606,7 +32889,7 @@ fn cir_body(ts: Vec<Token>, i: i64, end: i64, cx: CCtx, provs: &[Bind], sc: Vec<
         }
         let isafe = safe_name(item.clone(), &sc2, &hostSc2);
         let isc = (sc2.revl_push(Bind { name: item.clone(), ty: evn.clone() })).revl_push(Bind { name: String::from("rename ").revl_concat(&item), ty: isafe.clone() });
-        let bodyR = cir_emit_steps(ts.clone(), (j).checked_add(1i64).expect("revl: Int overflow"), (bend).checked_sub(1i64).expect("revl: Int overflow"), cx.clone(), isc.clone(), &hostSc2, String::from(""));
+        let bodyR = cir_iter_steps(ts.clone(), (j).checked_add(1i64).expect("revl: Int overflow"), (bend).checked_sub(1i64).expect("revl: Int overflow"), cx.clone(), isc.clone(), &hostSc2, String::from(""));
         if (!bodyR.ok) {
             return cir_fail(&ts, i);
         }
@@ -32833,6 +33116,7 @@ fn ir_component(ts: Vec<Token>, i: i64, fname: &str, al: std::collections::HashM
     let mut j = (i).checked_add(2i64).expect("revl: Int overflow");
     let mut reqs: Vec<Bind> = vec![];
     let mut provs: Vec<Bind> = vec![];
+    let mut reps: Vec<Bind> = vec![];
     while (atw(&ts, j.clone(), "requires") || atw(&ts, j.clone(), "provides")) {
         let isReq = atw(&ts, j.clone(), "requires");
         let mut k = (j).checked_add(1i64).expect("revl: Int overflow");
@@ -32847,6 +33131,17 @@ fn ir_component(ts: Vec<Token>, i: i64, fname: &str, al: std::collections::HashM
                     provs.push(pair.clone());
                 }
                 k = if rt.ok { rt.i } else { ((k).checked_add(kl).expect("revl: Int overflow")).checked_add(2i64).expect("revl: Int overflow") };
+                if ((((isReq && ati(&ts, k.clone(), "replay")) && atk(&ts, (k).checked_add(1i64).expect("revl: Int overflow"), "(")) && atk(&ts, (k).checked_add(2i64).expect("revl: Int overflow"), "int")) && atk(&ts, (k).checked_add(3i64).expect("revl: Int overflow"), ")")) {
+                    let rn = match { let _s = (tkc(&ts, (k).checked_add(2i64).expect("revl: Int overflow")).text); if _s.starts_with('+') { None } else { _s.parse::<i64>().ok() } } {
+    Some(v) => v,
+    None => (0i64).checked_sub(1i64).expect("revl: Int overflow"),
+    _ => unreachable!(),
+};
+                    if (rn > 0i64) {
+                        reps.push(Bind { name: pair.name.clone(), ty: (rn).to_string() });
+                    }
+                    k = (k).checked_add(4i64).expect("revl: Int overflow");
+                }
             } else {
                 k = (k).checked_add(1i64).expect("revl: Int overflow");
             }
@@ -32874,6 +33169,16 @@ fn ir_component(ts: Vec<Token>, i: i64, fname: &str, al: std::collections::HashM
             js = (js.revl_concat(", \"unlowered\": ")).revl_concat(&jstr("its `intercept` metadata"));
         }
     }
+    if (reps.revl_length() > 0i64) {
+        let mut rj = String::from("");
+        let mut ri = 0i64;
+        while (ri < reps.revl_length()) {
+            let one = ((jstr(&(reps)[(ri) as usize].name).revl_concat(": {\"count\": ")).revl_concat(&(reps)[(ri) as usize].ty)).revl_concat("}");
+            rj = if (rj == "") { one.clone() } else { (rj.revl_concat(", ")).revl_concat(&one) };
+            ri = (ri).checked_add(1i64).expect("revl: Int overflow");
+        }
+        js = ((js.revl_concat(", \"stream_replay\": {")).revl_concat(&rj)).revl_concat("}");
+    }
     if (isoJs != "") {
         js = ((js.revl_concat(", \"isolate\": {")).revl_concat(&isoJs)).revl_concat("}");
     }
@@ -32882,6 +33187,29 @@ fn ir_component(ts: Vec<Token>, i: i64, fname: &str, al: std::collections::HashM
     }
     if (rtRes.ok && (rtRes.js != "")) {
         js = ((js.revl_concat(", \"routes\": {")).revl_concat(&rtRes.js)).revl_concat("}");
+    }
+    let mut hoJs = String::from("");
+    let mut hk = lo.clone();
+    let mut hd = 0i64;
+    while ((hk < hi) && (hoJs == "")) {
+        if atk(&ts, hk.clone(), "{") {
+            hd = (hd).checked_add(1i64).expect("revl: Int overflow");
+        } else {
+            if atk(&ts, hk.clone(), "}") {
+                hd = (hd).checked_sub(1i64).expect("revl: Int overflow");
+            } else {
+                if ((((hd == 0i64) && atw(&ts, hk.clone(), "handoff")) && atk(&ts, (hk).checked_add(1i64).expect("revl: Int overflow"), "ident")) && atk(&ts, (hk).checked_add(2i64).expect("revl: Int overflow"), ":")) {
+                    let ht = type_at(ts.clone(), (hk).checked_add(3i64).expect("revl: Int overflow"));
+                    if ht.ok {
+                        hoJs = (((String::from("{\"key\": ").revl_concat(&jstr(&tkc(&ts, (hk).checked_add(1i64).expect("revl: Int overflow")).text))).revl_concat(", \"type\": ")).revl_concat(&jstr(&ht.ty))).revl_concat("}");
+                    }
+                }
+            }
+        }
+        hk = (hk).checked_add(1i64).expect("revl: Int overflow");
+    }
+    if (bodyRes.ok && (hoJs != "")) {
+        js = (js.revl_concat(", \"handoff\": ")).revl_concat(&hoJs);
     }
     js.push_str("}");
     let bodyV3 = ((bodyRes.ok && iceptRes.ok) && ((str_has(&bodyRes.js, "\"kind\": \"builtin\"") || str_has(&bodyRes.js, "\"kind\": \"adt\"")) || str_has(&bodyRes.js, "\"step\": \"stream-iter\"")));

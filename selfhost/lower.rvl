@@ -27575,10 +27575,26 @@ fn ir_methods(ts: List[Token], i: Int, end: Int, acc: Str, v3: Bool, al: Map[Str
   var isValidated = false
   var retryN = 0
   var caps: List[Str] = []
+  // issue #1912: `witnessed[caps]` / bare `witnessed` is the OTHER bound a
+  // service operation may declare; it leaves `emission` false and rides its own
+  // `witnessed` key (the scope's tokens, [] when bare), after `capabilities`
+  var isWitOp = false
+  var witCaps: List[Str] = []
   while (atw(ts, j, "emission") || atw(ts, j, "async") || atw(ts, j, "idempotent")
-         || atw(ts, j, "commutative")
+         || atw(ts, j, "commutative") || ati(ts, j, "witnessed")
          || ati(ts, j, "validated") || ati(ts, j, "retry")) {
-    if (atw(ts, j, "emission")) {
+    if (ati(ts, j, "witnessed")) {
+      isWitOp = true
+      j += 1
+      if (atk(ts, j, "[")) {
+        var wk = j + 1
+        while (wk < end && !atk(ts, wk, "]")) {
+          if (atk(ts, wk, "ident")) { witCaps = witCaps.push(tkc(ts, wk).text) }
+          wk += 1
+        }
+        j = wk + 1
+      }
+    } else if (atw(ts, j, "emission")) {
       em = true
       j += 1
       if (atk(ts, j, "[")) {
@@ -27658,6 +27674,9 @@ fn ir_methods(ts: List[Token], i: Int, end: Int, acc: Str, v3: Bool, al: Map[Str
   mj = mj.concat(", \"emission\": ").concat(em ? "true" : "false")
   if (scoped) {
     mj = mj.concat(", \"capabilities\": [").concat(ir_caps_json(caps)).concat("]")
+  }
+  if (isWitOp) {
+    mj = mj.concat(", \"witnessed\": [").concat(ir_caps_json(witCaps)).concat("]")
   }
   if (isAsync) { mj = mj.concat(", \"async\": true") }
   // issue #2086: `async`, `commutative`, `idempotent` — the reference's own key
@@ -30564,11 +30583,40 @@ fn cir_guard_stmts(ts: List[Token], lo: Int, hi: Int, cx: CCtx, sc: List[Bind], 
 // absent from the covered timer corpus.
 fn cir_emit_steps(ts: List[Token], lo: Int, hi: Int, cx: CCtx, sc: List[Bind], hostSc: List[Str], acc: Str) -> IrRes {
   if (lo >= hi || atk(ts, lo, "}")) { return mk_irres(true, acc) }
-  if (!atw(ts, lo, "emit")) { return mk_irres(false, "") }
-  let em = cir_emit_step(ts, lo, cx, sc, hostSc)
+  // a timer body's `await emit` lowers through `_lower_emit_step` alone: the
+  // reference stamps no `async` on the inner step, only on the timer itself
+  // (`_timer_body_reaches_async`, read by `timer_reaches_async` at the caller)
+  let ei = atw(ts, lo, "await") && atw(ts, lo + 1, "emit") ? lo + 1 : lo
+  if (!atw(ts, ei, "emit")) { return mk_irres(false, "") }
+  let em = cir_emit_step(ts, ei, cx, sc, hostSc)
   if (!em.ok) { return mk_irres(false, "") }
   let nacc = acc == "" ? em.js : acc.concat(", ").concat(em.js)
   return cir_emit_steps(ts, em.i, hi, cx, sc, hostSc, nacc)
+}
+
+// The body of an `every <x> in <sub>` / `on <Event> as <x>` handler
+// (`_lower_stream_iter_step`): a `fail` lowers in the pure stratum, and an
+// `emit` step spelled `await emit` carries `"async": true`, the key
+// `_admit_emit_async` stamps on each inner step of an iteration.
+fn cir_iter_steps(ts: List[Token], lo: Int, hi: Int, cx: CCtx, sc: List[Bind], hostSc: List[Str], acc: Str) -> IrRes {
+  if (lo >= hi || atk(ts, lo, "}")) { return mk_irres(true, acc) }
+  if (atw(ts, lo, "fail")) {
+    let r = expr_at(ts, lo + 1)
+    if (is_bad(r.e)) { return mk_irres(false, "") }
+    let m = cir_expr(r.e, sc, hostSc, cx_at(cx, tkc(ts, lo + 1).line))
+    if (!m.ok) { return mk_irres(false, "") }
+    let step = "{\"step\": \"fail\", \"message\": ".concat(m.js).concat("}")
+    let nacc = acc == "" ? step : acc.concat(", ").concat(step)
+    return cir_iter_steps(ts, r.i, hi, cx, sc, hostSc, nacc)
+  }
+  let isAsync = atw(ts, lo, "await") && atw(ts, lo + 1, "emit")
+  let ei = isAsync ? lo + 1 : lo
+  if (!atw(ts, ei, "emit")) { return mk_irres(false, "") }
+  let em = cir_emit_step(ts, ei, cx, sc, hostSc)
+  if (!em.ok) { return mk_irres(false, "") }
+  let js = isAsync ? step_async(em.js) : em.js
+  let nacc = acc == "" ? js : acc.concat(", ").concat(js)
+  return cir_iter_steps(ts, em.i, hi, cx, sc, hostSc, nacc)
 }
 
 // One `emit <expr> [compensate <expr>]` step.
@@ -30594,6 +30642,21 @@ fn cir_emit_step(ts: List[Token], lo: Int, cx: CCtx, sc: List[Bind], hostSc: Lis
       step = step.concat(", \"compensate_captures\": [").concat(caps.js).concat("]")
     }
     nx = cmp.i
+  }
+  // `emit <call> with <a>` (item 246, `_lower_emit_approval`): the edge names
+  // the capability the approval value's `Approval[C]` type was minted for,
+  // written after `compensate` as the reference sets `step["approval"]`. Only
+  // a plain name bound at an `Approval[C]` type is read; anything else refuses.
+  if (atw(ts, nx, "with") && atk(ts, nx + 1, "ident")) {
+    let an = tkc(ts, nx + 1).text
+    let aty = tenv_get(sc, an)
+    if (!starts_with(aty, "Approval[") || aty.slice(aty.length() - 1, aty.length()) != "]") { return { ok: false, js: "", i: lo } }
+    let ae = cir_expr(Var(an), sc, hostSc, cx_at(cx, tkc(ts, nx + 1).line))
+    if (!ae.ok) { return { ok: false, js: "", i: lo } }
+    let capW = aty.slice(9, aty.length() - 1)
+    step = step.concat(", \"approval\": {\"capability\": ").concat(jstr(capW))
+      .concat(", \"expr\": ").concat(ae.js).concat("}")
+    nx = nx + 2
   }
   return { ok: true, js: step.concat("}"), i: nx }
 }
@@ -30830,9 +30893,28 @@ fn cir_method_stmts(ts: List[Token], lo: Int, hi: Int, cx: CCtx, sc: List[Bind],
     // teardown accumulator can follow; the reference has no such form.
     if (atw(ts, lo, "var")) { return cir_fail_why(ts, lo, "a `var` binding of an effect bracket") }
     let name = tkc(ts, lo + 1).text
-    // a spawn inside a provide method is a per-INVOCATION child, which is not
-    // the activation-scoped acquisition `cir_spawn` builds; it keeps refusing.
-    if (atw(ts, lo + 4, "spawn")) { return cir_fail_why(ts, lo, "a per-invocation `spawn` handle") }
+    // a spawn inside a provide method is a per-INVOCATION child: the reference
+    // lowers it through the same `spawn` node and `asserted` inverse the
+    // activation body's instance acquisition carries (`_lower_spawn`). Its step
+    // is built as `{"step", "bind", "acquire", "undo"}` — `bind` SECOND
+    // (lower.py's method-spawn arm), unlike the non-spawn method bracket below,
+    // whose `_lower_effect_step` appends `bind` last (issue #2092)
+    if (atw(ts, lo + 4, "spawn")) {
+      let sp = cir_spawn(ts, lo + 4, sc, hostSc, cx_at(cx, tkc(ts, lo + 4).line))
+      if (!sp.ok) { return cir_fail_why(ts, lo, "a per-invocation `spawn` head") }
+      if (!atw(ts, sp.i, "undo")) { return cir_fail_why(ts, lo, "a `spawn` without `undo`") }
+      let ssc = sc.push({ name: name, ty: instance_ty(sp.comp) })
+      let sund = expr_at(ts, sp.i + 1)
+      if (is_bad(sund.e)) { return cir_fail_why(ts, lo, "a `spawn` undo expression") }
+      let sue = cir_expr(sund.e, ssc, hostSc, cx_at(cx, tkc(ts, sp.i + 1).line))
+      if (!sue.ok) { return cir_fail_why(ts, lo, "a `spawn` undo expression outside the producer's expression surface") }
+      let sstep = with_inverse("{\"step\": \"let-effect\", \"bind\": ".concat(jstr(name))
+        .concat(", \"acquire\": ").concat(sp.js)
+        .concat(", \"undo\": ").concat(sue.js).concat("}"),
+        "asserted")
+      let snacc = acc == "" ? sstep : acc.concat(", ").concat(sstep)
+      return cir_method_stmts(ts, sund.i, hi, cx, ssc, hostSc, snacc, top)
+    }
     let acq = expr_at(ts, lo + 4)
     if (is_bad(acq.e)) { return cir_fail_why(ts, lo, "an `effect` bracket's acquisition") }
     let ae = cir_expr(acq.e, sc, hostSc, cx_at(cx, tkc(ts, lo + 4).line))
@@ -30899,6 +30981,23 @@ fn cir_method_stmts(ts: List[Token], lo: Int, hi: Int, cx: CCtx, sc: List[Bind],
     let r = expr_at(ts, lo + 2)
     if (is_bad(r.e) || r.i <= lo + 2) { return cir_fail_why(ts, lo, "an assignment value") }
     let ve = cir_expr(r.e, sc, hostSc, cx_at(cx, tkc(ts, lo + 2).line))
+    if (!ve.ok) { return cir_fail_why(ts, lo, "an assignment value outside the producer's expression surface") }
+    let step = "{\"step\": \"assign\", \"name\": ".concat(jstr(cir_safe_of(sc, name)))
+      .concat(", \"value\": ").concat(ve.js).concat("}")
+    let nacc = acc == "" ? step : acc.concat(", ").concat(step)
+    return cir_method_stmts(ts, r.i, hi, cx, sc, hostSc, nacc, top)
+  }
+  // `<name> op= <expr>` (issue #721): the reference's `_do_assign` desugars the
+  // compound spelling to `<name> = <name> op <expr>` before lowering, so the IR
+  // is the one `assign` step either way and the value is the composed `bin`.
+  if (atk(ts, lo, "ident") && is_compound_op(ts, tkc(ts, lo + 1).kind)
+      && atk(ts, lo + 2, "=")) {
+    let name = tkc(ts, lo).text
+    if (!scope_has(sc, name)) { return cir_fail_why(ts, lo, "a reassignment of a name the method did not declare") }
+    let r = expr_at(ts, lo + 3)
+    if (is_bad(r.e) || r.i <= lo + 3) { return cir_fail_why(ts, lo, "an assignment value") }
+    let binE = Bin({ op: tkc(ts, lo + 1).text, l: Var(name), r: r.e, paren: false })
+    let ve = cir_expr(binE, sc, hostSc, cx_at(cx, tkc(ts, lo + 3).line))
     if (!ve.ok) { return cir_fail_why(ts, lo, "an assignment value outside the producer's expression surface") }
     let step = "{\"step\": \"assign\", \"name\": ".concat(jstr(cir_safe_of(sc, name)))
       .concat(", \"value\": ").concat(ve.js).concat("}")
@@ -31354,7 +31453,7 @@ fn safe_name(n: Str, sc: List[Bind], hostSc: List[Str]) -> Str {
 // --------------------------------------------------------------- subscribe
 
 type SubR = { sub: Str, at: Int, ok: Bool }
-type SubQ = { pol: Str, buf: Str, drn: Str, at: Int, ok: Bool }
+type SubQ = { pol: Str, buf: Str, drn: Str, rep: Int, at: Int, ok: Bool }
 
 // One `subscribe` head source, or one fan-in operand: a bare stream name (a
 // bound stream, or a required `Stream[T]`) or a nested `merge`.
@@ -31426,11 +31525,18 @@ fn cir_sub_stages(ts: List[Token], k: Int, sc: List[Bind], hostSc: List[Str],
 // src/revl/parser.py:7045). `drain` is a duration, normalized to ms.
 fn at_sub_qual(ts: List[Token], i: Int) -> Bool {
   return ati(ts, i, "policy") || ati(ts, i, "buffer") || ati(ts, i, "drain")
+    || (ati(ts, i, "replay") && atk(ts, i + 1, "("))
 }
 
-fn cir_sub_quals(ts: List[Token], k: Int, pol: Str, buf: Str, drn: Str) -> SubQ {
-  if (!at_sub_qual(ts, k)) { return { pol: pol, buf: buf, drn: drn, at: k, ok: true } }
-  let bad = { pol: "", buf: "", drn: "", at: k, ok: false }
+// `rep` is the consumer's last-n `replay(<n>)` request (item 130 §4.5), kept as
+// the parsed count (0 = none, and n >= 1 is required, so 0 is unambiguous); the
+// durable `replay(from: …)` cursor form is not read here and refuses. Whether a
+// provider declared enough backlog is the caller's check. An Int, not the
+// count's text: the rust emitter moves a Str method receiver, and a field read
+// twice (E0382) must stay a Copy.
+fn cir_sub_quals(ts: List[Token], k: Int, pol: Str, buf: Str, drn: Str, rep: Int) -> SubQ {
+  if (!at_sub_qual(ts, k)) { return { pol: pol, buf: buf, drn: drn, rep: rep, at: k, ok: true } }
+  let bad = { pol: "", buf: "", drn: "", rep: 0, at: k, ok: false }
   let w = tkc(ts, k).text
   if (w == "policy") {
     if (pol != "" || !atk(ts, k + 1, "ident")) { return bad }
@@ -31438,16 +31544,22 @@ fn cir_sub_quals(ts: List[Token], k: Int, pol: Str, buf: Str, drn: Str) -> SubQ 
     if (!(p == "error" || p == "drop_newest" || p == "drop_oldest" || p == "block")) {
       return bad
     }
-    return cir_sub_quals(ts, k + 2, p, buf, drn)
+    return cir_sub_quals(ts, k + 2, p, buf, drn, rep)
   }
   if (w == "buffer") {
     if (buf != "" || !atk(ts, k + 1, "int")) { return bad }
-    return cir_sub_quals(ts, k + 2, pol, tkc(ts, k + 1).text, drn)
+    return cir_sub_quals(ts, k + 2, pol, tkc(ts, k + 1).text, drn, rep)
+  }
+  if (w == "replay") {
+    if (rep != 0 || !atk(ts, k + 2, "int") || !atk(ts, k + 3, ")")) { return bad }
+    let n = match tkc(ts, k + 2).text.to_int() { Some(v) => v, None => 0 - 1 }
+    if (n < 1) { return bad }
+    return cir_sub_quals(ts, k + 4, pol, buf, drn, n)
   }
   if (drn != "" || !atk(ts, k + 1, "int") || !atk(ts, k + 2, "ident")) { return bad }
   let d = duration_ms_str(tkc(ts, k + 1).text, tkc(ts, k + 2).text)
   if (d == "") { return bad }
-  return cir_sub_quals(ts, k + 3, pol, buf, d)
+  return cir_sub_quals(ts, k + 3, pol, buf, d, rep)
 }
 
 // ------------------------------------------------------------- event contract
@@ -31542,8 +31654,11 @@ fn timer_reaches_async(ts: List[Token], lo: Int, hi: Int, cx: CCtx) -> Bool {
 // into, so an async op reached only from a compensation still colours.
 fn timer_scan_req(ts: List[Token], lo: Int, hi: Int, cx: CCtx) -> Bool {
   if (lo >= hi || atk(ts, lo, "}")) { return false }
-  if (!atw(ts, lo, "emit")) { return false }
-  let r = expr_at(ts, lo + 1)
+  // `await emit` is the same emit step: the marker colours nothing here, the
+  // reached operation does
+  let ei = atw(ts, lo, "await") && atw(ts, lo + 1, "emit") ? lo + 1 : lo
+  if (!atw(ts, ei, "emit")) { return false }
+  let r = expr_at(ts, ei + 1)
   if (is_bad(r.e)) { return false }
   if (timer_expr_req(r.e, cx)) { return true }
   var nx = r.i
@@ -31635,8 +31750,9 @@ fn timer_expr_req(e: Expr, cx: CCtx) -> Bool {
 fn timer_scan_calls(ts: List[Token], lo: Int, hi: Int,
                     sl: Map[Str, List[Int]], acc: List[Str]) -> List[Str] {
   if (lo >= hi || atk(ts, lo, "}")) { return acc }
-  if (!atw(ts, lo, "emit")) { return acc }
-  let r = expr_at(ts, lo + 1)
+  let ei = atw(ts, lo, "await") && atw(ts, lo + 1, "emit") ? lo + 1 : lo
+  if (!atw(ts, ei, "emit")) { return acc }
+  let r = expr_at(ts, ei + 1)
   if (is_bad(r.e)) { return acc }
   var acc2 = acalls_in(r.e, sl, acc)
   var nx = r.i
@@ -31719,6 +31835,98 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, pend, end, cx, provs, sc, hostSc, nacc)
   }
+  // `let <a> = await approval[<C>] { <fields> }` (item 246, `_lower_let_approval`):
+  // the `approval` step binds `a` at type `Approval[C]`, its capability the
+  // bracketed token spelled as written, and each field value lowered in order
+  if (atw(ts, i, "let") && atk(ts, i + 2, "=") && atw(ts, i + 3, "await")
+      && ati(ts, i + 4, "approval") && atk(ts, i + 5, "[")) {
+    let name = tkc(ts, i + 1).text
+    var k = i + 6
+    var capA = ""
+    while (k < end && !atk(ts, k, "]")) {
+      capA = capA.concat(tkc(ts, k).text)
+      k += 1
+    }
+    if (capA == "" || !atk(ts, k, "]") || !atk(ts, k + 1, "{")) { return cir_fail(ts, i) }
+    let fr = expr_at(ts, k + 1)
+    if (is_bad(fr.e)) { return cir_fail(ts, i) }
+    let afs = match fr.e { Rec(rc) => rc.fields, _ => [], }
+    var fj = ""
+    var fi = 0
+    while (fi < afs.length()) {
+      let fv = cir_expr(afs[fi].value, sc, hostSc, cx_at(cx, tkc(ts, k + 1).line))
+      if (!fv.ok) { return cir_fail(ts, i) }
+      let one = "[".concat(jstr(afs[fi].name)).concat(", ").concat(fv.js).concat("]")
+      fj = fj == "" ? one : fj.concat(", ").concat(one)
+      fi += 1
+    }
+    let safe = safe_name(name, sc, hostSc)
+    let sc2 = cir_bind_scope(sc, name, "Approval[".concat(capA).concat("]"), safe)
+    let step = "{\"step\": \"approval\", \"bind\": ".concat(jstr(safe))
+      .concat(", \"capability\": ").concat(jstr(capA))
+      .concat(", \"fields\": [").concat(fj).concat("]}")
+    let nacc = acc == "" ? step : acc.concat(", ").concat(step)
+    return cir_body(ts, fr.i, end, cx, provs, sc2, hostSc, nacc)
+  }
+  // `let <l> = effect lease <cap> [ttl <d>] [uses <n>] undo <l>.revoke()`
+  // (item 294, `_lower_lease_step`): a `let-effect` whose acquire is the
+  // reserved `lease-acquire` node and whose undo is the own-handle
+  // `lease-revoke`. Read at the token level, as the spawn head below is. A
+  // capability with more than one parameter, or a parameter value holding a
+  // quote, keeps refusing (its canonical spelling is not rebuilt here).
+  if (atw(ts, i, "let") && atk(ts, i + 2, "=") && atw(ts, i + 3, "effect")
+      && at_word(ts, i + 4, "lease") && atk(ts, i + 5, "ident")) {
+    let name = tkc(ts, i + 1).text
+    let ln = tkc(ts, i + 4).line
+    let root = tkc(ts, i + 5).text
+    var k = i + 6
+    var cap = root
+    while (atk(ts, k, ".") && atk(ts, k + 1, "ident")) {
+      cap = cap.concat(".").concat(tkc(ts, k + 1).text)
+      k += 2
+    }
+    if (atk(ts, k, "(")) {
+      if (!(atk(ts, k + 1, "ident") && atk(ts, k + 2, "=") && atk(ts, k + 3, "string")
+            && atk(ts, k + 4, ")"))) { return cir_fail(ts, i) }
+      if (str_has(tkc(ts, k + 3).text, "\"")) { return cir_fail(ts, i) }
+      cap = cap.concat("(").concat(tkc(ts, k + 1).text).concat("=\"")
+        .concat(tkc(ts, k + 3).text).concat("\")")
+      k += 5
+    }
+    var ttl = "null"
+    var uses = "null"
+    var go = true
+    while (go) {
+      if (ati(ts, k, "ttl") && ttl == "null" && atk(ts, k + 1, "int") && atk(ts, k + 2, "ident")) {
+        let d = duration_ms_str(tkc(ts, k + 1).text, tkc(ts, k + 2).text)
+        if (d == "") { return cir_fail(ts, i) }
+        ttl = d
+        k += 3
+      } else if (ati(ts, k, "uses") && uses == "null" && atk(ts, k + 1, "int")) {
+        uses = tkc(ts, k + 1).text
+        k += 2
+      } else { go = false }
+    }
+    if (ttl == "null" && uses == "null") { return cir_fail(ts, i) }
+    if (!(atw(ts, k, "undo") && atk(ts, k + 1, "ident") && tkc(ts, k + 1).text == name
+          && atk(ts, k + 2, ".") && ati(ts, k + 3, "revoke") && atk(ts, k + 4, "(")
+          && atk(ts, k + 5, ")"))) { return cir_fail(ts, i) }
+    let safe = safe_name(name, sc, hostSc)
+    let sc2 = cir_bind_scope(sc, name, "Lease", safe)
+    // item 442: a lease whose capability root names a `requires` key records it
+    let keyJs = contains(cx.reqs, root) ? ", \"key\": ".concat(jstr(root)) : ""
+    let lb = "\"capability\": ".concat(jstr(cap)).concat(", \"ttlMs\": ").concat(ttl)
+      .concat(", \"uses\": ").concat(uses)
+    let lnS = ln.to_str()
+    let step = "{\"step\": \"let-effect\", \"bind\": ".concat(jstr(safe))
+      .concat(", \"lease\": {").concat(lb).concat(keyJs)
+      .concat("}, \"acquire\": {\"kind\": \"lease-acquire\", ").concat(lb)
+      .concat(", \"line\": ").concat(lnS).concat(keyJs)
+      .concat("}, \"undo\": {\"kind\": \"lease-revoke\", \"handle\": ").concat(jstr(safe))
+      .concat(", \"line\": ").concat(lnS).concat("}}")
+    let nacc = acc == "" ? step : acc.concat(", ").concat(step)
+    return cir_body(ts, k + 6, end, cx, provs, sc2, hostSc, nacc)
+  }
   // `let <h> = effect spawn <Comp> [with { … }] undo <h>.dispose()` — an
   // INSTANCE acquisition (docs/design-v2-instances.md). parser.rvl has no
   // spawn production, so the head is read at the token level here exactly as
@@ -31750,23 +31958,32 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, und.i, end, cx, provs, sc2, hostSc, nacc)
   }
-  if (atw(ts, i, "let") && atk(ts, i + 2, "=") && atw(ts, i + 3, "effect")) {
+  if (atw(ts, i, "let") && atk(ts, i + 2, "=")
+      && (atw(ts, i + 3, "effect") || (atw(ts, i + 3, "verified") && atw(ts, i + 4, "effect")))) {
     let name = tkc(ts, i + 1).text
+    // `let x = verified effect …`: the reference's `verified` flag, written
+    // after `bind` and `setup`; the marker shifts the statement by one token
+    let isVer = atw(ts, i + 3, "verified")
+    let eff = isVer ? i + 4 : i + 3
+    // `effect shared <acq>` (item 308): the ownership mode, carried on the step
+    // as `mode` after `async`; the word shifts the acquisition by one token
+    let isShared = at_word(ts, eff + 1, "shared") && atk(ts, eff + 2, "ident")
+    let e0 = isShared ? eff + 1 : eff
     // `let x = effect await <acq> undo <undo>`: the `await` marker sits between
     // `effect` and the acquisition and colours the STEP, not the expression.
     // The effect BLOCK form below is never spelled with one (`effect await {`
     // is not a surface), so the marker only shifts the plain acquisition.
-    let isAsync = atw(ts, i + 4, "await")
-    let aq0 = isAsync ? i + 5 : i + 4
+    let isAsync = atw(ts, e0 + 1, "await")
+    let aq0 = isAsync ? e0 + 2 : e0 + 1
     // `effect await spawn …` is not a surface, and the plain spelling was
     // handled above, so any `spawn` still reaching here keeps refusing.
     if (atw(ts, aq0, "spawn")) { return cir_fail(ts, i) }
     // the effect BLOCK form: pure setup runs before the acquisition, and the
     // acquisition is the block's tail expression
-    if (!isAsync && atk(ts, i + 4, "{")) {
-      let bend = close_brace(ts, i + 4)
+    if (!isAsync && atk(ts, e0 + 1, "{")) {
+      let bend = close_brace(ts, e0 + 1)
       if (bend == 0 - 1) { return cir_fail(ts, i) }
-      let blk = cir_effect_block(ts, i + 5, bend - 1, cx, sc, hostSc)
+      let blk = cir_effect_block(ts, e0 + 2, bend - 1, cx, sc, hostSc)
       if (!blk.ok) { return cir_fail(ts, i) }
       // typed by the tail acquisition over the OUTER scope: the reference
       // infers it after dropping the block's setup-let types (issue #2198)
@@ -31801,25 +32018,63 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (is_bad(acq.e)) { return cir_fail(ts, i) }
     let ae = cir_expr(acq.e, sc, hostSc, cx_at(cx, tkc(ts, aq0).line))
     if (!ae.ok) { return cir_fail(ts, i) }
-    if (!atw(ts, acq.i, "undo")) { return cir_fail(ts, i) }
     let safe = safe_name(name, sc, hostSc)
     let sc2 = cir_bind_scope(sc, name, value_ty(acq.e, cenv_ir(cx, sc)), safe)
+    // `replay(<n>)` on a stream source (item 130 §4.5, `_lower_replay_decl`):
+    // the provider's last-n declaration, written on the acquire node and last
+    // on the step. Only `Stream.source` holds a backlog; any other acquisition,
+    // and the durable `replay(from: …)` spelling, keep refusing here.
+    let isRep = ati(ts, acq.i, "replay") && atk(ts, acq.i + 1, "(")
+      && atk(ts, acq.i + 2, "int") && atk(ts, acq.i + 3, ")")
+    if (isRep && !str_has(ae.js, "\"fn\": \"Stream.source\"")) { return cir_fail(ts, i) }
+    let ui = isRep ? acq.i + 4 : acq.i
+    let repN = isRep ? match tkc(ts, acq.i + 2).text.to_int() { Some(v) => v, None => 0 - 1 } : 0 - 1
+    if (isRep && repN < 0) { return cir_fail(ts, i) }
+    let repJs = isRep ? "{\"count\": ".concat(repN.to_str()).concat("}") : ""
+    // a bound WITNESSED acquisition (`_lower_effect_step`'s witnessed arm): no
+    // site `undo`, so the step is `step, acquire, bind` and the extern's
+    // declared inverse is registered by the accumulator, not the site
+    if (!atw(ts, ui, "undo")) {
+      if (isRep || !is_witnessed_acq(acq.e, cx)) { return cir_fail(ts, i) }
+      let wstep00 = "{\"step\": \"let-effect\", \"acquire\": ".concat(ae.js)
+        .concat(", \"bind\": ").concat(jstr(safe)).concat("}")
+      // `verified` is written after `bind` and before `async`, as the
+      // reference sets it after the step is built and before `_admit_effect_async`
+      let wstep0 = isVer ? wstep00.slice(0, wstep00.length() - 1).concat(", \"verified\": true}") : wstep00
+      let wstep = isAsync ? step_async(wstep0) : wstep0
+      let wacc = acc == "" ? wstep : acc.concat(", ").concat(wstep)
+      return cir_body(ts, acq.i, end, cx, provs, sc2, hostSc, wacc)
+    }
     // host provenance (the reference's `env.host_locals`): a bind whose
     // acquisition lowered to a host node keeps the host verb surface, so every
     // later `name.<verb>(…)` is a `call` and not a stdlib builtin.
     let hostSc2 = starts_with(ae.js, "{\"kind\": \"host\"")
       ? hostSc.push(name) : hostSc
-    let und = expr_at(ts, acq.i + 1)
+    let und = expr_at(ts, ui + 1)
     if (is_bad(und.e)) { return cir_fail(ts, i) }
-    let ue = cir_expr(und.e, sc2, hostSc2, cx_at(cx, tkc(ts, acq.i + 1).line))
+    let ue = cir_expr(und.e, sc2, hostSc2, cx_at(cx, tkc(ts, ui + 1).line))
     if (!ue.ok) { return cir_fail(ts, i) }
-    let step0 = "{\"step\": \"let-effect\", \"acquire\": ".concat(ae.js)
+    // the reference writes the replay declaration onto the acquire node as its
+    // last key after the step is built, so it rides in the step's `acquire`
+    let aeR = isRep ? ae.js.slice(0, ae.js.length() - 1).concat(", \"replay\": ").concat(repJs).concat("}") : ae.js
+    let step0 = "{\"step\": \"let-effect\", \"acquire\": ".concat(aeR)
       .concat(", \"undo\": ").concat(ue.js).concat(", \"bind\": ").concat(jstr(safe)).concat("}")
-    let step1 = with_inverse(step0, site_effect_inverse(acq.e, ae.js, und.e, ue.js,
-      hostSc2, cx_at(cx, tkc(ts, acq.i + 1).line)))
-    let step = isAsync ? step_async(step1) : step1
+    let inv = site_effect_inverse(acq.e, ae.js, und.e, ue.js,
+      hostSc2, cx_at(cx, tkc(ts, ui + 1).line))
+    // the reference writes `mode` after `async` and before `inverse`; an owned
+    // acquisition carries no `mode` and keeps its existing key order
+    let stepA = isAsync ? step_async(step0) : step0
+    let stepM = stepA.slice(0, stepA.length() - 1).concat(", \"mode\": \"shared\"}")
+    let step1 = with_inverse(step0, inv)
+    let stepI = isShared ? with_inverse(stepM, inv) : (isAsync ? step_async(step1) : step1)
+    // the provider's replay declaration is the step's LAST key (set after
+    // `_site_effect_inverse`), present only when declared
+    let step = isRep ? stepI.slice(0, stepI.length() - 1).concat(", \"replay\": ").concat(repJs).concat("}") : stepI
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
-    return cir_body(ts, und.i, end, cx, provs, sc2, hostSc2, nacc)
+    // the declared backlog, in scope as `replay <safe>`, is what a later
+    // `subscribe <safe> replay(<n>)` is admitted against (`env.replay_sources`)
+    let sc3 = isRep ? sc2.push({ name: "replay ".concat(safe), ty: repN.to_str() }) : sc2
+    return cir_body(ts, und.i, end, cx, provs, sc3, hostSc2, nacc)
   }
   if (atw(ts, i, "effect")) {
     let isAsync = atw(ts, i + 1, "await")
@@ -31901,6 +32156,25 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
   // structurally. The multi-realm ROUTING spelling (`in realms(...)`, item 162)
   // used to keep refusing here — issue #2086 — which dropped the whole `Router`
   // body (and, with it, the `provide` step) on every routed document.
+  // `handoff <key>: <Type>` (roadmap item 53) is a prelude declaration too: the
+  // reference records it on the component as `handoff` and emits no body step;
+  // `ir_handoff` writes that key, so the walk steps over the declaration here
+  // `route model on <action> { … }` (item 512) is a prelude PERMISSION checked
+  // at admission: the reference `continue`s past it and contributes no IR, so
+  // the walk steps over the block structurally
+  if (ati(ts, i, "route") && ati(ts, i + 1, "model")) {
+    var rk = i + 2
+    while (rk < end && !atk(ts, rk, "{")) { rk += 1 }
+    if (!atk(ts, rk, "{")) { return cir_fail(ts, i) }
+    let rce = close_brace(ts, rk)
+    if (rce == 0 - 1) { return cir_fail(ts, i) }
+    return cir_body(ts, rce, end, cx, provs, sc, hostSc, acc)
+  }
+  if (atw(ts, i, "handoff") && atk(ts, i + 1, "ident") && atk(ts, i + 2, ":")) {
+    let hr = type_at(ts, i + 3)
+    if (!hr.ok) { return cir_fail(ts, i) }
+    return cir_body(ts, hr.i, end, cx, provs, sc, hostSc, acc)
+  }
   if (atw(ts, i, "isolate")) {
     let kl = qkey_len(ts, i + 1)
     if (atw(ts, i + 1 + kl, "in") && atw(ts, i + 2 + kl, "realm")
@@ -31937,8 +32211,19 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (!head.ok) { return cir_fail(ts, i) }
     let stg = cir_sub_stages(ts, head.at, sc, hostSc, cx, "")
     if (!stg.ok) { return cir_fail(ts, i) }
-    let q = cir_sub_quals(ts, stg.at, "", "", "")
+    let q = cir_sub_quals(ts, stg.at, "", "", "", 0)
     if (!q.ok) { return cir_fail(ts, i) }
+    // a consumer `replay(<n>)` (`_admit_replay`) is admitted only against the
+    // provider's own last-n declaration on a bound source, recorded in scope as
+    // `replay <safe>` by the source's `let-effect`; a fan-in, a required stream
+    // or a request past the declared backlog keeps refusing (fail-closed)
+    if (q.rep > 0) {
+      if (!starts_with(head.sub, "{\"kind\": \"name\", \"id\": ")) { return cir_fail(ts, i) }
+      let srcId = head.sub.slice(24, head.sub.length() - 2)
+      let decl = tenv_get(sc, "replay ".concat(srcId))
+      let dn = match decl.to_int() { Some(v) => v, None => 0 - 1 }
+      if (dn < 1 || q.rep > dn) { return cir_fail(ts, i) }
+    }
     let pol = q.pol == "" ? "error" : q.pol
     // The `undo` is required by the surface (rule 3.2) and is read
     // STRUCTURALLY: the reference shape-checks the lowered expression against
@@ -31957,6 +32242,9 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (stg.sub != "") { acq = acq.concat(", \"stages\": [").concat(stg.sub).concat("]") }
     if (q.buf != "") { acq = acq.concat(", \"buffer\": ").concat(q.buf) }
     if (q.drn != "") { acq = acq.concat(", \"drain\": ").concat(q.drn) }
+    // the admitted request, after `drain` on the acquire node as the reference
+    // writes `acquire["replay"]`, and repeated as the step's last key
+    if (q.rep > 0) { acq = acq.concat(", \"replay\": {\"count\": ").concat(q.rep.to_str()).concat("}") }
     acq = acq.concat("}")
     var step = "{\"step\": \"let-effect\", \"subscribe\": true, \"policy\": "
       .concat(jstr(pol)).concat(", \"acquire\": ").concat(acq)
@@ -31965,6 +32253,7 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
       .concat(", \"bind\": ").concat(jstr(safe))
     if (q.buf != "") { step = step.concat(", \"buffer\": ").concat(q.buf) }
     if (q.drn != "") { step = step.concat(", \"drain\": ").concat(q.drn) }
+    if (q.rep > 0) { step = step.concat(", \"replay\": {\"count\": ").concat(q.rep.to_str()).concat("}") }
     step = step.concat("}")
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, q.at + 6, end, cx, provs, sc2, hostSc.push(name), nacc)
@@ -31981,7 +32270,7 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     let safe = safe_name(item, sc, hostSc)
     let isc = sc.push({ name: item, ty: "" })
       .push({ name: "rename ".concat(item), ty: safe })
-    let bodyR = cir_emit_steps(ts, subj.at + 1, bend - 1, cx, isc, hostSc, "")
+    let bodyR = cir_iter_steps(ts, subj.at + 1, bend - 1, cx, isc, hostSc, "")
     if (!bodyR.ok) { return cir_fail(ts, i) }
     let step = "{\"step\": \"stream-iter\", \"bind\": ".concat(jstr(safe))
       .concat(", \"subject\": ").concat(subj.sub)
@@ -32045,7 +32334,7 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     // there and here (issue #2198)
     let isc = sc2.push({ name: item, ty: evn })
       .push({ name: "rename ".concat(item), ty: isafe })
-    let bodyR = cir_emit_steps(ts, j + 1, bend - 1, cx, isc, hostSc2, "")
+    let bodyR = cir_iter_steps(ts, j + 1, bend - 1, cx, isc, hostSc2, "")
     if (!bodyR.ok) { return cir_fail(ts, i) }
     let step = pre.concat("{\"step\": \"stream-iter\", \"bind\": ").concat(jstr(isafe))
       .concat(", \"subject\": ").concat(subjJs)
@@ -32272,6 +32561,10 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
   var j = i + 2
   var reqs: List[Bind] = []
   var provs: List[Bind] = []
+  // item 130 §6c: `requires <k>: Stream[T] replay(<n>)`, the provider-side
+  // last-n declaration a required stream states (`_lower_required_replay_decls`),
+  // as key -> count text; the reference writes it under `stream_replay`
+  var reps: List[Bind] = []
   while (atw(ts, j, "requires") || atw(ts, j, "provides")) {
     let isReq = atw(ts, j, "requires")
     var k = j + 1
@@ -32292,6 +32585,12 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
                      ty: rt.ok ? rt.ty : tkc(ts, k + kl + 1).text }
         if (isReq) { reqs = reqs.push(pair) } else { provs = provs.push(pair) }
         k = rt.ok ? rt.i : k + kl + 2
+        if (isReq && ati(ts, k, "replay") && atk(ts, k + 1, "(")
+            && atk(ts, k + 2, "int") && atk(ts, k + 3, ")")) {
+          let rn = match tkc(ts, k + 2).text.to_int() { Some(v) => v, None => 0 - 1 }
+          if (rn > 0) { reps = reps.push({ name: pair.name, ty: rn.to_str() }) }
+          k = k + 4
+        }
       } else { k += 1 }
     }
     j = k
@@ -32339,6 +32638,19 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
   } else {
     if (!iceptRes.ok) { js = js.concat(", \"unlowered\": ").concat(jstr("its `intercept` metadata")) }
   }
+  // item 130 §4.5/§6c: the required streams' replay declarations, after
+  // `body` (and the reference's `carry`) and before the realm prelude, keyed by
+  // the require key as `requires` is; absent unless one is declared
+  if (reps.length() > 0) {
+    var rj = ""
+    var ri = 0
+    while (ri < reps.length()) {
+      let one = jstr(reps[ri].name).concat(": {\"count\": ").concat(reps[ri].ty).concat("}")
+      rj = rj == "" ? one : rj.concat(", ").concat(one)
+      ri += 1
+    }
+    js = js.concat(", \"stream_replay\": {").concat(rj).concat("}")
+  }
   // the realm-placement prelude, in the reference's key order (after `body`):
   // `isolate` then `intercept` (`src/revl/lower.py::_lower_component`).
   if (isoJs != "") { js = js.concat(", \"isolate\": {").concat(isoJs).concat("}") }
@@ -32349,6 +32661,27 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
   if (rtRes.ok && rtRes.js != "") {
     js = js.concat(", \"routes\": {").concat(rtRes.js).concat("}")
   }
+  // ...then `handoff` (roadmap item 53), the last prelude key the reference
+  // writes (`lowered["handoff"]` after `routes`): the one top-level
+  // `handoff <key>: <Type>` declaration, its type spelled as written
+  var hoJs = ""
+  var hk = lo
+  var hd = 0
+  while (hk < hi && hoJs == "") {
+    if (atk(ts, hk, "{")) {
+      hd = hd + 1
+    } else if (atk(ts, hk, "}")) {
+      hd = hd - 1
+    } else if (hd == 0 && atw(ts, hk, "handoff") && atk(ts, hk + 1, "ident") && atk(ts, hk + 2, ":")) {
+      let ht = type_at(ts, hk + 3)
+      if (ht.ok) {
+        hoJs = "{\"key\": ".concat(jstr(tkc(ts, hk + 1).text))
+          .concat(", \"type\": ").concat(jstr(ht.ty)).concat("}")
+      }
+    }
+    hk += 1
+  }
+  if (bodyRes.ok && hoJs != "") { js = js.concat(", \"handoff\": ").concat(hoJs) }
   js = js.concat("}")
   // a body-level stdlib builtin (or tagged ADT) construction is the reference's
   // body-only v3 trigger (`_has_builtin`); now that the body is lowered, the
