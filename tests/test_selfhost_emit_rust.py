@@ -827,6 +827,99 @@ def test_selfhosted_emitter_checked_arith_read_matches_reference(emitted, refere
     assert emitted["emit_rust_src"](ir) == reference.emit(ir)
 
 
+# issue #3873: a record literal's field values take the reference's per-field
+# rule (`_record_field_value`): a concrete value boxed into an erased `Any`
+# field, a value wrapped for a recursive `Box` field, and the reduced derive
+# set of an item carrying the erased value. No corpus document reaches either
+# field case, so the documents live here.
+_RECORD_FIELD_VALUE_SRC = """\
+type Slot = { tag: Str, v: Any }
+type Holder = { inner: Slot, n: Int }
+type Shape = Dot(Any) | Empty
+type Node = { label: Str, next: Opt[Node] }
+
+pub fn slot_int(n: Int) -> Slot {
+  return { tag: "i", v: n }
+}
+
+pub fn slot_str(s: Str) -> Slot {
+  return { tag: "s", v: s }
+}
+
+pub fn slot_float(x: Float) -> Slot {
+  return { tag: "f", v: x }
+}
+
+pub fn slot_bool() -> Slot {
+  return { tag: "b", v: true }
+}
+
+pub fn holder(n: Int) -> Holder {
+  let s: Slot = { tag: "h", v: n }
+  return { inner: s, n: n }
+}
+
+pub fn leaf(label: Str) -> Node {
+  return { label: label, next: None }
+}
+
+pub fn link(label: Str, tail: Node) -> Node {
+  return { label: label, next: Some(tail) }
+}
+"""
+
+
+def _record_field_value_ir(tmp_path):
+    doc = tmp_path / "record_field_value.rvl"
+    doc.write_text(_RECORD_FIELD_VALUE_SRC, encoding="utf-8")
+    return compile_files([str(doc)])
+
+
+def test_selfhosted_emitter_record_field_value_matches_reference(emitted, reference, tmp_path):
+    ir = _record_field_value_ir(tmp_path)
+    src = emitted["emit_rust_src"](ir)
+    assert src == reference.emit(ir)
+    assert 'Slot { tag: String::from("i"), v: Value::new(serde_json::Value::from(n)) }' in src
+    assert "v: Value::new(match serde_json::Number::from_f64(x) {" in src
+    assert "Value::new(serde_json::Value::from(true))" in src
+    assert "next: Box::new(None)" in src and "next: Box::new(Some(tail))" in src
+    assert "#[derive(Clone, Debug)]\npub struct Holder {" in src
+    assert "// no serde derive: the variant carries the erased `Value`" in src
+
+
+@pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
+@pytest.mark.parametrize("backend", ["reference", "selfhost"])
+def test_record_field_value_builds_and_runs(emitted, reference, tmp_path, backend):
+    ir = _record_field_value_ir(tmp_path)
+    src = (reference.emit(ir) if backend == "reference"
+           else emitted["emit_rust_src"](ir))
+    bench = _load_bench_rust()
+    reason = bench.rust_runtime_reason()
+    if reason is not None:
+        pytest.skip(f"cordis-rs runtime does not resolve here: {reason}")
+    crate = tmp_path / "crate"
+    (crate / "src").mkdir(parents=True)
+    (crate / "Cargo.toml").write_text(
+        reference.cargo_toml("revl_record_field_value_3873"), encoding="utf-8")
+    (crate / "src" / "main.rs").write_text(src + r"""
+fn read(s: &Slot) -> serde_json::Value {
+    (*s.v.clone().downcast::<serde_json::Value>().unwrap()).clone()
+}
+
+fn main() {
+    assert_eq!(read(&slot_int(7)), serde_json::json!(7));
+    assert_eq!(read(&slot_str(String::from("a"))), serde_json::json!("a"));
+    assert_eq!(read(&slot_float(1.5)), serde_json::json!(1.5));
+    assert_eq!(read(&slot_bool()), serde_json::json!(true));
+    assert_eq!(read(&holder(3).inner), serde_json::json!(3));
+    let list = link(String::from("a"), leaf(String::from("b")));
+    assert_eq!((*list.next).as_ref().unwrap().label, "b");
+}
+""", encoding="utf-8")
+    result = bench._cargo("run", crate, "--quiet")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_selfhosted_emitter_output_scaffold(emitted):
     """A byte-identical output is trivially valid Rust source; pin the scaffold
     and a representative body detail so a regression in the header or the
