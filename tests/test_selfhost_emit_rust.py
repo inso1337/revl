@@ -1651,6 +1651,9 @@ NAMED_REFUSALS = [
     ("emit_rust_refusals/unpinned_generic_variant.rvl",
      "has no type argument for T",
      "<<UNSUPPORTED-GENERIC-VARIANT-UNBOUND:Nn>>"),
+    # issue #4191: a document with nothing to lower, named as the wasm port does.
+    ("emit_rust_refusals/no_components.rvl",
+     "IR document has no components", "<<UNSUPPORTED-EMPTY-DOCUMENT>>"),
 ]
 
 

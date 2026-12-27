@@ -3565,6 +3565,13 @@ pub fn emit_rust_src(ir: Any) -> Str {
   // the shared body. A components-only document lowers to v1, a realm-only one
   // to v2, everything else here to v3.
   let ver = value_int(value_opt(ir, "ir_version") ?? 3)
+  // issue #4191: the reference refuses a document with nothing to lower
+  // (`_emit_v1`/`_emit_v2` need a component; `_emit_v3` needs one of
+  // components/types/functions/externs/tests); name it with a marker, as
+  // the wasm port does, instead of answering with a module.
+  let lowerable = value_list(value_field(ir, "components")).length() + (ver != 3 ? 0 :
+    functions.length() + value_keys(types).length() + externs.length() + value_list(value_field(ir, "tests")).length())
+  if (lowerable == 0) { return `<<UNSUPPORTED-EMPTY-DOCUMENT>>${newline()}` }
   var out = module_header(ver)
   if (value_keys(types).length() > 0) { out = out.concat(emit_v3_types(types, tables.tn)) }
   if (externs.length() > 0) { out = out.concat(emit_v3_externs(externs, tables.tn)) }
