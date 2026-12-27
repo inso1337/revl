@@ -1,7 +1,7 @@
 # Records: functional update & block-bodied match arms
 
-**Status:** functional record update implemented (python, typescript, go and wasm
-emitters; rust and java refuse it, §6); block-bodied match arms implemented on every tier. See §6: they
+**Status:** functional record update implemented (python, typescript, rust, go and
+wasm emitters; java refuse it, §6); block-bodied match arms implemented on every tier. See §6: they
 lower to a helper `fn` plus a call, so no backend needed new emit support. Proposed 2026-06; both gaps were first-class field
 data from the selfhost porting agents (dogfood refusal logs).
 
@@ -135,16 +135,17 @@ documents are byte-identical:
 
 | form | python | typescript | rust | java | go | wasm |
 |---|---|---|---|---|---|---|
-| record update | ✅ spread | ✅ spread | refused | refused | ✅ struct copy | ✅ clone |
+| record update | ✅ spread | ✅ spread | ✅ struct update | refused | ✅ struct copy | ✅ clone |
 | block arms | ✅ lift | ✅ lift | ✅ lift | ✅ lift | ✅ lift | ✅ lift |
 
 Block arms lower to a helper fn + call (see §5), so every tier that emits a
 `fn` call emits them — the lift is tier-agnostic and needs no per-backend work.
 
-Record update is emitted on python, typescript, go and wasm. It is refused on
-rust and java. go copies the struct value and replaces the named fields; wasm
-clones the record in linear memory and stores the replacements over the copy.
-The rust and java refusals name the tier and point here; nothing half-emits. An
+Record update is emitted on python, typescript, rust, go and wasm. It is refused
+on java. rust binds the base and builds the copy with struct update syntax
+(`T { f: e, .._r }`); go copies the struct value and replaces the named fields;
+wasm clones the record in linear memory and stores the replacements over the
+copy. The java refusal names the tier and points here; nothing half-emits. An
 unverified emitter is worse than a loud refusal on a tier whose contract is
 byte-exact output.
 
