@@ -2,7 +2,7 @@
 
 WHAT WAS WRONG. `_window_share` checked `head.isdigit()` and `tail.isdigit()`
 before calling `int()`. `str.isdigit()` returns True for many Unicode digit
-characters that `int()` cannot parse — superscripts (`'²'`), circled digits,
+characters that `int()` cannot parse; superscripts (`'²'`), circled digits,
 Arabic-Indic digits (`'٤'`), and others. A window document with
 `"share": "²/5"` passed the `isdigit()` guard and then `int('²')` raised an
 uncaught `ValueError`, crashing whatever was parsing the document. Arabic-Indic
@@ -19,8 +19,6 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -58,7 +56,7 @@ def test_superscript_in_tail_is_refused():
 
 
 def test_arabic_indic_digits_are_refused():
-    """'٤' (U+0664) and '٥' (U+0665) are isdigit() and int() parses them —
+    """'٤' (U+0664) and '٥' (U+0665) are isdigit() and int() parses them;
     but they are not ASCII and must not be silently accepted."""
     assert _window_share("٤/٥") is None
 
@@ -69,7 +67,7 @@ def test_circled_digit_is_refused():
 
 
 def test_fullwidth_digits_are_refused():
-    """'１' (U+FF11) is isdigit() and int() parses it — but not ASCII."""
+    """'１' (U+FF11) is isdigit() and int() parses it; but not ASCII."""
     assert _window_share("１/５") is None
 
 
