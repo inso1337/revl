@@ -47,16 +47,16 @@ def test_route_auth_removed_is_a_widening():
     prev = _audit(routes=[_route(auth="bearer")])
     new = _audit(routes=[_route()])
     result = evaluate(prev, new)
-    assert result["routes_widened"] == ["route-auth-removed:GET:/x"]
+    assert result["routes_widened"] == ["route-auth-removed:GET:/x:S.get"]
     assert result["widened"] is True
-    assert result["unacknowledged"] == ["route-auth-removed:GET:/x"]
+    assert result["unacknowledged"] == ["route-auth-removed:GET:/x:S.get"]
 
 
 def test_route_capabilities_widened_is_a_widening():
     prev = _audit(routes=[_route(caps=("store",))])
     new = _audit(routes=[_route(caps=("store", "admin"))])
     result = evaluate(prev, new)
-    assert result["routes_widened"] == ["route-caps-widened:GET:/x"]
+    assert result["routes_widened"] == ["route-caps-widened:GET:/x:S.get"]
     assert result["widened"] is True
 
 
@@ -64,7 +64,7 @@ def test_route_added_is_a_widening():
     prev = _audit()
     new = _audit(routes=[_route(path="/new")])
     result = evaluate(prev, new)
-    assert result["routes_widened"] == ["route-added:GET:/new"]
+    assert result["routes_widened"] == ["route-added:GET:/new:S.get"]
     assert result["widened"] is True
 
 
@@ -73,14 +73,33 @@ def test_route_safe_directions_do_not_gate():
     gained = evaluate(_audit(routes=[_route()]),
                       _audit(routes=[_route(auth="bearer")]))
     assert gained["widened"] is False
-    assert gained["routes_tightened"] == ["route-auth-added:GET:/x"]
+    assert gained["routes_tightened"] == ["route-auth-added:GET:/x:S.get"]
     tightened = evaluate(_audit(routes=[_route(caps=("store", "admin"))]),
                          _audit(routes=[_route(caps=("store",))]))
     assert tightened["widened"] is False
-    assert tightened["routes_tightened"] == ["route-caps-tightened:GET:/x"]
+    assert tightened["routes_tightened"] == ["route-caps-tightened:GET:/x:S.get"]
     removed = evaluate(_audit(routes=[_route()]), _audit())
     assert removed["widened"] is False
-    assert removed["routes_tightened"] == ["route-removed:GET:/x"]
+    assert removed["routes_tightened"] == ["route-removed:GET:/x:S.get"]
+
+
+def test_route_operation_change_is_add_and_remove():
+    after_route = _route()
+    after_route["op"] = "T.get"
+    result = evaluate(_audit(routes=[_route()]),
+                      _audit(routes=[after_route]))
+    assert result["routes_widened"] == ["route-added:GET:/x:T.get"]
+    assert result["routes_tightened"] == ["route-removed:GET:/x:S.get"]
+
+
+def test_route_handler_change_is_a_widening():
+    after_route = _route()
+    after_route["component"] = "D"
+    result = evaluate(_audit(routes=[_route()]),
+                      _audit(routes=[after_route]))
+    assert result["routes_widened"] == [
+        "route-handler-changed:GET:/x:S.get"]
+    assert result["widened"] is True
 
 
 def test_routes_end_to_end_from_a_compiled_composition():
@@ -98,12 +117,32 @@ component C provides s: S { provide s { fn get() = "x" } }
     assert not (no_route.get("routes") or [])
     assert with_route["routes"]
     delta = drift(no_route, with_route)
-    assert delta["routes_widened"] == ["route-added:GET:/x"]
+    assert delta["routes_widened"] == ["route-added:GET:/x:S.get"]
     assert evaluate(no_route, with_route)["widened"] is True
 
 
 def _audit_report_of(source: str, name: str) -> dict:
     return audit_report(compile_source(source, name))
+
+
+def test_duplicate_path_auth_removed_is_a_widening():
+    before = _audit_report_of("""
+service S { route get \"/x\" fn get(bearer: Bearer) -> Str }
+service T { route get \"/x\" fn get() -> Str }
+component C provides s: S { provide s { fn get(bearer) = \"s\" } }
+component D provides t: T { provide t { fn get() = \"t\" } }
+""", "duplicate_before.rvl")
+    after = _audit_report_of("""
+service S { route get \"/x\" fn get() -> Str }
+service T { route get \"/x\" fn get() -> Str }
+component C provides s: S { provide s { fn get() = \"s\" } }
+component D provides t: T { provide t { fn get() = \"t\" } }
+""", "duplicate_after.rvl")
+    assert len(before["routes"]) == 2
+    result = evaluate(before, after)
+    assert result["routes_widened"] == [
+        "route-auth-removed:GET:/x:S.get"]
+    assert result["widened"] is True
 
 
 # --------------------------------------------------- F2: distributability
@@ -229,7 +268,7 @@ def test_parallel_plan_change_is_reported_but_does_not_gate():
 def test_widening_from_audits_exposes_the_new_camel_case_keys():
     widening = widening_from_audits(
         _audit(), _audit(routes=[_route(path="/n")]))
-    assert widening["routesWidened"] == ["route-added:GET:/n"]
+    assert widening["routesWidened"] == ["route-added:GET:/n:S.get"]
     assert widening["widened"] is True
     # the pre-existing keys are still present and empty for this pair
     assert widening["backendsAdded"] == []
@@ -257,7 +296,7 @@ def test_a_stable_pair_stays_clean_across_every_new_bucket():
 def test_a_new_bucket_is_acknowledged_through_the_accept_path():
     prev = _audit(routes=[_route(auth="bearer")])
     new = _audit(routes=[_route()])
-    token = "route-auth-removed:GET:/x"
+    token = "route-auth-removed:GET:/x:S.get"
     assert evaluate(prev, new)["widened"] is True
     acknowledged = evaluate(prev, new, accepted={token})
     assert acknowledged["widened"] is False

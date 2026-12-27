@@ -1069,8 +1069,9 @@ def diff_cardinality(prev: dict, new: dict) -> dict:
             "cardinality_tightened": sorted(tightened)}
 
 
-def _route_key(route: dict) -> tuple[str, str]:
-    return (str(route.get("method") or "").upper(), route.get("path") or "")
+def _route_key(route: dict) -> tuple[str, str, str]:
+    return (str(route.get("method") or "").upper(),
+            route.get("path") or "", str(route.get("op") or ""))
 
 
 def diff_routes(prev: dict, new: dict) -> dict:
@@ -1081,12 +1082,14 @@ def diff_routes(prev: dict, new: dict) -> dict:
     widening, above all an unauthenticated one); `auth` removed from a route
     that stays drops the credential that guarded it (a widening); the
     capabilities the handler can reach growing is a widening. The reverse
-    directions (a route removed, `auth` gained, capabilities tightened) are
-    narrowings. Routes are keyed by (method, path). Unlike a host-body digest,
-    the route table IS the authority surface, so a route present on only one
-    side is a real addition or removal, not a schema change.
+    directions (a route removed, `auth` gained, capabilities tightened, handler
+    removed) are narrowings. Routes are keyed by (method, path, op), so
+    operations sharing a method and path remain distinct. A handler appearing
+    or replacing another handler is a widening. Unlike a host-body digest, the
+    route table IS the authority surface, so a route present on only one side
+    is a real addition or removal, not a schema change.
     """
-    def _by_key(audit: dict) -> dict[tuple[str, str], dict]:
+    def _by_key(audit: dict) -> dict[tuple[str, str, str], dict]:
         return {_route_key(r): r for r in (audit.get("routes") or [])}
 
     prev_r = _by_key(prev)
@@ -1094,16 +1097,25 @@ def diff_routes(prev: dict, new: dict) -> dict:
     widened: list[str] = []
     tightened: list[str] = []
     for key in prev_r.keys() | new_r.keys():
-        method, path = key
+        method, path, op = key
         before = prev_r.get(key)
         after = new_r.get(key)
-        label = f"{method}:{path}"
+        label = f"{method}:{path}:{op}"
         if before is None:
             widened.append(f"route-added:{label}")
             continue
         if after is None:
             tightened.append(f"route-removed:{label}")
             continue
+        b_handler = before.get("component")
+        a_handler = after.get("component")
+        if b_handler != a_handler:
+            if not b_handler and a_handler:
+                widened.append(f"route-handler-added:{label}")
+            elif b_handler and not a_handler:
+                tightened.append(f"route-handler-removed:{label}")
+            else:
+                widened.append(f"route-handler-changed:{label}")
         b_auth = before.get("auth")
         a_auth = after.get("auth")
         if b_auth and not a_auth:
