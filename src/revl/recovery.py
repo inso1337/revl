@@ -457,8 +457,8 @@ def _release_wal_lock(fd: int) -> None:
 def _serialized_wal_cycle(fn):
     """Run one `recover` cycle under an exclusive advisory lock on its WAL.
 
-    The cycle is a read-modify-write of the WAL — read, decide, append the
-    fence, fire the inverse — and two concurrent recovers that both read
+    The cycle is a read-modify-write of the WAL: read, decide, append the
+    fence, and fire the inverse. Two concurrent recovers that both read
     before either appends both compute "not fenced", both append (duplicate
     `replay-fence` lines) and both fire the same inverse, violating
     at-most-once (issue #4441). The lock serializes the whole cycle per WAL

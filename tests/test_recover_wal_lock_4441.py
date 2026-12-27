@@ -1,8 +1,8 @@
 """Concurrent `recover` runs serialize on the WAL file, so an inverse fires at
 most once (issue #4441).
 
-The recover cycle is a read-modify-write of the WAL — read, decide, append the
-`replay-fence`, fire the inverse. Two concurrent recovers that both read
+The recover cycle is a read-modify-write of the WAL: read, decide, append the
+`replay-fence`, and fire the inverse. Two concurrent recovers that both read
 before either appends both compute "not fenced", both append (duplicate fence
 lines) and both fire the same inverse. `recover` now holds an exclusive
 advisory lock on the WAL file for the whole cycle, so the later run reads the
@@ -11,7 +11,6 @@ with two threads synchronized to widen the read->decide window, and pin the
 error paths the lock must not change.
 """
 
-import json
 import sys
 import threading
 import time
@@ -81,7 +80,7 @@ def test_concurrent_recovers_fire_the_inverse_once(tmp_path, monkeypatch):
     def run():
         try:
             recover(path, world=world)
-        except Exception as error:  # noqa: BLE001 — collected, not raised here
+        except Exception as error:  # noqa: BLE001
             errors.append(error)
 
     threads = [threading.Thread(target=run) for _ in range(2)]
@@ -114,3 +113,14 @@ def test_a_missing_wal_still_raises_the_same_error(tmp_path):
     missing = str(tmp_path / "missing.wal")
     with pytest.raises(RecoveryError, match="cannot read WAL"):
         recover(missing)
+
+
+def test_reentrant_recover_on_the_same_wal_refuses(tmp_path):
+    path = _aborted_wal(tmp_path)
+
+    @recovery._serialized_wal_cycle
+    def outer(wal_path):
+        return recover(wal_path)
+
+    with pytest.raises(RecoveryError, match="not re-entrant"):
+        outer(path)
