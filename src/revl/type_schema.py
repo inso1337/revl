@@ -74,15 +74,17 @@ def json_schema_for(type_name: str | None, types: dict | None = None,
     PERF-31 (issue #4380): a nominal type referenced by k fields was derived
     k times; diamonds multiplied. The memo is created fresh on each top-level
     call (when `_memo is None`) and threaded through the recursion, so
-    identical sub-derivations within one pass share their result. The `seen`
-    frozenset is part of the key because it affects the output on cycle hits.
+    identical sub-derivations within one pass reuse the derivation while
+    returning independent schema dicts. The `seen` frozenset is part of the key
+    because it affects the output on cycle hits.
     """
     if _memo is None:
         _memo = {}
     key = (type_name, validated, seen)
     hit = _memo.get(key)
     if hit is not None:
-        return hit
+        import copy  # noqa: PLC0415
+        return copy.deepcopy(hit)
     result = _json_schema_for_uncached(
         type_name, types, validated=validated, seen=seen, _memo=_memo)
     _memo[key] = result

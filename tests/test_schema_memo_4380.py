@@ -1,6 +1,6 @@
 """PERF-31: JSON Schema derivation memoized per (type_name, validated, seen) (issue #4380).
 
-`json_schema_for` re-derived a nominal type every time it was referenced —
+`json_schema_for` re-derived a nominal type every time it was referenced ;
 a record with k fields of the same type derived that type k times, and
 diamond-shaped type graphs multiplied the work. The fix threads a memo dict
 through the recursion, keyed by `(type_name, validated, seen)`, so identical
@@ -132,7 +132,7 @@ def test_memoization_repeated_fields(monkeypatch):
     # We assert a generous upper bound that base code would exceed.
     assert call_count <= 10, (
         f"expected at most 10 uncached derivations with memoization, "
-        f"got {call_count} — memoization is not working"
+        f"got {call_count} ; memoization is not working"
     )
 
 
@@ -169,9 +169,9 @@ def test_memoization_diamond(monkeypatch):
     assert "c" in schema["properties"]
 
     # On base: A(1) + B(1) + D(1 via B) + Int(1) + C(1) + D(1 via C) + Int(1) = 7
-    # With memo: D via B has seen={A,B}, D via C has seen={A,C} — different
+    # With memo: D via B has seen={A,B}, D via C has seen={A,C} ; different
     # keys, so D is still derived twice. But Int inside D via B has
-    # seen={A,B,D} and Int inside D via C has seen={A,C,D} — also different.
+    # seen={A,B,D} and Int inside D via C has seen={A,C,D} ; also different.
     # So diamonds with different paths don't share. The memo helps when
     # the same type appears multiple times at the SAME level (same seen).
     #
@@ -184,7 +184,7 @@ def test_memo_key_includes_seen():
     """The `seen` frozenset is part of the memo key (cycle safety).
 
     If two derivations of the same type_name have different `seen` sets,
-    they must NOT share a memo entry — the output differs on cycle hits.
+    they must NOT share a memo entry ; the output differs on cycle hits.
     """
     types = {
         "A": {"kind": "record", "fields": {"b": "B"}},
@@ -209,3 +209,10 @@ def test_source_inspection_has_memo():
     assert "_json_schema_for_uncached" in src, (
         "expected `_json_schema_for_uncached` call in json_schema_for wrapper"
     )
+
+
+def test_repeated_fields_do_not_share_mutable_schema_dicts():
+    props = json_schema_for("Person", _record_types())["properties"]
+    assert props["home"] is not props["work"]
+    props["home"]["properties"]["street"]["type"] = "number"
+    assert props["work"]["properties"]["street"] == {"type": "string"}
