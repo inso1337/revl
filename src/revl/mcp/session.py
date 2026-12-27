@@ -2457,7 +2457,7 @@ class Session:
         # issue #2690: a fresh load is a fresh unit of work, so the attempt
         # count restarts even though the generation number does not.
         self._load_epoch += 1
-        self._history, self._former_realms = [], {}
+        self._history = []  # #4826 research: _former_realms outlives the boot (why at _reset)
         # item 473: a fresh driver has recorded nothing and a fresh session has
         # sealed nothing, so the producer starts at the origin of both
         # populations. Armed here, before activation, because the load's own
@@ -6580,6 +6580,9 @@ class Session:
         branch._auto_reviewed_sig = {k: dict(v)
                                      for k, v in self._auto_reviewed_sig.items()}
         branch.restore(snap)               # fresh session_id + owner; no approval carry
+        # #4826 research: carry the parent's memory onto the branch, placed AFTER
+        # the restore so the carry does not depend on `_boot` not rebinding it.
+        branch._former_realms = {**self._former_realms, **branch._former_realms}  # the boot refreshed the snapshot's names; branch wins per key
         if self._wal_path:
             # keep the branch's distinct WAL beside the parent's, rather than in
             # the shared per-user state dir, when the parent named an explicit one
@@ -6804,7 +6807,17 @@ class Session:
         # is at 0, and the next `load` moves it to 1 alongside the generation
         # (design 460 §3).
         self._surface_epoch = 0
-        self._history, self._former_realms = [], {}
+        self._history = []
+        # #4826 research: the former-realm memory (#2586) does NOT die with the
+        # generation, like the rule-bound review bind and spent budget below.
+        # It belongs to the session, not to one composition: clearing it here
+        # would let `unload`+`load` — an ungated verb pair — forget a name
+        # withdrawn in an earlier committed generation, so the next change
+        # could add that name back outside the realms a realm-scoped rule
+        # selected it by. `_record_generation` refreshes a name's entry on
+        # every admission; only names the running generation no longer holds
+        # are compared against the memory. The reset boundary for this memory
+        # moves from `unload` to a fresh `Session` (process restart).
         # item 246: the class map, the outstanding-ticket table, and the approval
         # ledger are session-scoped — a new session starts with none, so a token
         # minted in one session can never be replayed in a later one over the same
