@@ -196,20 +196,34 @@ def _req(method, body):
     return {"method": method, "path": "/p", "headers": [], "body": body}
 
 
+def _sha_of(jsonable):
+    """The digest of an argument list whose digest text is plain JSON."""
+    text = json.dumps(jsonable, sort_keys=True, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def test_json_able_args_digest_byte_for_byte_as_before():
+    # every argument list with no map key that starts with `$` (issue #4021
+    # moved only those): a `$` elsewhere in a key, or in a value, is untouched
     for args in ([], ["hi"], [1, True, None, 2.5], [{"b": 1, "a": [1, "x"]}],
-                 [{"$kind": "Get"}]):
-        canon = json.dumps(list(args), sort_keys=True, separators=(",", ":"))
-        assert _args_digest(args) == ("sha256:" + hashlib.sha256(
-            canon.encode("utf-8")).hexdigest())
+                 [{"k$ind": "Get", "": 1, "a$": "$kind"}], ["$kind", "$bytes"]):
+        assert _args_digest(args) == _sha_of(list(args))
 
 
 def test_a_native_case_digests_as_its_canonical_wire_encoding():
-    native = [_req(Get(), Empty())]
-    wire = [_req({"$kind": "Get"}, {"$kind": "Empty"})]
-    assert _args_digest(native) == _args_digest(wire)
-    assert _args_digest([_req(Get(), Text("x"))]) == _args_digest(
-        [_req({"$kind": "Get"}, {"$kind": "Text", "$value": "x"})])
+    """The digest of a native case is the hash of its wire encoding's text.
+    (Until issue #4021 this was pinned as equal to the digest of the python
+    dict spelling that encoding, which is the collision that issue names: a
+    dict handed to the digest is a map.)"""
+    from revl.mcp.http_face import _encode_value
+
+    for native, wire in (
+            ([_req(Get(), Empty())],
+             [_req({"$kind": "Get"}, {"$kind": "Empty"})]),
+            ([_req(Get(), Text("x"))],
+             [_req({"$kind": "Get"}, {"$kind": "Text", "$value": "x"})])):
+        assert _encode_value(native) == wire
+        assert _args_digest(native) == _sha_of(wire)
 
 
 def test_distinct_native_values_never_digest_equal():
@@ -300,3 +314,144 @@ def test_a_native_case_as_a_map_key_is_refused_not_a_crash():
     # a scalar key still digests as JSON writes it
     assert _args_digest([{1: "a"}]) == "sha256:" + hashlib.sha256(
         b'[{"1":"a"}]').hexdigest()
+
+
+# ------------------------------------- a map is never written as a tagged form
+#
+# Issue #4021. The digest writes a case as `{"$kind": ..., "$value": ...}` and
+# a `Bytes` as `{"$bytes": ...}`. A `Map[Str, V]` key is an arbitrary string,
+# so a map could be written exactly as either, and two different argument
+# lists shared one digest. A map key that starts with `$` is now written with
+# the `$` doubled, in the digest only.
+
+_IMITATIONS = [
+    ({"$kind": "Get"}, Get()),
+    ({"$kind": "Text", "$value": "x"}, Text("x")),
+    ({"$bytes": "YWFh"}, b"aaa"),
+]
+
+
+@pytest.mark.parametrize("lookalike, value", _IMITATIONS,
+                         ids=["nullary-case", "payload-case", "bytes"])
+def test_a_map_with_a_reserved_key_digests_apart_from_the_value_it_imitates(
+        lookalike, value):
+    assert _args_digest([lookalike]) != _args_digest([value])
+    # at depth too: in a list, a record field, a case payload, a map value
+    for wrap in (lambda v: [v], lambda v: _req(Get(), v), Text,
+                 lambda v: {"k": v}, lambda v: {"$kind": v}):
+        assert _args_digest([wrap(lookalike)]) != _args_digest([wrap(value)])
+
+
+def test_a_map_key_starting_with_the_tag_character_is_written_doubled():
+    assert _args_digest([{"$kind": "Get"}]) == "sha256:" + hashlib.sha256(
+        b'[{"$$kind":"Get"}]').hexdigest()
+    assert _args_digest([{"$bytes": "YWFh", "b": 1}]) == "sha256:" + (
+        hashlib.sha256(b'[{"$$bytes":"YWFh","b":1}]').hexdigest())
+    # the tagged forms themselves are written as before
+    assert _args_digest([Get(), Text("x"), b"aaa"]) == _sha_of(
+        [{"$kind": "Get"}, {"$kind": "Text", "$value": "x"},
+         {"$bytes": "YWFh"}])
+    # doubling is one to one: a key that already starts with `$$` stays apart
+    # from the key it would otherwise be written as
+    keys = ["kind", "$kind", "$$kind", "$$$kind", "$", "$$", "$$$", ""]
+    assert len({_args_digest([{key: 1}]) for key in keys}) == len(keys)
+    # and the text does not depend on the order the map was built in
+    assert _args_digest([{"$b": 1, "a": 2, "$$b": 3}]) == _args_digest(
+        [{"$$b": 3, "a": 2, "$b": 1}])
+
+
+def _identity(value):
+    """What a value IS, apart from how the digest writes it. A record and a
+    map with the same entries are one value here (a record is a python dict on
+    this backend), a list and a tuple likewise."""
+    if isinstance(value, bytes):
+        return ("bytes", value)
+    if isinstance(value, (list, tuple)):
+        return ("list", tuple(_identity(item) for item in value))
+    if isinstance(value, dict):
+        return ("map", tuple(sorted(
+            (key, _identity(item)) for key, item in value.items())))
+    if isinstance(value, (Get, Post, Empty)):
+        return ("case", type(value).__name__)
+    if isinstance(value, Text):
+        return ("case", "Text", _identity(value.value))
+    return (type(value).__name__, value)
+
+
+_MAP_KEYS = ["$kind", "$value", "$bytes", "$$kind", "$$value", "$$bytes",
+             "$$$kind", "$", "$$", "kind", "value", "bytes", "k", ""]
+_LEAVES = [None, True, False, 0, 1, "", "x", "Get", "Text", "YWFh", "$kind",
+           "$$kind", b"", b"aaa", b"x"]
+
+
+def _grow(rng, depth):
+    """One value of a nested shape: a scalar, a `Bytes`, a case, a list, or a
+    map whose keys are drawn from the reserved names and their escapes."""
+    pick = rng.randrange(10 if depth > 0 else 4)
+    if pick < 2:
+        return rng.choice(_LEAVES)
+    if pick == 2:
+        return rng.choice((Get, Post, Empty))()
+    if pick == 3:
+        return Text(rng.choice(_LEAVES))
+    if pick == 4:
+        return Text(_grow(rng, depth - 1))
+    if pick == 5:
+        return [_grow(rng, depth - 1) for _ in range(rng.randrange(3))]
+    if pick == 6:
+        return _req(_grow(rng, depth - 1), _grow(rng, depth - 1))
+    return {key: _grow(rng, depth - 1)
+            for key in rng.sample(_MAP_KEYS, rng.randrange(4))}
+
+
+def _nested_values():
+    """Every one-entry and tagged-looking map over the leaves, each beside the
+    case or `Bytes` it could imitate, plus seeded random nestings."""
+    import random
+
+    values = list(_LEAVES) + [Get(), Post(), Empty()]
+    values += [Text(leaf) for leaf in _LEAVES]
+    values += [{key: leaf} for key in _MAP_KEYS for leaf in _LEAVES]
+    values += [{"$kind": "Text", "$value": leaf} for leaf in _LEAVES]
+    values += [{"$$kind": "Text", "$$value": leaf} for leaf in _LEAVES]
+    flat = list(values)
+    values += [[value] for value in flat]
+    values += [Text(value) for value in flat if not isinstance(value, Text)]
+    values += [{"$value": value} for value in flat]
+    values += [{"$kind": "Text", "$value": value} for value in flat]
+    rng = random.Random(4021)
+    values += [_grow(rng, 4) for _ in range(4000)]
+    return values
+
+
+def test_distinct_nested_values_never_digest_equal():
+    """Over maps in lists, in record fields, in case payloads and in other
+    maps, with keys that are the reserved names and their escapes: one digest
+    names one value."""
+    by_digest: dict = {}
+    identities = set()
+    for value in _nested_values():
+        identity = _identity(value)
+        identities.add(identity)
+        seen = by_digest.setdefault(_args_digest([value]), identity)
+        assert seen == identity, (seen, identity)
+    assert len(by_digest) == len(identities)
+    assert len(identities) > 2000, "the generator went degenerate"
+
+
+def test_the_wire_encoding_of_a_map_does_not_move():
+    """The doubling is the digest's alone: both copies of the canonical wire
+    encoder still write a map's keys as they are."""
+    import bridge  # backends/python, on the path above; needs no runtime
+    from revl.mcp.http_face import _encode_value
+
+    for encode in (_encode_value, bridge._encode_value):
+        for value in ({"$kind": "Get"}, {"$bytes": "YWFh"}, {"$$kind": 1},
+                      [{"$kind": "Text", "$value": {"$": [1, {"$$": None}]}}],
+                      _req({"$kind": "Get"}, {"k": {"$value": "x"}})):
+            assert encode(value) == value
+        assert encode(Get()) == {"$kind": "Get"}
+        assert encode(Text({"$kind": "Get"})) == {
+            "$kind": "Text", "$value": {"$kind": "Get"}}
+        assert encode([_req(Post(), Text("x"))]) == [
+            _req({"$kind": "Post"}, {"$kind": "Text", "$value": "x"})]
