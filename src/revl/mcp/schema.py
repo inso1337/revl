@@ -32,7 +32,7 @@ from ..type_schema import (  # noqa: F401 -- re-exported, see type_schema
     json_schema_for,
 )
 
-_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 
 
 # ---------------------------------------------------------------- revl -> MCP

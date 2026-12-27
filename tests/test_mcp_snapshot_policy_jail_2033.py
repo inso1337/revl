@@ -95,6 +95,23 @@ def _apply_mode(mode: str) -> None:
     server.SESSION.approval_separation = separation
 
 
+@pytest.fixture
+def grant_all_operator():
+    """issue #4826: `revl_restore` (with `revl_fork`/`revl_fork_confirm`) is
+    fail-closed with no operator bound, so the round-trip tests that drive it
+    through the dispatch gate bind an operator holding every grant. That
+    reproduces the pre-change effective behavior (ungated) for every other
+    verb they call (load, snapshot, unload). The jail-refusal tests need no
+    operator: the path jail runs before the operator gate."""
+    from revl.mcp.operator import Grant, Operator
+
+    saved = server.SESSION.operator
+    server.SESSION.operator = Operator(
+        "test", (Grant(("*",), ("*",), True),))
+    yield
+    server.SESSION.operator = saved
+
+
 def _refused(payload: dict) -> None:
     """A jail refusal: the message names the root, and nothing ran."""
     assert payload["ok"] is False, payload
@@ -187,7 +204,8 @@ def test_a_nested_candidate_files_contributes_every_path():
 
 @needs_runtime
 @pytest.mark.parametrize("mode", sorted(MODES))
-def test_a_snapshot_round_trips_under_the_default_approval_policy(mode, tree):
+def test_a_snapshot_round_trips_under_the_default_approval_policy(
+        mode, tree, grant_all_operator):
     """Acceptance 1 and 2: load -> snapshot -> unload -> restore the document.
 
     The snapshot's own `meta.approval.policy` is the mode name — under `auto`
@@ -213,8 +231,8 @@ def test_a_snapshot_round_trips_under_the_default_approval_policy(mode, tree):
 
 @needs_runtime
 @pytest.mark.parametrize("mode", sorted(MODES))
-def test_the_unload_undo_round_trips_under_the_default_approval_policy(mode,
-                                                                      tree):
+def test_the_unload_undo_round_trips_under_the_default_approval_policy(
+        mode, tree, grant_all_operator):
     """Acceptance 3: `revl_unload`'s `undo` is `revl_restore`'s document.
 
     The session is told to keep this document; before the fix it was a document
