@@ -562,7 +562,7 @@ def _default_connect_attempts(delay: float) -> int:
     Without the env var the historical fixed window applies (100 attempts).
     With ``BRIDGE_DEADLINE_MS=<ms>`` set, the retry loop keeps trying for
     roughly that many milliseconds instead of giving up after the fixed
-    window — a provider on a loaded machine gets the whole deadline to come
+    window; a provider on a loaded machine gets the whole deadline to come
     up, matching the TypeScript bridge's ``BRIDGE_DEADLINE_MS`` semantics.
     """
     raw = os.environ.get("BRIDGE_DEADLINE_MS")

@@ -99,7 +99,7 @@ def test_explicit_attempts_override_env_var(monkeypatch):
     elapsed = time.monotonic() - start
     # 3 attempts × 0.01s = ~0.03s, well under the 0.6s that 600 attempts
     # at 0.01s would take. Generous bound for CI noise.
-    assert elapsed < 0.5, f"took {elapsed:.2f}s — explicit attempts not honored"
+    assert elapsed < 0.5, f"took {elapsed:.2f}s; explicit attempts not honored"
 
 
 def test_source_inspection_has_helper():
