@@ -2,7 +2,7 @@
 
 WHAT WAS WRONG. Three framing-layer `json.loads` calls caught only
 `json.JSONDecodeError` (plus `UnicodeDecodeError` on the LSP side). Python
-3.11+ raises `ValueError` — not `JSONDecodeError` — when an integer literal
+3.11+ raises `ValueError` (not `JSONDecodeError`) when an integer literal
 exceeds the 4300-digit conversion limit, and `RecursionError` for deeply
 nested arrays/objects. Either escaped the `except`:
 
