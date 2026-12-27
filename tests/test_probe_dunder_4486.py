@@ -3,7 +3,7 @@
 WHAT WAS WRONG. `_process_runner._eval_probe` parsed `key.method(args)` with
 `ast.parse` and dispatched via `getattr(namespace[key], method, None)` with no
 validation of `method`. A probe like `db.__class__('x')` reached the dunder
-`__class__` attribute — and with it `__init__`, `__globals__`, `__subclasses__`
+`__class__` attribute ; and with it `__init__`, `__globals__`, `__subclasses__`
 and every other dunder the held object carries. `placement._parse_probe` had
 the same gap on the rust/go path: its `_PROBE_RE` regex `(\\w+)` matches
 `__class__` and the name was sent to the runner unchecked.
@@ -71,15 +71,20 @@ def test_parse_probe_still_parses_public_methods():
 
 
 def test_eval_probe_dunder_refused_before_key_check():
-    """The dunder refusal fires even when the key is not held — the method
+    """The dunder refusal fires even when the key is not held; the method
     name is refused on its own, not as a side effect of the key lookup."""
-    with pytest.raises(ValueError, match="private and dunder"):
+    with pytest.raises(ValueError, match="private and dunder") as caught:
         _process_runner._eval_probe("unknown.__class__()", {"db": _FakeService()})
+    assert "unknown" not in str(caught.value)
 
 
 def test_parse_probe_dunder_refused_before_arg_parsing():
     """The dunder refusal fires before argument tokens are parsed, so a
     probe whose arguments would fail literal parsing still names the dunder
     as the reason."""
-    with pytest.raises(RuntimeError, match="private and dunder"):
+    with pytest.raises(RuntimeError, match="private and dunder") as caught:
         _parse_probe("db.__class__(not_a_literal)")
+    message = str(caught.value)
+    assert "__class__" in message
+    assert "db" not in message
+    assert "not_a_literal" not in message

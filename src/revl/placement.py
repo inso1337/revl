@@ -378,7 +378,7 @@ def _parse_probe(expr: str, ir: dict | None = None) -> dict:
     key, method, arg_str = match.groups()
     if method.startswith("_"):
         raise RuntimeError(
-            f"cannot parse probe {expr!r}: private and dunder method names "
+            f"probe method {method!r} is refused: private and dunder method names "
             "are not dispatchable (issue #4486)"
         )
     tokens = _probe_tokens(expr, arg_str)
