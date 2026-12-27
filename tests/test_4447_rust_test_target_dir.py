@@ -111,9 +111,21 @@ def test_different_documents_get_different_crates(cargo_spy, monkeypatch):
 
 def test_crates_io_unreachable_still_skips(monkeypatch):
     monkeypatch.setattr(test_mod, "_crates_io_reachable", lambda: False)
+    monkeypatch.setenv("REVL_REQUIRE_TIERS", "")
     verdict, reason = test_mod.run_rust(IR)
     assert verdict == "skip"
     assert "crates.io" in reason
+
+
+def test_crates_io_unreachable_fails_when_rust_is_required(monkeypatch):
+    """Issue #2210: with rust in REVL_REQUIRE_TIERS the _require gate turns the
+    absent-cordis-rs skip into a failure, so CI cannot go green on a tier that
+    measured nothing. The skip above is only the unrequired-tier contract."""
+    monkeypatch.setattr(test_mod, "_crates_io_reachable", lambda: False)
+    monkeypatch.setenv("REVL_REQUIRE_TIERS", "rust")
+    verdict, reason = test_mod.run_rust(IR)
+    assert verdict == "fail"
+    assert "REQUIRED" in reason
 
 
 def test_emitter_refusal_still_fails(monkeypatch):
