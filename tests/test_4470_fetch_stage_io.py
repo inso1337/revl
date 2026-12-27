@@ -4,7 +4,7 @@ raises.
 
 Reproduced on base: an archive path that is a directory raised
 `IsADirectoryError`, a read-only staging destination and an unreadable
-archive raised `PermissionError` — each escaping as a traceback where the
+archive raised `PermissionError`; each escaping as a traceback where the
 CLI should show a diagnostic. The extraction is now wrapped and any
 `OSError` is re-raised as a `STAGE_IO` `UpdateError` naming the artifact,
 the destination and the underlying error, with a repair hint.

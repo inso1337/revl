@@ -278,7 +278,7 @@ def extract_archive(archive: Path, destination: Path,
     compressed artifact can expand without limit, and a source tree this
     updater stages is small by definition.
 
-    P4-UPD-005 (#4470): the IO itself is wrapped — an unreadable archive, an
+    P4-UPD-005 (#4470): the IO itself is wrapped; an unreadable archive, an
     unwritable staging directory or a full disk used to surface as a raw
     `OSError` (IsADirectoryError, PermissionError, ...) instead of the coded
     `UpdateError` every other refusal here raises, so the CLI showed a
