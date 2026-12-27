@@ -556,7 +556,7 @@ def read_wal(path: str) -> dict:
     torn = False
     # One streaming pass (issue #4385): the torn-vs-corrupt verdict on an
     # unparseable line depends on whether content follows it, which is only
-    # known at EOF — so the verdict is deferred there instead of paid for
+    # known at EOF; so the verdict is deferred there instead of paid for
     # with a first pass over the whole file. `bad_index` holds the first
     # unparseable content line and `last_content` the last content line
     # seen, so the corruption message keeps its exact line count. The file

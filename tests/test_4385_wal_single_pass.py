@@ -1,10 +1,10 @@
-"""Issue #4385 (PERF-36): `read_wal` made TWO passes over the WAL file — a
+"""Issue #4385 (PERF-36): `read_wal` made TWO passes over the WAL file; a
 first pass to find the index of the last non-empty line, then a second open
-and full parse — because the torn-vs-corrupt verdict on an unparseable line
+and full parse; because the torn-vs-corrupt verdict on an unparseable line
 depends on whether content follows it.
 
 The fix (`src/revl/wal.py`): one streaming pass. The verdict is deferred to
-EOF — the first unparseable content line is remembered, content lines after
+EOF; the first unparseable content line is remembered, content lines after
 it are counted, and at EOF the line is classified `torn` when it is the last
 content line, else the mid-file-corruption refusal is raised with the same
 message and line count as before. Output, error messages and verdicts are
@@ -69,7 +69,7 @@ def test_corruption_verdict_deferred_to_eof_with_the_same_message(open_counter, 
     message = str(exc.value)
     assert "corrupt at line 2" in message
     # the count is the raw line distance to the last content line, empty
-    # lines included — exactly as the two-pass reader computed it
+    # lines included; exactly as the two-pass reader computed it
     assert "with 2 line(s) after it" in message
 
 
@@ -84,7 +84,7 @@ def test_torn_line_followed_only_by_empty_lines_is_still_torn(open_counter, tmp_
 
 def test_second_bad_line_after_a_bad_line_is_corruption(open_counter, tmp_path):
     """Two unparseable lines: the first is not the last content line, so the
-    file is corrupt — refused at EOF with the first bad line named."""
+    file is corrupt; refused at EOF with the first bad line named."""
     wal = tmp_path / "run.wal"
     wal.write_bytes(HEADER + b"bad1\n" + b"bad2\n" + EFFECT)
     with pytest.raises(WALIntegrityError) as exc:
