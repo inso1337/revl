@@ -347,6 +347,9 @@ CORPUS = [
     "recursive_variant.rvl",  # issue #2328 remaining slice (reference pass
                              #   #919): a recursive variant payload is
                              #   Box-indirected (`Node(Box<Tree>)`), E0072
+    "record_field_values.rvl",  # a record literal's field values: a scalar
+                             #   into an `Any` field is boxed into `Value`, a
+                             #   recursive field's value is `Box::new`ed
     "recursive_record_field.rvl",  # issue #2328 remaining slice (reference
                              #   pass #919): `Option<T>` stores its payload
                              #   INLINE in Rust, so a field that recurses through
@@ -680,6 +683,41 @@ fn main() {
     drop(cache);
     f.dispose().expect("unload Slots");
     assert_eq!(REVL_LIVE_HOST_RESOURCES.with(|c| c.get()), 0);
+}
+""", encoding="utf-8")
+    result = bench._cargo("run", tmp_path, "--quiet")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
+@pytest.mark.parametrize("backend", ["reference", "selfhost"])
+def test_record_field_values_build_and_run(emitted, reference, tmp_path, backend):
+    # A record literal boxes a scalar into an `Any` field and `Box::new`s the
+    # value of a recursive field the declaration boxes, on both emitters.
+    ir = compile_files([str(CORPUS_DIR / "record_field_values.rvl")])
+    src = (reference.emit(ir) if backend == "reference"
+           else emitted["emit_rust_src"](ir))
+    assert "payload: Value::new(serde_json::Value::from(n))" in src
+    assert "rest: Box::new(Some(chain_end(" in src
+    bench = _load_bench_rust()
+    reason = bench.rust_runtime_reason()
+    if reason is not None:
+        pytest.skip(f"cordis-rs runtime does not resolve here: {reason}")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "Cargo.toml").write_text(
+        reference.cargo_toml("revl_record_field_values"), encoding="utf-8")
+    (tmp_path / "src" / "main.rs").write_text(src + r"""
+fn main() {
+    let c = chain_link(String::from("a"), String::from("b"));
+    assert_eq!(chain_label(c.clone()), "a");
+    let next = (*c.rest).clone().expect("linked");
+    assert_eq!(next.label, "b");
+    assert!((*next.rest).is_none());
+    assert_eq!(slot_tag(int_slot(7)), "int");
+    let s = str_slot(String::from("x"));
+    assert_eq!(s.tag, "str");
+    let j = s.payload.downcast::<serde_json::Value>().expect("boxed json");
+    assert_eq!(*j, serde_json::Value::from("x"));
 }
 """, encoding="utf-8")
     result = bench._cargo("run", tmp_path, "--quiet")

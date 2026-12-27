@@ -142,7 +142,7 @@ use "../stdlib/str.rvl" { trim }
 
 use "./emit_rust_core.rvl" {
   RsCtx, RsTypeTables, Sout, borrow_slot, borrow_str_arg, by_value_tail,
-  checked_method, component_needs_teardown, compute_list_param_borrows,
+  checked_method, component_needs_teardown, compute_list_param_borrows, edge_is_boxed, recursive_boxed_edges,
   compute_str_param_borrows, config_default_lit, constructor,
   emit_component_auto, fn_params_map, generic_variant_params, host_key,
   in_revl_namespace, is_fn_type, list_element_type, listed_used, mentions_name,
@@ -788,168 +788,9 @@ fn emit_v3_functions(functions: List[Any], fr: Map[Str, Str], tables: RsTypeTabl
   return out
 }
 
-// `_inline_cycle_target`: the bare user type a declared field/case type reaches
-// with NO heap indirection in between, or "" when the type cannot make its
-// owner infinite-size. Rust stores `Vec`/`HashMap` payloads on the heap, so a
-// `List[T]`/`Map[K, T]` wrapper already breaks a containment cycle;
-// `Option`/`Result` store their payload INLINE, so `Opt[Node]` is exactly as
-// infinite as a bare `Node` field (E0072/E0391, issue #919). A wrapper chain is
-// unwrapped all the way down (`Opt[Opt[Node]]` is still inline) and the first
-// heap-backed wrapper on the way stops the walk. Returns the RAW name as it
-// appears in `types`, matching the boxed-edge keys.
-fn inline_cycle_target(ftype: Str, types: Any) -> Str {
-  var t = ftype
-  var seen = 0
-  while (true) {
-    let lb = t.indexOf("[")
-    if (!t.endsWith("]") || lb <= 0) {
-      // A bare name is direct containment exactly when it is a declared type.
-      if (value_has(types, t)) { return t }
-      return ""
-    }
-    let head = t.slice(0, lb)
-    let inner = t.slice(lb + 1, t.length() - 1)
-    if (head == "Opt") {
-      t = strip_spaces(inner)
-    } else {
-      if (head == "Result") {
-        // Both payloads are inline; an edge exists if EITHER one recurses.
-        for (part of split_generic(inner)) {
-          let target = inline_cycle_target(part, types)
-          if (target != "") { return target }
-        }
-        return ""
-      } else {
-        // `List`/`Map`/anything else: heap-backed (or unknown), no edge.
-        return ""
-      }
-    }
-    seen = seen + 1
-    if (seen > 64) { return "" }
-  }
-  return ""
-}
-
-// A containment edge the boxing pass reasons over: `owner` reaches `target`
-// through a variant `case` payload or a record `field`, with no heap-backed
-// wrapper in between.
-type BoxEdge = { owner: Str, kind: Str, member: Str, target: Str }
-
-// `_recursive_boxed_edges` result: the case edges and field edges to
-// Box-indirect, keyed by the RAW owner name and the RAW case/field name so the
-// declaration, the constructor and the record literal all agree.
-type BoxedEdges = { cases: Map[Str, Map[Str, Bool]], fields: Map[Str, Map[Str, Bool]] }
-
-fn edge_is_boxed(m: Map[Str, Map[Str, Bool]], owner: Str, member: Str) -> Bool {
-  if (!m.has(owner)) { return false }
-  return match m.lookup(owner) { Some(v) => v.has(member), None => false }
-}
-
-fn edge_box(m: Map[Str, Map[Str, Bool]], owner: Str, member: Str) -> Map[Str, Map[Str, Bool]] {
-  var members: Map[Str, Bool] = Map.empty()
-  if (m.has(owner)) {
-    members = match m.lookup(owner) { Some(v) => v, None => Map.empty() }
-  }
-  return m.set(owner, members.set(member, true))
-}
-
-fn edges_of(adj: Map[Str, List[BoxEdge]], node: Str) -> List[BoxEdge] {
-  return match adj.lookup(node) { Some(v) => v, None => [] }
-}
-
-// Can `goal` be reached from `start` with the already-boxed (now-indirected)
-// edges removed? Breadth-first, so a visited set bounds a cyclic graph.
-fn boxed_reaches(start: Str, goal: Str, adj: Map[Str, List[BoxEdge]],
-                 cases: Map[Str, Map[Str, Bool]],
-                 fields: Map[Str, Map[Str, Bool]]) -> Bool {
-  var seen: Map[Str, Bool] = Map.empty()
-  var queue = [start]
-  var cursor = 0
-  while (cursor < queue.length()) {
-    let node = queue[cursor]
-    cursor = cursor + 1
-    for (e of edges_of(adj, node)) {
-      if (e.kind == "case") {
-        if (edge_is_boxed(cases, node, e.member)) { continue }
-      } else {
-        if (edge_is_boxed(fields, node, e.member)) { continue }
-      }
-      if (e.target == goal) { return true }
-      if (!seen.has(e.target)) {
-        seen = seen.set(e.target, true)
-        queue = queue.push(e.target)
-      }
-    }
-  }
-  return false
-}
-
-// `_recursive_boxed_edges`: the case/field edges that must be `Box`-indirected
-// so a recursive ADT is finite-sized on the Rust tier (E0072), which also
-// breaks the drop-check cycle those types otherwise trigger (E0391).
-//
-// Greedy feedback-edge selection. An edge owner -> target lies on a cycle iff
-// `target` can still reach `owner`; box the first such edge, preferring enum
-// payloads (in declaration order) over struct fields, then repeat until no
-// cycle remains. Each pass boxes at most one edge, so this terminates.
-fn recursive_boxed_edges(types: Any) -> BoxedEdges {
-  var adj: Map[Str, List[BoxEdge]] = Map.empty()
-  var enum_edges: List[BoxEdge] = []
-  var field_edges: List[BoxEdge] = []
-  for (name of value_keys(types)) {
-    let spec = value_field(types, name)
-    let kind = value_str(value_field(spec, "kind"))
-    var edges: List[BoxEdge] = []
-    if (kind == "record") {
-      let fields = value_field(spec, "fields")
-      for (field of value_keys(fields)) {
-        let target = inline_cycle_target(value_str(value_field(fields, field)), types)
-        if (target != "") {
-          let e: BoxEdge = { owner: name, kind: "field", member: field, target: target }
-          edges = edges.push(e)
-          field_edges = field_edges.push(e)
-        }
-      }
-    } else {
-      if (kind == "variant") {
-        for (case of value_list(value_field(spec, "cases"))) {
-          let target = inline_cycle_target(value_str(value_field(case, "payload")), types)
-          if (target != "") {
-            let e: BoxEdge = { owner: name, kind: "case", member: value_str(value_field(case, "name")), target: target }
-            edges = edges.push(e)
-            enum_edges = enum_edges.push(e)
-          }
-        }
-      }
-    }
-    adj = adj.set(name, edges)
-  }
-  var cases: Map[Str, Map[Str, Bool]] = Map.empty()
-  var fields: Map[Str, Map[Str, Bool]] = Map.empty()
-  var changed = true
-  while (changed) {
-    changed = false
-    for (e of enum_edges) {
-      if (edge_is_boxed(cases, e.owner, e.member)) { continue }
-      if (boxed_reaches(e.target, e.owner, adj, cases, fields)) {
-        cases = edge_box(cases, e.owner, e.member)
-        changed = true
-        break
-      }
-    }
-    if (changed) { continue }
-    for (e of field_edges) {
-      if (edge_is_boxed(fields, e.owner, e.member)) { continue }
-      if (boxed_reaches(e.target, e.owner, adj, cases, fields)) {
-        fields = edge_box(fields, e.owner, e.member)
-        changed = true
-        break
-      }
-    }
-  }
-  let result: BoxedEdges = { cases: cases, fields: fields }
-  return result
-}
+// The recursive-ADT boxing pass (`_recursive_boxed_edges`, `edge_is_boxed`)
+// lives in selfhost/emit_rust_core.rvl: the record-literal renderer there reads
+// the same boxed field edges the declarations below box.
 
 // One record's field -> type shape, as an injective string: the fields sorted
 // by name (the reference sorts the `(field, type)` pairs), each pair encoded
@@ -989,6 +830,92 @@ fn record_canonicals(types: Any) -> Map[Str, Str] {
   return canonical
 }
 
+// `_VALUE_WORD`: whether a rendered Rust type names the opaque `Value` as a
+// whole word (not `ValueX` or `MyValue`).
+fn names_value_word(s: Str) -> Bool {
+  var i = s.indexOf("Value")
+  var from = 0
+  while (i >= 0) {
+    let at = from + i
+    let lead = at == 0 ? false : is_ident_code(s.charCodeAt(at - 1))
+    let trail = at + 5 >= s.length() ? false : is_ident_code(s.charCodeAt(at + 5))
+    if (!lead && !trail) { return true }
+    from = at + 1
+    i = s.slice(from, s.length()).indexOf("Value")
+  }
+  return false
+}
+
+fn is_ident_code(c: Int) -> Bool {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+// `_declaration_surfaces`: every surface type a record field or variant
+// payload names.
+fn declaration_surfaces(spec: Any) -> List[Str] {
+  var out: List[Str] = []
+  let fields = value_field(spec, "fields")
+  for (f of value_keys(fields)) { out = out.push(value_str(value_field(fields, f))) }
+  for (case of value_list(value_field(spec, "cases"))) {
+    let payload = value_field(case, "payload")
+    if (!value_is_null(payload)) { out = out.push(value_str(payload)) }
+  }
+  return out
+}
+
+// `_surface_reaches_carrying`: whether a surface type NAMES (its head, or a
+// `Head[..]` argument) a declaration that carries the erased value, resolved
+// structurally. `shadowed` is the declaration's own type parameters.
+fn surface_reaches_carrying(surface: Str, carrying: Map[Str, Bool], shadowed: List[Str]) -> Bool {
+  let t = trim(surface)
+  var n = 0
+  while (n < t.length() && is_ident_code(t.charCodeAt(n))) { n = n + 1 }
+  let head = t.slice(0, n)
+  if (head != "" && shadowed.indexOf(head) < 0 && carrying.has(head)) { return true }
+  let rest = trim(t.slice(n, t.length()))
+  if (head == "" || !rest.startsWith("[") || !rest.endsWith("]")) { return false }
+  for (arg of split_generic(rest.slice(1, rest.length() - 1))) {
+    if (surface_reaches_carrying(arg, carrying, shadowed)) { return true }
+  }
+  return false
+}
+
+// `_value_carrying_types`: the declared types whose emitted Rust item CONTAINS
+// the opaque `Value` (`cordis::Value` implements only `Clone` and `Debug`), so
+// their derive set shrinks (#3019). Containment is transitive.
+fn value_carrying_types(types: Any, tnames: Map[Str, Str]) -> Map[Str, Bool] {
+  var carrying: Map[Str, Bool] = Map.empty()
+  for (name of value_keys(types)) {
+    let spec = value_field(types, name)
+    var params: List[Str] = []
+    for (p of value_list(value_field(spec, "params"))) { params = params.push(value_str(p)) }
+    let scope = with_tparams(tnames, params)
+    for (s of declaration_surfaces(spec)) {
+      if (names_value_word(rust_type_t(s, scope))) { carrying = carrying.set(name, true) }
+    }
+  }
+  var changed = true
+  while (changed) {
+    changed = false
+    var extra: List[Str] = []
+    for (name of value_keys(types)) {
+      if (carrying.has(name)) { continue }
+      let spec = value_field(types, name)
+      var params: List[Str] = []
+      for (p of value_list(value_field(spec, "params"))) { params = params.push(value_str(p)) }
+      for (s of declaration_surfaces(spec)) {
+        if (surface_reaches_carrying(s, carrying, params)) {
+          extra = extra.push(name)
+          break
+        }
+      }
+    }
+    for (name of extra) { carrying = carrying.set(name, true) }
+    changed = extra.length() > 0
+  }
+  return carrying
+}
+
 // `_emit_v3_types`: user `type` decls as Rust items. A record is a `pub struct`
 // (nominal, so `{a:1} == {a:1}` compiles — the `PartialEq` derive is load-bearing,
 // not decoration); a variant is a serde-tagged `pub enum`. Each item is followed
@@ -997,6 +924,9 @@ fn emit_v3_types(types: Any, tnames: Map[Str, Str]) -> List[Str] {
   var out = []
   let boxed = recursive_boxed_edges(types)
   let canonicals = record_canonicals(types)
+  // `_V3_ERASED_DERIVES`: an item holding the erased `Value` derives only
+  // what `cordis::Value` supports (#3019).
+  let carrying = value_carrying_types(types, tnames)
   for (name of value_keys(types)) {
     let spec = value_field(types, name)
     let kind = value_str(value_field(spec, "kind"))
@@ -1008,7 +938,7 @@ fn emit_v3_types(types: Any, tnames: Map[Str, Str]) -> List[Str] {
         out = out.push("")
         continue
       }
-      out = out.push("#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]")
+      out = out.push(carrying.has(name) ? "#[derive(Clone, Debug)]" : "#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]")
       out = out.push(`pub struct ${nm} {`)
       let fields = value_field(spec, "fields")
       for (field of value_keys(fields)) {
@@ -1030,8 +960,13 @@ fn emit_v3_types(types: Any, tnames: Map[Str, Str]) -> List[Str] {
       out = out.push("}")
     } else {
       if (kind == "variant") {
-        out = out.push("#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]")
-        out = out.push(`#[serde(tag = "$kind", content = "$value")]`)
+        if (carrying.has(name)) {
+          out = out.push("#[derive(Clone, Debug)]")
+          out = out.push("// no serde derive: the variant carries the erased `Value`")
+        } else {
+          out = out.push("#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]")
+          out = out.push(`#[serde(tag = "$kind", content = "$value")]`)
+        }
         // issue #2471: a generic variant declares its type parameters, and a
         // payload naming one keeps it (`Jj(T)`), not the `Value` an unknown
         // name falls back to
