@@ -223,9 +223,9 @@ _A2A_MODALITY = {"Str": "text", "Bytes": "file"}
 #: character class up front rather than escaped afterwards (item 416f).
 _AUTHORITY_RE = re.compile(
     r"^(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9\-.]*[A-Za-z0-9])?)"
-    r"(?::[0-9]{1,5})?$")
+    r"(?::[0-9]{1,5})?\Z")
 
-_IDENT_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+_IDENT_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 
 
 def _snake(name: str) -> str:
