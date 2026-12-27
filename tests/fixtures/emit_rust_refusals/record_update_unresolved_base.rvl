@@ -1,0 +1,15 @@
+// Functional record update whose base type the rust emitter cannot resolve.
+// The frontend admits an update on an applied generic record (issue #3844),
+// but `Box[Int]` is an application, not a declared type: the reference's
+// `record_field_types` answers no fields for it, so the reference REFUSES by
+// name ("functional record update needs the base's declared record type").
+// go documents the same limit in docs/records.md §6 ("One narrower limit").
+// The self-host port answers with an `<<UNSUPPORTED-record_update>>` marker.
+//
+// This is not a byte-agreement case, so it cannot live in the tier's CORPUS:
+// there are no reference bytes to agree with. The line-coverage gate drives
+// both halves over it here, which is the only way the reference's refusal arm
+// and the port's marker ever run.
+type Box[T] = { v: T }
+
+fn bump(b: Box[Int]) -> Box[Int] { return { b | v = b.v + 1 } }

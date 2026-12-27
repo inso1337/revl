@@ -240,7 +240,7 @@ _STRING_FIELDS = ("until", "residence", "hold")
 _LIST_FIELDS = ("deleters", "derivatives")
 _REQUIRED_FIELDS = ("until", "residence", "deleters")
 
-_RESIDENCE_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+_RESIDENCE_RE = re.compile(r"^[a-z][a-z0-9-]*\Z")
 
 #: Overridden by `REVL_RETENTION_AS_OF` (an RFC-3339 instant). See the module
 #: docstring: one evaluation instant per compile, so a refusal is reproducible.

@@ -705,6 +705,7 @@ class _Records:
         self.decls: dict[str, str] = {}          # revl type name -> declaration
         self.origin: dict[str, str] = {}         # revl type name -> where found
         self.kind: dict[str, str] = {}           # revl type name -> "record"/"variant"
+        self._find_def_cache: dict[tuple[str, str], dict | None] = {}
 
     # -- module loading / import resolution -------------------------------
     def _load(self, path: str) -> str:
@@ -887,7 +888,22 @@ class _Records:
         """Locate `name`'s definition, following local imports. Returns
         `{"module", "fields"}` for a record, `{"module", "alias"}` for a bare
         type alias, or None. `seen` is the set of `(name, module)` already
-        visited, so an interface- or import-cycle terminates."""
+        visited, so an interface- or import-cycle terminates.
+
+        Top-level calls (empty `seen`) are memoized per `(name, ctx)`: the
+        module text is immutable for the life of the importer, so repeated
+        resolutions of the same nominal in the same module do not re-scan.
+        Recursive calls (non-empty `seen`) bypass the cache — their result
+        depends on the cycle-detection state."""
+        if not seen:
+            key = (name, ctx)
+            if key not in self._find_def_cache:
+                self._find_def_cache[key] = self._find_def_impl(name, ctx, seen)
+            return self._find_def_cache[key]
+        return self._find_def_impl(name, ctx, seen)
+
+    def _find_def_impl(self, name: str, ctx: str,
+                       seen: frozenset[tuple[str, str]]) -> dict | None:
         if (name, ctx) in seen:
             return None
         seen = seen | {(name, ctx)}
@@ -905,7 +921,7 @@ class _Records:
                 inherited: list[tuple[str, str, bool]] = []
                 for raw in _split_top(hm.group(1)):
                     base = re.sub(r"<[^>]*>", "", raw).split(".")[-1].strip()
-                    parent = base and self._find_def(base, ctx, seen)
+                    parent = base and self._find_def_impl(base, ctx, seen)
                     if parent and "fields" in parent:
                         inherited += parent["fields"]
                 fields = inherited + fields
@@ -937,7 +953,7 @@ class _Records:
         target = self._imports_of(ctx).get(name)
         if target is not None:
             self._load(target)
-            return self._find_def(name, target, seen)
+            return self._find_def_impl(name, target, seen)
         return None
 
     # -- public: resolve one nominal type ---------------------------------
