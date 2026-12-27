@@ -219,17 +219,17 @@ fn unlowered_refusal(ir: Any) -> Str {
 // emitted: the reference's `compile_to` runs `refuse_admission` (src/revl/
 // holes.py) on the IR before any emitter runs, and every reference backend
 // carries the same walk as a backstop, because a hole type-checks but has no
-// implementation — emitting it hands a foreign compiler source revl knew was
+// implementation; emitting it hands a foreign compiler source revl knew was
 // unfinished. The self-host emitted `<<UNSUPPORTED-EXPR:hole>>`, target source
 // no host compiler can load. This ports `collect` and the T3 diagnostic: the
-// EMITTABLE sections only (components, functions, tests, externs — the
+// EMITTABLE sections only (components, functions, tests, externs; the
 // compiler's own `holes` report is not IR and is never mistaken for a hole in
 // the program), an ITERATIVE pre-order with children pushed reversed so they
 // pop in order (recursion met the host stack on a deep expression, reference
 // issue #3399), and the stable sort by (file, line) the reference applies
 // before rendering. The wire is the reference's own `code|message`, the shape
 // every REFUSED wire carries. The producer stamps `"<string>"` on every hole
-// node's `file` key (lower.rvl::hole_json — an environment artifact no emitter
+// node's `file` key (lower.rvl::hole_json; an environment artifact no emitter
 // read until this walk did), so the message renders the DRIVER's document
 // name, which is the name the reference stamps on the same hole.
 fn holes_collect(ir: Any) -> List[Any] {
@@ -257,8 +257,8 @@ fn holes_collect(ir: Any) -> List[Any] {
 }
 
 // The reference's sort key is (str(file), line or 0). Every hole in one
-// driver IR belongs to the one document being compiled — the linked sections
-// (externs, services, types) carry no expressions — so the file half is
+// driver IR belongs to the one document being compiled; the linked sections
+// (externs, services, types) carry no expressions; so the file half is
 // constant and the line half decides; `value_int` answers 0 on a missing
 // line, which is the reference's `or 0`.
 fn hole_before(a: Any, b: Any) -> Bool {

@@ -3625,7 +3625,7 @@ _ISSUE_2399_COMPILED.update({
         "type M = Int\nprop test \"p\" (n: M) {\n  let y: M = n\n  assert y == n\n}\n"),
     # "hole_alias" moved out of this table: a draft with an open hole still
     # COMPILES on both sides (the reference refusal above stays ""), but the
-    # driver no longer EMITS it — issue #4214 made compile_to_at refuse it
+    # driver no longer EMITS it; issue #4214 made compile_to_at refuse it
     # with the reference's T3 diagnostic, pinned in
     # tests/test_selfhost_holes_refusal_4214.py.
     "generic_record_nested_in_test": _BOX + _test_doc("  let b: Box[Box[Int]] = { v: { v: 1 } }"),

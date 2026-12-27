@@ -3,21 +3,21 @@
 where the reference refuses.
 
 The reference's rule (docs/holes.md, src/revl/holes.py): a draft with an open
-hole COMPILES — the checker verdicts the parts an author has written — but may
+hole COMPILES; the checker verdicts the parts an author has written; but may
 never run, so `compile_to` runs `refuse_admission` on the IR before any
 emitter and every backend carries the same walk as a backstop. The refusal is
 the T3 diagnostic: `admission refused: this candidate still has N typed
-holes — file:line (`Type`), ...`.
+holes; file:line (`Type`), ...`.
 
 `selfhost/compile.rvl` now ports that walk as `holes_refusal`, called in
 `compile_to_at` and `compile_to_into` after the IR is parsed and before any
 emitter runs: the EMITTABLE sections only (components, functions, tests,
-externs — the compiler's own `holes` report is not IR), an ITERATIVE pre-order
+externs; the compiler's own `holes` report is not IR), an ITERATIVE pre-order
 with children pushed reversed so they pop in order (a recursive walk met the
 host stack on a deep expression, reference issue #3399), the stable sort by
 line the reference applies before rendering, and the driver's document name
 rendered in the message (the producer stamps `"<string>"` on every hole
-node's `file` key — an environment artifact no emitter read until this walk
+node's `file` key; an environment artifact no emitter read until this walk
 did). The wire is the reference's own `code|message`, the shape every
 REFUSED wire carries.
 
@@ -135,8 +135,8 @@ def test_hole_draft_is_refused_like_the_reference(native_driver, name, tier):
 
 def test_compile_to_at_renders_the_document_name(native_driver, tmp_path):
     """The issue's exact call form: `compile_to_at(source, "py", path)`. The
-    message names the document the way the reference stamps it — the
-    CWD-relative spelling — not the producer's hardcoded `"<string>"`."""
+    message names the document the way the reference stamps it; the
+    CWD-relative spelling; not the producer's hardcoded `"<string>"`."""
     src = CASES["issue_repro"]
     doc = tmp_path / "draft.rvl"
     doc.write_text(src, encoding="utf-8")
