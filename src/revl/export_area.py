@@ -50,7 +50,7 @@ def operator_generated():
     compiles as author-written, because a label can hide text an agent
     exported. This marker is the one way a site asserts operator trust for
     such text, and only a code path that builds its source itself and never
-    takes author text may set it — each site carries a sentence saying why.
+    takes author text may set it; each site carries a sentence saying why.
     Disk reads are never affected: a `use` that reaches a file under
     `.revl/export/` still compiles it as author-written."""
     token = _OPERATOR_GENERATED.set(True)
@@ -206,8 +206,8 @@ class CliRule:
         name it read it by), else `profile` unchanged."""
         if not self.exported(filename):
             # fail closed (command rule only): a name that is no real
-            # operator file — a virtual or relative label, a path remembered
-            # from an earlier read, in-memory text — compiles as
+            # operator file: a virtual or relative label, a path remembered
+            # from an earlier read, in-memory text: compiles as
             # author-written unless the site marked it operator-generated.
             # `--trust-exported` keeps its meaning (files under
             # `.revl/export/`) and does not lift a label.
@@ -227,7 +227,7 @@ class CliRule:
         A relative spelling stays a label even when a file of that name sits
         in the cwd, because the text compiled under it may not be that
         file's text. A real file under an export directory never reaches
-        here — `exported` decided it first."""
+        here; `exported` decided it first."""
         if not self.fail_closed or _OPERATOR_GENERATED.get():
             return False
         return not (os.path.isabs(filename) and os.path.isfile(filename))

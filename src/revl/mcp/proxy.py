@@ -547,7 +547,7 @@ class Proxy:
         # authors none of it and has no verb that could (no load/swap/edit),
         # and upstream text reaches it only inside `//` comments.
         from ..export_area import operator_generated  # noqa: PLC0415
-        # operator-generated marker: the why is the comment above — the proxy
+        # operator-generated marker: the why is the comment above; the proxy
         # builds this source from the classifier's output and no MCP verb lets
         # the client author any of it
         with operator_generated():
