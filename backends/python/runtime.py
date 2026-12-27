@@ -102,6 +102,8 @@ __all__ = [
     "read_only_latch_path",
     # issue #1932: the built-in `Result` cases, defined ONCE for every module
     "Ok", "Err",
+    # issue #3449: the skip sentinel, defined ONCE for every module
+    "_RevlSkip",
 ]
 
 
@@ -161,6 +163,30 @@ class Err:
 
     def __hash__(self):
         return hash(("Err", self.value))
+
+
+# ---------------------------------------------------------------------------
+# The skip sentinel (issue #3449)
+# ---------------------------------------------------------------------------
+#
+# Defined HERE, once, for the same reason `Ok`/`Err` are (see the comment
+# above them): every emitted module is its own `types.ModuleType`, so a
+# `class _RevlSkip` written into each module that carries a skipped test
+# would be a DIFFERENT class object per module, and the runner could not
+# catch it by isinstance: it would have to recognise the raise by a marker
+# attribute instead, and ANY exception carrying that attribute would then
+# read as a skip, masking a real failure as one (the review concern on
+# PR #4241). Importing the class from this module gives the runner and every
+# emitted module the one definition the whole process shares, exactly like
+# the `Result` cases. The emitter imports it only when a test carries a
+# `skip` modifier, so a skip-free document's output is byte-identical.
+class _RevlSkip(Exception):
+    """Raised by a test carrying a `skip "reason"` modifier, before its body
+    runs (docs/design/dx/1-test-and-assert.md, issue #3449).
+
+    The single argument is the reason string; `str(error)` is the reason the
+    runner reports. The runner catches this class by isinstance: only the
+    genuine sentinel skips, never an arbitrary exception."""
 
 
 # ---------------------------------------------------------------------------

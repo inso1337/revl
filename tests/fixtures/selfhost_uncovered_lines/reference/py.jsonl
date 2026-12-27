@@ -162,6 +162,12 @@
 
 ["function", "issue-3407-direct-read-guards-on-input-the-frontend-refuses", "_dict_receivers.builds", 1, 1]
 
+["reason", "issue-3449-test-skip-modifier-reference-only", "issue #3449: the `skip \"reason\"` / `skip when <expr> \"reason\"` test modifier is emitted by backends/python/emit.py (`_emit_tests`' per-test skip wrapper, and `_skip_sentinel_imports`' import of the `_RevlSkip` sentinel that is defined once in backends/python/runtime.py and caught by the runner via isinstance) but selfhost/parser.rvl, lower.rvl and emit_py.rvl do not carry it yet, so no byte-agreement corpus document can reach these statements: the port would not parse it. The reference half is pinned by tests/test_test_command.py::test_a_skipped_test_is_reported_skipped_with_its_reason and its siblings, including test_skip_sentinel_is_the_shared_runtime_class. Porting the modifier to the self-host pipeline removes this record."]
+
+["function", "issue-3449-test-skip-modifier-reference-only", "_emit_tests", 8, 8]
+
+["function", "issue-3449-test-skip-modifier-reference-only", "_skip_sentinel_imports", 1, 1]
+
 ["reason", "item-130-4-5-replay-rendering-backends-python", "Item 130 §4.5 replay rendering: backends/python/emit.py::_replay_kwarg renders the `replay=` keyword for a provider declaration or a consumer request. selfhost/emit_py.rvl ports the component `host` call but refuses a replay-declaring `Stream.source()` by name, and no corpus document can declare replay yet: the self-host gate refuses the `replay(…)` clause with G1, a false reject the gate/reference census reports for any census-directory document. The reference half is pinned by tests/test_stream_reactive.py, the port's refusal by tests/test_selfhost_emit_py.py::test_a_declared_stream_replay_is_named_not_dropped, and the runtime half by backends/python/tests/test_stream_runtime.py."]
 
 ["function", "item-130-4-5-replay-rendering-backends-python", "_replay_kwarg", 3, 3]
