@@ -64,7 +64,7 @@ def test_percent_escaping_is_preserved_around_the_escape():
 
 
 def test_placeholder_mapping_is_unchanged_without_literal_dollars():
-    # Control: no `$$` anywhere — the k-th placeholder still takes the k-th
+    # Control: no `$$` anywhere; the k-th placeholder still takes the k-th
     # argument, so this passes on the base emitter too.
     got = emit._format("$0 + $1", ["a", "b"], ["Str", "Str"])
     assert got == '(a + " + " + b)'
@@ -94,7 +94,7 @@ def test_component_emission_has_no_phantom_placeholder():
     assert '("$0 is literal " + item)' in code
     assert 'fmt.Sprintf("price: $")' in code
     # The List-typed arg cannot join the `+` chain, so it takes the Sprintf
-    # fallback — with exactly one verb for its one argument.
+    # fallback; with exactly one verb for its one argument.
     assert 'fmt.Sprintf("sum: $5 from %v", xs)' in code
     assert "cost: $%v" not in code
     assert "price: $$" not in code
