@@ -6,7 +6,7 @@ function declared to return `<T>`" at the return's own line, code-less; the
 design's §4.3 vocabulary (docs/design/457-selfhost-type-layer.md) files the
 message under the append-only TYPE tag, and selfhost/lower.rvl's fb_walk
 return arm now spells it byte for byte. This file pins the agreement
-directly — gate wire against the reference's live RevlError — rather than
+directly; gate wire against the reference's live RevlError; rather than
 adding rows to tests/test_selfhost_lower.py's REJECTED_PROGRAMS /
 ACCEPTED_PROGRAMS: those lists are census-enumerated oracle corpora whose
 provenance floor (tests/fixtures/corpus_provenance.json, selfhost_oracle 82%)
