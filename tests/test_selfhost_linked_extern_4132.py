@@ -5,12 +5,12 @@ The reference lowers the MERGED program, so a body that does arithmetic on a
 linked extern's result is typed by that extern's signature and the bin node
 carries the `operands` annotation the emitters read for the check. The native
 driver lowered the document alone and linked the externs into the IR
-afterwards, so the annotation — and the check — was missing: the py tier
+afterwards, so the annotation (and the check) was missing: the py tier
 emitted the generic `_revl_add` helper, the ts tier no `revlI64` wrap, the
 rust tier a bare `+`. The driver now threads the pure closure's module texts
 into the producer (`lower_to_ir_linked_refs_at`), whose callable table feeds
-the fn bodies and — like the reference's `_lower_tests` (roadmap item 182),
-which gives a test body the same callable scope a fn body has — the test
+the fn bodies and, like the reference's `_lower_tests` (roadmap item 182),
+which gives a test body the same callable scope a fn body has, the test
 bodies.
 
 Every document below is compiled both ways and the target bytes compared: the
@@ -38,7 +38,7 @@ TIER_SUBDIR = {"py": "python", "rust": "rust", "ts": "typescript"}
 
 def _exec_selfhost(rvl_relpath: str) -> dict:
     """Compile a self-host stage with revl, emit python, exec it, and return
-    its module namespace — the same harness tests/test_selfhost_compile.py
+    its module namespace; the same harness tests/test_selfhost_compile.py
     uses."""
     ir = compile_files([str(ROOT / rvl_relpath)])
     assert ir["ir_version"] == 3
@@ -65,7 +65,7 @@ def _exec_selfhost(rvl_relpath: str) -> dict:
 
 
 def _load_reference_emit(tier: str):
-    """The reference emitter for a tier, loaded by path — the exact file the
+    """The reference emitter for a tier, loaded by path, the exact file the
     self-host emitter mirrors, and the ground truth for ``compile to <tier>``."""
     spec = importlib.util.spec_from_file_location(
         "ref_emit_" + tier + "_4132", ROOT / "backends" / TIER_SUBDIR[tier] / "emit.py")
@@ -76,7 +76,7 @@ def _load_reference_emit(tier: str):
 
 @pytest.fixture(scope="module")
 def compile_rvl() -> dict:
-    """selfhost/compile.rvl — the co-compiled native pipeline. The path-taking
+    """selfhost/compile.rvl, the co-compiled native pipeline. The path-taking
     driver is handed the same CWD-relative spelling the reference's
     ``parse_file`` stamps, so the byte comparison names the same file."""
     ns = _exec_selfhost("selfhost/compile.rvl")
@@ -129,7 +129,7 @@ def test_linked_extern_arithmetic_matches_the_reference(
 @pytest.mark.parametrize("shape", sorted(SHAPES))
 def test_root_extern_arithmetic_control(
         compile_rvl, reference_emit, tmp_path, tier, shape):
-    """The same extern declared in the root module — the issue's unaffected
+    """The same extern declared in the root module, the issue's unaffected
     case for fn bodies; the test_body shape pins the test-scope half of the
     fix (roadmap item 182), which the fn bodies already had."""
     doc = tmp_path / "root.rvl"
