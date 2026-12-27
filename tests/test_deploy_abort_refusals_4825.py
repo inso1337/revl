@@ -19,10 +19,10 @@ The ABORT leg never touches the staged bytes (the runner loads nothing that
 outlives its exchange), so these tests need no bundle fixture: synthetic
 bundle paths are enough.
 
-The file also carries the docs-agreement guard for the four docstrings fixed
-under the same issue (the ABORT routing and the three phases), scanned from
-the source with `ast` the way `test_deploy_docs_2716.py` scans the admission
-table.
+The file also carries the docs-agreement guard for the docstrings fixed
+under the same issue (the ABORT routing, the three phases, and the
+fail-closed driver list), scanned from the source with `ast` the way
+`test_deploy_docs_2716.py` scans the admission table.
 """
 
 from __future__ import annotations
@@ -172,16 +172,18 @@ def test_wrong_phase_abort_receipt_is_refused():
 
 
 # ---------------------------------------------------------------------------
-# docs agreement: the four corrected docstrings name the ABORT leg
+# docs agreement: the corrected docstrings name the ABORT leg
 # ---------------------------------------------------------------------------
 
-#: symbol -> (substrings the docstring must carry, substrings it must not)
+#: symbol -> (substrings the docstring must carry, substrings it must not).
+#: Methods are keyed "Class.method"; the scanner below resolves them.
 DOCSTRING_EXPECTATIONS = {
     "serve_deploy_request": (["serve_abort_request", "ABORT_REQUEST_KIND"], []),
     "InProcessTransport": (["serve_abort_request", "all three phases"],
                            ["BOTH phases"]),
-    "ProcessRunnerTransport": (["ABORT abort-requests", "all three phases"],
-                               ["BOTH phases"]),
+    "InProcessTransport.send": (["serve_abort_request"], []),
+    "ProcessRunnerTransport": (["ABORT abort-requests", "all three phases",
+                                "request_abort"], ["BOTH phases"]),
     "deploy_admit_command": (["serve_abort_request", "all three phases"],
                              ["BOTH phases"]),
 }
@@ -190,24 +192,32 @@ DOCSTRING_EXPECTATIONS = {
 def _docstrings() -> dict[str, str]:
     tree = ast.parse(DEPLOY_SRC.read_text(encoding="utf-8"))
     found: dict[str, str] = {}
-    for node in ast.walk(tree):
-        if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
-                              ast.ClassDef))
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            if node.name in DOCSTRING_EXPECTATIONS:
+                found[node.name] = ast.get_docstring(node) or ""
+            for child in node.body:
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    qualified = f"{node.name}.{child.name}"
+                    if qualified in DOCSTRING_EXPECTATIONS:
+                        found[qualified] = ast.get_docstring(child) or ""
+        elif (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                 and node.name in DOCSTRING_EXPECTATIONS):
             found[node.name] = ast.get_docstring(node) or ""
     return found
 
 
-def test_docstring_scan_finds_the_four_abort_leg_sites():
-    # Positive control: the scan must see the four docstrings, or the guard
-    # below would pass vacuously.
+def test_docstring_scan_finds_the_abort_leg_sites():
+    # Positive control: the scan must see every guarded docstring, or the
+    # guard below would pass vacuously.
     assert set(_docstrings()) == set(DOCSTRING_EXPECTATIONS)
 
 
 def test_deploy_docstrings_describe_the_abort_leg():
     """Issue #4825: the docstrings that rode on PR #4167 describing only
-    PREPARE and COMMIT must name the ABORT routing and the three phases, so a
-    regression to the stale text fails here."""
+    PREPARE and COMMIT must name the ABORT routing, the three phases, and
+    request_abort in the fail-closed driver list, so a regression to the
+    stale text fails here."""
     docs = _docstrings()
     for name, (required, forbidden) in DOCSTRING_EXPECTATIONS.items():
         for needle in required:

@@ -1883,8 +1883,9 @@ class InProcessTransport:
         The json round trips are what make this a faithful stub and not just a
         function call: they are the bytes a real channel would carry.
 
-        A commit-request is routed to the COMMIT runner; everything else goes to
-        the PREPARE runner (which itself fail-closes on anything it cannot parse,
+        A commit-request is routed to the COMMIT runner, an abort-request to
+        :func:`serve_abort_request` (ABORT), and everything else goes to the
+        PREPARE runner (which itself fail-closes on anything it cannot parse,
         so an unknown kind still refuses rather than being silently mis-served)."""
         on_far_side = json.loads(json.dumps(request_wire))
         response_wire = serve_deploy_request(
@@ -1938,7 +1939,7 @@ class ProcessRunnerTransport:
     on this transport. A runner that dies rather than answering is not an error
     the conductor swallows: :meth:`send` returns a sentinel wire dict that every
     ``from_wire`` rejects, so :func:`request_admission` / :func:`request_commit`
-    fail closed to a :data:`LINK_TRANSPORT` refusal.
+    / :func:`request_abort` fail closed to a :data:`LINK_TRANSPORT` refusal.
     """
 
     def __init__(self, argv: Sequence[str], *, cwd: Optional[Path | str] = None,
