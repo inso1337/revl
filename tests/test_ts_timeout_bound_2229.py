@@ -322,3 +322,68 @@ def test_keyboard_interrupt_leaves_no_child_alive(monkeypatch, tmp_path):
         time.sleep(0.1)
     os.kill(grandchild, 9)
     pytest.fail("the grandchild survived the interrupt")
+
+
+def test_windows_bound_stops_tree_without_killpg(monkeypatch):
+    """Issue #3973: with no `os.killpg` (Windows) the bound still ends in the
+    bound's own TimeoutExpired, the tree is stopped with `taskkill /T`, and
+    nothing raises AttributeError."""
+    monkeypatch.delattr(os, "killpg")
+    ran = []
+
+    class _Sub(_Subprocess):
+        CREATE_NEW_PROCESS_GROUP = 512
+        DEVNULL = subprocess.DEVNULL
+
+        @staticmethod
+        def run(argv, **kwargs):
+            ran.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(T, "subprocess", _Sub)
+    _World.hits_the_bound = True
+    with pytest.raises(subprocess.TimeoutExpired):
+        T._ts_foreground(["vitest"], ROOT, 30)
+    assert ran[0][:2] == ["taskkill", "/T"] and "/F" not in ran[0]
+    assert ran[-1][:3] == ["taskkill", "/F", "/T"]
+    assert "start_new_session" not in _World.calls[0].kwargs
+    assert _World.calls[0].kwargs["creationflags"] == 512
+
+
+def _windows_world(monkeypatch, run, alive=True):
+    monkeypatch.delattr(os, "killpg")
+    monkeypatch.setattr(_FakeProc, "poll", lambda self: None if alive else 0,
+                        raising=False)
+    monkeypatch.setattr(_FakeProc, "terminate", lambda self: None, raising=False)
+
+    class _Sub(_Subprocess):
+        CREATE_NEW_PROCESS_GROUP = 512
+        DEVNULL = subprocess.DEVNULL
+
+    _Sub.run = staticmethod(run)
+    monkeypatch.setattr(T, "subprocess", _Sub)
+    _World.hits_the_bound = True
+
+
+def test_windows_taskkill_missing_still_ends_in_the_bound(monkeypatch):
+    """Issue #3973: no taskkill on PATH (FileNotFoundError) falls back to the
+    child alone and still ends in TimeoutExpired, no traceback."""
+    def run(argv, **kwargs):
+        raise FileNotFoundError("taskkill")
+
+    _windows_world(monkeypatch, run)
+    with pytest.raises(subprocess.TimeoutExpired):
+        T._ts_foreground(["vitest"], ROOT, 30)
+    assert getattr(_World.calls[0], "killed_directly", False)
+
+
+def test_windows_forced_taskkill_failure_kills_leader(monkeypatch):
+    """Issue #3973: a forced taskkill that exits non-zero (access denied) with
+    the leader alive reaches process.kill(); the soft step never raises."""
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0 if "/F" not in argv else 1)
+
+    _windows_world(monkeypatch, run)
+    with pytest.raises(subprocess.TimeoutExpired):
+        T._ts_foreground(["vitest"], ROOT, 30)
+    assert _World.calls[0].killed_directly is True
