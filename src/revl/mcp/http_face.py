@@ -241,8 +241,8 @@ def _template_regex(template: str) -> "re.Pattern":
     try:
         return re.compile("^" + "".join(parts) + "$")
     except re.error as error:
-        # P5-02 (#4475): a duplicate placeholder (`/x/{id}/{id}`) compiles —
-        # the compile-time refusal lives in twinned lower.py — and used to
+        # P5-02 (#4475): a duplicate placeholder (`/x/{id}/{id}`) compiles;
+        # the compile-time refusal lives in twinned lower.py; and used to
         # surface as a raw re.error traceback at serve time. Raise the
         # caller-rendered ValueError this module uses for refusals instead.
         raise ValueError(
@@ -1810,7 +1810,7 @@ def serve_http(ir: dict, config: dict | None = None, *,
     try:
         # P5-02 (#4475): the face constructor builds the route regexes, so a
         # route the compiler admitted but `re` refuses (a duplicate
-        # placeholder) used to raise here BEFORE this try — a raw traceback
+        # placeholder) used to raise here BEFORE this try; a raw traceback
         # with the loaded session never rolled back. Inside the try, the
         # except below aborts the load like any other failed boot.
         face = HttpComposedServer(session, composition=composition, decode=decode,
