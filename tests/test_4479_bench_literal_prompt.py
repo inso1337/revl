@@ -10,7 +10,7 @@ wrote the file when the prompt was loaded.
 The value is now read with `ast.literal_eval`: only literal prompts are
 accepted, and an expression prompt (f-string, concatenation, call) refuses
 with a clear KeyError instead of executing. eval-with-emptied-builtins is
-not a substitute — object-graph traversal escapes it (issue #4459).
+not a substitute; object-graph traversal escapes it (issue #4459).
 
 Behavior change, documented: expression prompts are no longer accepted.
 No in-repo arm-src consumers exist to verify against; the bench tool is a
