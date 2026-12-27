@@ -2,14 +2,14 @@
 reference used as an undo-less `effect` (`component e { effect Map }`).
 
 The reference's parser defers a bare name and `_lower_effect_step` refuses it
-under G4 — "effect has no `undo` and `Map` is not pure" — while the selfhost
+under G4; "effect has no `undo` and `Map` is not pure"; while the selfhost
 gate's `effect_no_undo_scan` only saw dotted acquisition heads
 (`es_dotted_acq` demands a `.` after the head ident) and the called `local`
 extern form, so it admitted the bare constructor reference: a FAIL-OPEN. The
 scan now refuses a clean bare host-root name (`is_host_root`: Map, Pool, Job,
 Stream) with the same generic sentence, at the same pps phase the dotted twin
 rides. Builtin type names are not values (T1 on both sides), undeclared names
-still fall through to G1, and the extern classes keep their own wordings — the
+still fall through to G1, and the extern classes keep their own wordings; the
 witnessed/acquire declared-inverse sentences and the bare plain-fn/pure-extern
 twins remain open (see the issue comment for the probed matrix).
 
