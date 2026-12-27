@@ -8174,7 +8174,12 @@ def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
             declared = field_types.get(k)
             if declared not in ctx.declaration_params(raw_type):
                 rendered = _coerce_any_arg(v, rendered, declared, ctx)
-            if ctx.field_is_boxed(type_name, _ident(k, "record field")):
+            # Look the field up by its RAW source name, like the construction
+            # site after #4515 and the read site already do: boxed_fields is
+            # keyed by raw (type, field) names, so the mangled ident misses
+            # exactly when mangling changed the name (a Rust keyword) and the
+            # update would emit an unwrapped value against a declared Box<T>.
+            if ctx.field_is_boxed(type_name, k):
                 rendered = f"Box::new({rendered})"
             updates.append(f"{_ident(k, 'record field')}: {rendered}")
         return (f"{{ let _r = {base}; "
