@@ -1,9 +1,9 @@
 """P4-LSP-001 (#4470): the client-controlled URI reached the disk.
 
 `_filename(uri)` stripped the `file://` prefix and the server passed the
-result into every analysis entry point. The two that compile — `_publish`
+result into every analysis entry point. The two that compile; `_publish`
 (via `compute_diagnostics`) and `_code_action` (via `compute_code_actions`,
-which re-runs `compute_diagnostics`) — handed the client-controlled path to
+which re-runs `compute_diagnostics`); handed the client-controlled path to
 `compile_source`, whose export-rule path stats it
 (`export_area.exported` -> `os.path.isfile`): a file-existence oracle for
 any path the client names, observable through the diagnostics that come
@@ -13,7 +13,7 @@ Both calls now compile under the placeholder filename default
 (`"<lsp>.rvl"`), which no disk path ever stats. Nothing observable changes:
 LSP diagnostic messages are built from `classify(error)`, which carries the
 message without the file name, and the non-compiling entry points (hover,
-definition, symbols, references, completion) keep the display name — they
+definition, symbols, references, completion) keep the display name; they
 never reach the disk with it (the parser and lexer perform no IO).
 """
 
@@ -51,7 +51,7 @@ def _open(server: LspServer, uri: str, text: str) -> None:
 
 def test_a_direct_compile_still_stats_the_filename_it_is_given(isfile_calls):
     """Non-vacuousness control: the export-rule stat exists on the compile
-    path and the recording catches it — what the server no longer does."""
+    path and the recording catches it; what the server no longer does."""
     compile_source(CLEAN, PROBE_PATH)
     assert PROBE_PATH in isfile_calls
 
@@ -82,7 +82,7 @@ def test_code_action_never_stats_the_client_uri_path(isfile_calls):
 
 
 def test_diagnostics_are_still_published_for_a_rejected_document(isfile_calls):
-    """Control: the publish itself is unchanged — same diagnostics, same
+    """Control: the publish itself is unchanged; same diagnostics, same
     shape, only the compile filename moved to the placeholder."""
     server = LspServer()
     out = server.handle({

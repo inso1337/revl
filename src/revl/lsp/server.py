@@ -164,7 +164,7 @@ class LspServer:
 
     def _publish(self, uri: str | None) -> dict:
         # P4-LSP-001 (#4470): the compile under this call used to receive
-        # `_filename(uri)` — the client-controlled path — and compile_source's
+        # `_filename(uri)`; the client-controlled path; and compile_source's
         # export-rule path stats it (`export_area.exported` -> os.path.isfile),
         # a file-existence oracle for the client. The placeholder default is
         # compiled under instead; no LSP output embeds the filename (diagnostic
@@ -270,7 +270,7 @@ def _filename(uri: str | None) -> str:
     """A display filename for the parser and lexer from a `file://` URI.
 
     Only the non-compiling analysis entry points (hover, definition, symbols,
-    references, completion) receive this name — they never reach the disk with
+    references, completion) receive this name; they never reach the disk with
     it. The two entry points that DO compile (`_publish` and `_code_action`,
     via `compute_diagnostics` -> `compile_source`) pass the placeholder
     default instead: compile_source's export-rule path stats the filename
