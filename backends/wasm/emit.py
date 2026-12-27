@@ -7496,6 +7496,41 @@ def _refuse_fault_tests(ir) -> None:
         f"module that is not emitted for this tier."
     )
 
+
+def _refuse_skip_tests(ir) -> None:
+    """issue #3449 fail-closed guard (PR #4241 review): a test carrying the
+    `skip` modifier on a tier whose emitter does not implement it is REFUSED
+    by name, never emitted with the modifier dropped. A dropped skip runs the
+    body and counts it as passed, which docs/design/dx/1-test-and-assert.md
+    #3449 forbids ("a skipped unit is never counted as passed on any tier").
+    The py tier implements the modifier (backends/python/emit.py
+    `_emit_tests`); the doc-specified wasm mechanism (a `__revl_skip_<n>`
+    export the harness calls before the test export, an unconditional skip
+    being a unit the harness does not call) is the cross-tier port follow-up.
+    Until that lands this tier refuses, naming the tier, the test and the
+    reason, so the gate reports TIER_REFUSED and no runner can silently
+    execute a skipped body. `lifecycle test` units never reach this emitter
+    from the wasm runner (they are stripped before emit and driven by
+    backends/wasm/lifecycle.py), so the driver carries the same guard for
+    them in src/revl/test.py `_run_wasm_lifecycle`."""
+    carrying = [
+        (test.get("name"), (test.get("skip") or {}).get("reason"))
+        for test in (ir or {}).get("tests") or []
+        if test.get("skip")
+    ]
+    if not carrying:
+        return
+    named = ", ".join(
+        f"test {name!r} (reason: {reason!r})" for name, reason in carrying)
+    raise EmitError(
+        f"`skip` on {named}: the wasm tier does not implement the skip "
+        f"modifier yet, so it refuses the document rather than run a skipped "
+        f"test's body and count it as passed "
+        f"(docs/design/dx/1-test-and-assert.md #3449). Run it on the py tier, "
+        f"or drop the `skip` modifier for this tier."
+    )
+
+
 def _refuse_lifecycle_tests(tests: list) -> None:
     """`lifecycle test` blocks (syntax-2.0 §7.1) are reference-tier only.
 
@@ -7949,6 +7984,7 @@ def emit(ir: dict, record: bool = False, prune: bool = True) -> dict[str, str]:
     _refuse_ui_transaction_units(ir)
 
     _refuse_fault_tests(ir)
+    _refuse_skip_tests(ir)
 
     _refuse_lifecycle_tests(ir.get("tests") or [])
     version = ir.get("ir_version")
