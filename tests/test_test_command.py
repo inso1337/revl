@@ -804,3 +804,195 @@ def test_the_resolve_probe_is_asked_once_per_process(monkeypatch):
     assert test_module._stc_go_reason() is None
     assert test_module._stc_go_reason() is None
     assert len(calls) == 1
+
+# --------------------------------------------------------------------------- #
+# issue #3449: `skip "reason"` / `skip when <expr> "reason"` on a test        #
+# --------------------------------------------------------------------------- #
+
+_SKIPPING = (
+    'test "runs" { assert true }\n'
+    'test "needs a tool" skip "tool not installed" { assert 1 == 2 }\n'
+    'test "root only" skip when 1 == 1 "root ignores file modes" { assert 1 == 2 }\n'
+    'test "not root" skip when 1 == 2 "root ignores file modes" { assert true }\n'
+)
+
+def test_a_skipped_test_is_reported_skipped_with_its_reason(tmp_path):
+    source = _write_rvl(tmp_path, "skipping.rvl", _SKIPPING)
+    result = _cli(tmp_path, str(source))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SKIP needs a tool: tool not installed" in result.stdout
+    assert "SKIP root only: root ignores file modes" in result.stdout
+    # a false `skip when` runs the body like any other test
+    assert "PASS not root" in result.stdout
+    assert "PASS runs" in result.stdout
+    # the pass count does not include the skipped tests
+    assert "2 test(s) passed, 2 skipped; 4 collected" in result.stdout
+
+def test_list_still_lists_a_skipped_test(tmp_path):
+    source = _write_rvl(tmp_path, "skipping.rvl", _SKIPPING)
+    result = _cli(tmp_path, str(source), "--list")
+    assert result.returncode == 0, result.stdout + result.stderr
+    for name in ("runs", "needs a tool", "root only", "not root"):
+        assert name in result.stdout
+
+def test_json_report_carries_skip_status_and_reason(tmp_path):
+    source = _write_rvl(tmp_path, "skipping.rvl", _SKIPPING)
+    result = _cli(tmp_path, str(source), "--report", "json")
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout[result.stdout.index("{"):result.stdout.rindex("}") + 1])
+    by_name = {t["name"]: t for t in payload["tests"]}
+    assert by_name["needs a tool"]["status"] == "skip"
+    assert by_name["needs a tool"]["reason"] == "tool not installed"
+    assert by_name["not root"]["status"] == "pass"
+    assert payload["passed"] == 2
+    assert payload["skipped"] == 2
+    assert payload["failed"] == 0
+
+def test_tap_report_marks_a_skipped_test(tmp_path):
+    source = _write_rvl(tmp_path, "skipping.rvl", _SKIPPING)
+    result = _cli(tmp_path, str(source), "--report", "tap")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "- needs a tool # SKIP tool not installed" in result.stdout
+
+def test_skip_when_needs_a_bool_condition(tmp_path):
+    source = _write_rvl(tmp_path, "bad.rvl",
+                        'test "x" skip when 3 "reason" { assert true }\n')
+    result = _cli(tmp_path, str(source))
+    assert result.returncode != 0
+
+def test_skip_needs_a_reason(tmp_path):
+    source = _write_rvl(tmp_path, "bad.rvl", 'test "x" skip { assert true }\n')
+    result = _cli(tmp_path, str(source))
+    assert result.returncode != 0
+    assert "reason" in (result.stdout + result.stderr)
+
+
+def test_skip_sentinel_is_the_shared_runtime_class(tmp_path):
+    """issue #3449 design alignment (docs/design/dx/1-test-and-assert.md): the
+    skip sentinel is defined ONCE in backends/python/runtime.py and imported by
+    the emitted module like the `Ok`/`Err` cases, not defined per module, so
+    the runner can catch it by isinstance and no marker attribute can mask a
+    real failure as a skip."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    from _backend_import import backend_emitter  # noqa: PLC0415
+
+    emit = backend_emitter("python")
+    runtime_src = (ROOT / "backends" / "python" / "runtime.py").read_text(encoding="utf-8")
+    assert "class _RevlSkip(Exception)" in runtime_src
+
+    source = emit.emit(compile_source(
+        'test "a" skip "r" { assert true }\n'
+        'test "b" skip when 1 == 1 "r2" { assert true }\n'
+        'test "c" { assert true }\n'))
+    import_line = next(line for line in source.splitlines()
+                       if line.startswith("from runtime import"))
+    # imported from the shared runtime under its reserved `_revl_*` alias ...
+    assert "_RevlSkip as _revl_skip_sentinel" in import_line
+    # ... and no longer defined per module
+    assert "class _RevlSkip" not in source
+    assert "raise _revl_skip_sentinel(" in source
+
+    # a skip-free document carries no sentinel reference at all, so its
+    # output stays byte-identical
+    plain = emit.emit(compile_source('test "c" { assert true }\n'))
+    assert "_RevlSkip" not in plain
+    assert "_revl_skip_sentinel" not in plain
+
+
+def test_a_real_failure_is_never_masked_as_a_skip(tmp_path):
+    """issue #3449 design alignment (PR #4241 review concern 1): the runner
+    catches the sentinel by isinstance against the shared runtime's class.
+    An arbitrary exception, even one carrying a `_revl_skip` attribute,
+    which the per-module marker design read as a skip; it is a real FAIL."""
+    source = _write_rvl(tmp_path, "masking.rvl",
+                        'extern pure fn boom() -> Int = @py { '
+                        'e = Exception("real failure"); e._revl_skip = True; raise e }\n'
+                        'test "x" { assert boom() == 1 }\n')
+    result = _cli(tmp_path, str(source))
+    assert result.returncode != 0
+    out = result.stdout + result.stderr
+    assert "FAIL x" in out
+    assert "SKIP x" not in out
+
+
+def test_a_fully_skipped_suite_fails_loudly(tmp_path):
+    """issue #3449 skip-masking guard (PR #4241 review concern 1): when every
+    test is skipped, no test body ran anywhere, so the run cannot pass:
+    `skip` must not become a way to make a red suite green. The skipped
+    counts stay surfaced in the output and in --report json either way; a
+    mixed run keeps the design doc's exit 0 (pinned by
+    test_a_skipped_test_is_reported_skipped_with_its_reason)."""
+    source = _write_rvl(tmp_path, "allskipped.rvl",
+                        'test "a" skip "r1" { assert true }\n'
+                        'test "b" skip when 1 == 1 "r2" { assert true }\n')
+    result = _cli(tmp_path, str(source))
+    assert result.returncode != 0
+    out = result.stdout + result.stderr
+    assert "SKIP a: r1" in out
+    assert "SKIP b: r2" in out
+    assert "no test body ran" in out
+
+    reported = _cli(tmp_path, str(source), "--report", "json")
+    assert reported.returncode != 0
+    payload = json.loads(reported.stdout[reported.stdout.index("{"):
+                                          reported.stdout.rindex("}") + 1])
+    assert payload["skipped"] == 2
+    assert payload["passed"] == 0
+    assert payload["failed"] == 0
+
+
+def test_skip_when_refuses_an_effectful_condition(tmp_path):
+    """issue #3449 design alignment (PR #4241 review concern 2): the `skip
+    when` condition must be pure: the design doc specifies `skip when <pure
+    Bool expr>`. `pure_expr()` still parses calls, so the effect-freedom is
+    enforced in lower with the item-187 default-parameter mechanism: an
+    effectful extern, or a fn that reaches one, is refused by name."""
+    effectful_extern = _write_rvl(tmp_path, "bad_extern.rvl",
+        'extern emission fn send(n: Int) -> Int = @py { return n }\n'
+        'test "x" skip when send(1) == 1 "r" { assert true }\n')
+    result = _cli(tmp_path, str(effectful_extern))
+    assert result.returncode != 0
+    out = result.stdout + result.stderr
+    assert "effectful" in out
+    assert "send" in out
+
+    emitting_fn = _write_rvl(tmp_path, "bad_fn.rvl",
+        'extern emission fn send(n: Int) -> Int = @py { return n }\n'
+        'fn helper() -> Int { return send(1) }\n'
+        'test "x" skip when helper() == 1 "r" { assert true }\n')
+    result = _cli(tmp_path, str(emitting_fn))
+    assert result.returncode != 0
+    out = result.stdout + result.stderr
+    assert "effectful" in out
+    assert "helper" in out
+
+    # an effectful call hidden inside an arrow body or a match arm is refused
+    # too: the walker descends into every child node, so the condition cannot
+    # smuggle a side effect past the purity check
+    hidden_arrow = _write_rvl(tmp_path, "bad_arrow.rvl",
+        'extern emission fn send(n: Int) -> Int = @py { return n }\n'
+        'test "x" skip when (n => send(n))(1) == 1 "r" { assert true }\n')
+    result = _cli(tmp_path, str(hidden_arrow))
+    assert result.returncode != 0
+    assert "effectful" in (result.stdout + result.stderr)
+
+    hidden_match = _write_rvl(tmp_path, "bad_match.rvl",
+        'extern emission fn send(n: Int) -> Int = @py { return n }\n'
+        'test "x" skip when match 1 { _ => send(1) } == 1 "r" { assert true }\n')
+    result = _cli(tmp_path, str(hidden_match))
+    assert result.returncode != 0
+    assert "effectful" in (result.stdout + result.stderr)
+
+
+def test_skip_when_still_allows_a_pure_condition(tmp_path):
+    """the purity guard refuses effectful callees only: a `pure`-classified
+    extern call in the condition: the same trust in the classification that
+    the item-187 default check places, still compiles and skips."""
+    source = _write_rvl(tmp_path, "pure.rvl",
+        'extern pure fn host_ok(s: Str) -> Str = @py { return s }\n'
+        'test "x" skip when host_ok("a") == "a" "r" { assert true }\n'
+        'test "y" { assert true }\n')
+    result = _cli(tmp_path, str(source))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SKIP x: r" in result.stdout
+    assert "PASS y" in result.stdout

@@ -113,7 +113,9 @@ def test_a_failing_guarantee_keeps_its_full_sentence_and_repair():
     refusal: the failing row carries the guarantee sentence, the fix and the
     failure records, and every unchecked row its sentence (issue #2847)."""
     from revl.diagnostics import GUARANTEES
-    result = _call("revl_check", {"source": TWO_PROVIDERS})
+    # the agent profile (the default since #4315) drops the per-row guarantee
+    # sentences; this test pins the full profile's failing and unchecked rows
+    result = _call("revl_check", {"source": TWO_PROVIDERS, "profile": "full"})
     rows = {g["code"]: g for g in result["selfCheck"]["guarantees"]}
     assert rows["G2"]["guarantee"] == GUARANTEES["G2"]
     assert rows["G2"]["fix"]

@@ -35,12 +35,17 @@
    },
    "_check_and_lower": {
     "recorded": 829,
-    "ceiling": 851,
+    "ceiling": 855,
     "raised": [
      {
       "to": 851,
       "why": "grew in #3971 (The check reports every error in a file, not only the first); recorded at the measured size",
       "pr": 3971
+     },
+     {
+      "to": 855,
+      "why": "grew in #4241 (#3449: a test takes the `skip` / `skip when` modifier, lowered through _check_and_lower); recorded at the measured size",
+      "pr": 4241
      }
     ]
    },
@@ -223,7 +228,7 @@
   "backends/python/emit.py": {
    "emit": {
     "recorded": 591,
-    "ceiling": 709,
+    "ceiling": 713,
     "raised": [
      {
       "to": 592,
@@ -244,6 +249,11 @@
       "to": 709,
       "why": "grew in #4004 (indexOf takes an optional start index on Str and List, on every tier); recorded at the measured size",
       "pr": 4004
+     },
+     {
+      "to": 713,
+      "why": "grew in #4241 (#3449: the python emitter emits the `skip` sentinel and the skipped-body guard in emit); recorded at the measured size",
+      "pr": 4241
      }
     ]
    },
