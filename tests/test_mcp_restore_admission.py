@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from revl.mcp import server  # noqa: E402
 from revl.errors import RevlError  # noqa: E402
+from revl.mcp.operator import Grant, Operator  # noqa: E402
 
 MAIN = ('use "dep.rvl" { seven }\n'
         "service Clock { fn now() -> Int }\n"
@@ -51,6 +52,12 @@ def _fresh_server(tmp_path, monkeypatch):
 
     monkeypatch.setattr(session, "load", record_load)
     monkeypatch.setattr(server, "SESSION", session)
+    # issue #4826: `revl_restore` is fail-closed with no operator bound, and
+    # every dispatch call in this file is a restore, so the fixture binds an
+    # operator holding `may restore on *`. That reproduces the pre-change
+    # effective behavior (ungated) and lets each test pin what the restore
+    # handler itself answers.
+    session.operator = Operator("test", (Grant(("restore",), ("*",), True),))
     server.set_runtime_available(True)
     server.set_authoring_trust(host_code=False, granted=None, providers=None,
                                roots=(str(tmp_path),))
