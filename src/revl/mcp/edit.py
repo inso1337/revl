@@ -957,7 +957,8 @@ def admit(session, vs: dict, before: dict, applied: list, replacing: tuple,
     # admitted out of its realm by deleting the clause. Compared against the
     # running generation, which is what the edit would replace.
     try:
-        _check_realm_removal(session.ir, ir, _candidate_texts(vs))
+        _check_realm_removal(session.ir, ir, _candidate_texts(vs),
+                             getattr(session, "_former_realms", None))
     except RevlError as error:
         rejected = report(error)
         rejected.update(edited=False, admitted=False, swapped=False,
@@ -1086,13 +1087,17 @@ def _candidate_texts(vs: dict) -> dict:
 
 
 def _check_realm_removal(admitted: dict | None, candidate: dict,
-                         texts: dict | None = None) -> None:
+                         texts: dict | None = None,
+                         former: dict | None = None) -> None:
     """`admit_profile.check_no_realm_removal` under the server's authoring
-    profile, read from the server as `compile_virtual` reads it."""
+    profile, read from the server as `compile_virtual` reads it. `former` is
+    the session's realm sets as last admitted, withdrawn components included
+    (issue #2586)."""
     from ..admit_profile import check_no_realm_removal  # noqa: PLC0415
     from .server import AUTHORING  # noqa: PLC0415 - lazy, avoids an import cycle
 
-    check_no_realm_removal(admitted, candidate, AUTHORING.profile(), texts)
+    check_no_realm_removal(admitted, candidate, AUTHORING.profile(), texts,
+                           former)
 
 
 def running_source(session) -> dict:

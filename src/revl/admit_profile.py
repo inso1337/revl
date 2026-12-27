@@ -714,8 +714,9 @@ def _realm_sets(ir: dict) -> dict[str, frozenset[str]]:
             for comp in ir.get("components") or []}
 
 
-def _shrunk_realm_sets(admitted: dict,
-                       candidate: dict) -> list[tuple[str, list[str]]]:
+def _shrunk_realm_sets(admitted: dict, candidate: dict,
+                       former: dict | None = None
+                       ) -> list[tuple[str, list[str]]]:
     """`(component, realms it left)` for every component the candidate keeps
     by name that ends with a smaller realm set (issue #2586).
 
@@ -728,8 +729,14 @@ def _shrunk_realm_sets(admitted: dict,
     The comparison is against the admitted generation only: whether the
     candidate still places anything else in a lost realm is not asked, since
     an edit can empty the realm in the same step. A component absent from the
-    candidate is withdrawn and exempt."""
-    before = _realm_sets(admitted)
+    candidate is withdrawn and exempt.
+
+    `former` maps a component the admitted generation no longer holds to the
+    realm set it had when last admitted, so withdrawing it in one change and
+    adding it back by name outside its realm in the next is compared too: the
+    admitted generation alone holds no pair for it, yet a rule written by
+    realm selected that name."""
+    before = {**(former or {}), **_realm_sets(admitted)}
     after = _realm_sets(candidate)
     return [(name, sorted(before[name] - after[name]))
             for name in sorted(before, key=lambda n: n or "")
@@ -737,10 +744,11 @@ def _shrunk_realm_sets(admitted: dict,
 
 
 def _refuse_realm_set_shrink(admitted: dict, candidate: dict,
-                             texts: dict | None) -> None:
+                             texts: dict | None,
+                             former: dict | None = None) -> None:
     """Raise the G9 refusal for the first component `_shrunk_realm_sets`
     finds, pointing at it in the candidate's text."""
-    shrunk = _shrunk_realm_sets(admitted, candidate)
+    shrunk = _shrunk_realm_sets(admitted, candidate, former)
     if not shrunk:
         return
     name, lost = shrunk[0]
@@ -771,7 +779,8 @@ def _component_source(candidate: dict, name: str) -> str | None:
 
 def check_no_realm_removal(admitted: dict | None, candidate: dict,
                            profile: AdmissionProfile | None,
-                           texts: dict | None = None) -> None:
+                           texts: dict | None = None,
+                           former: dict | None = None) -> None:
     """Refuse an untrusted edit that moves a surviving provider or requirer out
     of its realm (issues #2487, #2585, #2586), the deletion half of
     `check_no_realm_placement`.
@@ -820,7 +829,7 @@ def check_no_realm_removal(admitted: dict | None, candidate: dict,
     moved = _removed_provision_realms(admitted, candidate)
     required = _removed_requirement_realms(admitted, candidate)
     if not moved and not required:
-        _refuse_realm_set_shrink(admitted, candidate, texts)
+        _refuse_realm_set_shrink(admitted, candidate, texts, former)
         return
     lost: list[str] = []
     if moved:

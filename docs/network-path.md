@@ -46,9 +46,10 @@ but only over a Unix socket. It gained the network endpoint shape:
   dials whichever it is; `placement_runner.ts` passes `info.endpoint ?? info.socket`.
 - The one-shot RPC client and the monitor connection use **`tls.connect`** for a
   network target — presenting this process's cert/key, verifying the provider's
-  against the same CA, hostname-checked (SNI = `server_hostname`). A TLS
-  handshake failure is terminal; a bare TCP refusal (provider still coming up) is
-  retried, so start order stays irrelevant for an acyclic process graph, the same
+  against the same CA, hostname-checked (SNI = `server_hostname`). The RPC client
+  dials again until the handshake is done (provider still coming up) and never
+  after it, when the request may have been run (issue #4259), so start order stays
+  irrelevant for an acyclic process graph, the same
   policy as the py client's `_connect_tcp`. A cycle over *processes* would exhaust
   the retries on both sides instead; `placement.process_cycle_refusal` refuses
   such a placement at plan time, before any child is spawned (item 171; background
