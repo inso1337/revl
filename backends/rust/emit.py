@@ -8185,7 +8185,7 @@ def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
             declared = field_types.get(k)
             if declared not in ctx.declaration_params(type_name):
                 rendered = _coerce_any_arg(v, rendered, declared, ctx)
-            if ctx.field_is_boxed(type_name, _ident(k, "record field")):
+            if ctx.field_is_boxed(type_name, k):
                 # recursive struct field -> the struct holds `Box<T>` (E0072);
                 # move the field value onto the heap to match.
                 rendered = f"Box::new({rendered})"
