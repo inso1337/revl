@@ -108,7 +108,8 @@ def test_result_guarded_undo_is_visible_in_emitted_py():
     spec.loader.exec_module(pyemit)
     src = pyemit.emit(compile_source(_GATE, "iia.rvl"))
     # the acquire binds `fresh`, and the undo registration is guarded on it.
-    assert "insert_if_absent" in src
+    # `Frame.claim` runs the `insert_if_absent` and journals it.
+    assert "lambda: _revl_frame.claim(" in src
     assert "if fresh else None" in src, \
         "the undo must be the identity inverse on a false CAS"
 

@@ -970,6 +970,26 @@ itself is never written, only its visibility and the host-reported size.
   command, which exits 0 whenever the report is produced.
 - `--json` - machine-readable output.
 
+Which modes run and which only report readiness:
+
+- `exact` runs through the Python executor `revl.replay_branch.replay_exact`
+  (the live half of Slice 3b); `revl replay --mode exact` on the command line
+  still reports readiness only, and reports `exact` plannable when every
+  decision carries a verified, retained completion. A recorded branch is
+  re-run with every model crossing answered from its recorded
+  `model-decision` record, and no model is called. Only a completion
+  retained in VERIFIED sealed evidence is served, so the run needs the
+  evidence key. Exact replay rests on the recorded response, never on
+  re-sampling with the recorded seed or temperature. A crossing with no
+  servable answer stops the replay with a named refusal
+  (`no-decision-recorded`, `not-sealed`, `no-key`, `not-verified` or
+  `no-retained-completion`). A completion over a `secret` or `confidential`
+  input is never retained, so such a crossing is refused, not served. The
+  parent WAL is only read: the re-run records onto a separate branch WAL
+  whose first record is a `fork-branch` lineage record naming the parent.
+- `tool-only`, `model-substitute` and `counterfactual` still report readiness
+  only (`executable: false`).
+
 ```bash
 revl replay run.wal
 revl replay run.wal --mode exact --json
@@ -1508,6 +1528,13 @@ Holds and opens a REPL by default; `--watch`, `--once`, or `--plan` change that.
   seam.
 - `--trace FILE` - write a causal lifecycle trace (JSONL); every transition
   carries the cause chain, queryable with `revl why` ([why-runtime.md](why-runtime.md)).
+- `--quiet-trace` - leave the host trace (the `host` channel: every host
+  resource call, config line, timer fire, stream item) out of stdout, so a
+  long-running program's log holds its own output (issue #4025). One printed
+  host line is bounded in any case: a detail longer than 300 characters is cut
+  with its original length shown. The event itself is untouched; recording
+  (`--wal`/`--record`) and trace observers still see it in full. Single-process
+  py backend only; refused with `--placement` or another `--backend`.
 - `--withdraw COMPONENT` - one-shot: boot, withdraw this live component while
   recording the causal cascade, diff the actual cascade against the static
   `withdraw` prediction (the runtime oracle), then tear down.
@@ -2454,6 +2481,14 @@ Compile and run in-file `test` blocks (and `prop test` / `fault test` /
   end contained (py tier; section 11 of [fault-tests.md](fault-tests.md)).
 - `--fault-profile-events N` - with `--fault-profile`, how many events to draw
   (default 8).
+
+Between calls, `revl test` reuses the compile: the IR, and each tier's emitted
+module, are kept in a per-user cache keyed by a hash of every source the
+compilation read, the compiler's own digest and the flags that change the
+output, so a repeated call over unchanged sources skips parse, check, lower
+and emit. A changed file is a miss, never a stale hit. The cache lives under
+`REVL_CACHE_DIR` (default `$XDG_CACHE_HOME/revl` or `~/.cache/revl`), never
+inside the project; set `REVL_COMPILE_CACHE=off` to disable it.
 
 SIGTERM and SIGINT stop the run by unwinding it. On the py tier the running
 `lifecycle test` tears its composition down (each loaded component's `undo`

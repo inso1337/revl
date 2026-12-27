@@ -187,6 +187,58 @@ def test_identity_field_absent_from_every_run_is_refused(tmp_path, capsys):
     assert "IDENTITY MISMATCH model" in out
 
 
+def test_system_prompt_mismatch_is_refused(tmp_path, capsys):
+    # The ticket's case: every other identity field equal, the formatted
+    # system prompt different. That is two experiments, not a pair.
+    a = write(tmp_path, "a.jsonl", [record(system_prompt_sha256="a" * 64)])
+    b = write(tmp_path, "b.jsonl", [record(system_prompt_sha256="b" * 64)])
+
+    assert compare_runs.main(["--runs", a, b, "--index", "0"]) == 2
+    out = capsys.readouterr().out
+    assert "IDENTITY MISMATCH system_prompt_sha256" in out
+    assert "no agreement claim is made" in out
+
+
+def test_system_prompt_recorded_in_one_run_only_is_refused(tmp_path, capsys):
+    a = write(tmp_path, "a.jsonl", [record(system_prompt_sha256="a" * 64)])
+    b = write(tmp_path, "b.jsonl", [record()])
+
+    assert compare_runs.main(["--runs", a, b, "--index", "0"]) == 2
+    out = capsys.readouterr().out
+    assert "IDENTITY MISMATCH system_prompt_sha256" in out
+
+
+def test_same_system_prompt_is_compared_and_named(tmp_path, capsys):
+    a = write(tmp_path, "a.jsonl", [record(system_prompt_sha256="a" * 64)])
+    b = write(tmp_path, "b.jsonl", [record(system_prompt_sha256="a" * 64)])
+
+    assert compare_runs.main(["--runs", a, b, "--index", "0"]) == 0
+    out = capsys.readouterr().out
+    assert "system prompt: same system_prompt_sha256 in every run" in out
+    assert "no field in these records identifies the system prompt" not in out
+
+
+def test_unrecorded_system_prompt_is_named_as_unverified(tmp_path, capsys):
+    a = write(tmp_path, "a.jsonl", [record(prompt_sha="x" * 12)])
+    b = write(tmp_path, "b.jsonl", [record(prompt_sha="y" * 12)])
+
+    assert compare_runs.main(["--runs", a, b, "--index", "0"]) == 0
+    out = capsys.readouterr().out
+    assert "no field in these records identifies the system prompt" in out
+
+
+def test_sweep_system_prompt_mismatch_is_not_a_pass(tmp_path, capsys):
+    orig = write(tmp_path, "orig.jsonl", [
+        record(rep=0, system_prompt_sha256="a" * 64)])
+    fresh = write(tmp_path, "fresh.jsonl", [
+        record(rep=0, system_prompt_sha256="b" * 64)])
+
+    assert compare_sweep.main(["--orig", orig, "--fresh", fresh]) == 2
+    out = capsys.readouterr().out
+    assert "IDENTITY MISMATCH on system_prompt_sha256" in out
+    assert "not a pass" in out
+
+
 def test_token_movement_does_not_decide_the_verdict(tmp_path, capsys):
     a = write(tmp_path, "a.jsonl", [record(tokens_out=200)])
     b = write(tmp_path, "b.jsonl", [record(tokens_out=999)])

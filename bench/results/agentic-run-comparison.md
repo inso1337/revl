@@ -35,6 +35,8 @@ The tools use these groups, taken from the records on disk:
 | call sequence | `call_log` | compared as a sequence and included in the verdict |
 | excluded | `run_seq`, `proc_id`, `started_at`, `since_proc_start_s`, `wall_total_s`, `wall_s`, `transcript`, `final_text`, `call_detail` | per-run metadata and bulk text |
 
+The system prompt is checked beside identity: `system_prompt_sha256`, the sha256 of the fully formatted system string a run sent, must be the same in every run once any run records it, so two experiments that differ only in their system prompt are refused as a mismatch rather than reported as nondeterminism. Records that predate the field carry it in no run, and the tools then say the prompt is unverified instead of refusing.
+
 The 22 outcome fields:
 
     withdrew  break_set_exact  named_breaks  named_cause  survivors_intact

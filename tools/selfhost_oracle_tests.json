@@ -160,7 +160,8 @@
   "tests/test_tokens_to_green.py",
   "tests/test_no_embedded_frontend_document_1120.py",
   "tests/test_workflow_path_filters_2872.py",
-  "tests/test_selfhost_audit_bounds.py"
+  "tests/test_selfhost_audit_bounds.py",
+  "tests/test_wal_growth_bench.py"
  ],
  "file_rules": [
   {

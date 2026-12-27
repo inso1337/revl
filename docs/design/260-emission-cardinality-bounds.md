@@ -356,7 +356,9 @@ on:
 - branching / tree recursion: a recursion whose body reaches more than one
   in-SCC call site on a single path (`f(n-1); f(n-1)`), which fans out
   exponentially even with a decreasing literal fuel. It fails §2.2 clause (4) and
-  is `unbounded`, never certified by the linear closed form (the CRITICAL fix);
+  is never certified by the linear closed form (the CRITICAL fix); it stays
+  `unbounded` unless it is the single-fn, literal-fuel case under the
+  activation ceiling that §5.2 certifies (issue #2699);
 - a bounded-SHAPED recursion whose initial fuel is not a literal or config
   field (a host-returned or parameter-derived `N0`) - the shape is right but
   the ceiling is not provable, so we refuse to invent one;
@@ -651,7 +653,16 @@ is LINEAR. A body with two self-calls per path (`f(n-1); f(n-1)`) satisfies
 (1),(2),(3) - each call decreases `n` by 1, each is dominated by the `n <= 0`
 guard, and `N0` is a literal - yet crosses a capability `2^N0 - 1` times while
 the linear form reports `<= N0`. Such branching/tree recursion FAILS clause (4)
-and reports `unbounded`. A bounded outer loop that reaches a DIFFERENT
+and is never certified by the linear closed form. Issue #2699 certifies one
+sub-case instead: a SINGLE-fn branching recursion with at most `k` in-SCC call
+sites per path that meets (1), (2) and (3) with a LITERAL `N0` reports at most
+`(k^(iters+1) - 1) / (k - 1)` activations, each charged the larger of its base
+and continuation crossings, and only while that activation count is at most
+`_BRANCHING_CALL_CEILING` (31: two calls per path up to fuel 4, so
+`f(n-1); f(n-1)` with fuel 3 and one crossing per call reports 15). Above the
+ceiling (fuel 60 stays `unbounded`), with a config-field or derived fuel, or
+across a mutual-recursion SCC, branching recursion still reports `unbounded`
+with the clause-4 fan-out reason. A bounded outer loop that reaches a DIFFERENT
 unbounded SCC inherits that SCC's `unbounded` for the capabilities it reaches
 (unbounded dominates in the roll-up, §2.3). Mutual recursion with a shared
 decreasing fuel is boundable; mutual recursion where the fuel is threaded on

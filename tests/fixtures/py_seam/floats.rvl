@@ -1,0 +1,117 @@
+// A Float crosses to and from a py process as a Float, whatever the other tier
+// writes for a whole one (issue #4238), and an `async fn` crosses as an awaitable
+// (roadmap item 331). Run by tests/test_placement_async_forward.py: P and C are
+// two processes, and a `//=` line is a probe of C and its answer, for each pair
+// of the tiers it names.
+//=py,go,rust ops.arg_whole(3) => rounded
+//=py,go,rust ops.reply_whole(3) => rounded
+//=py,go,rust ops.arg_zero(3) => -0
+//=py,go,rust ops.reply_zero(3) => -0
+//=py,go,rust ops.arg_list(3) => rounded
+//=py,go,rust ops.reply_list(3) => rounded
+//=py,go,rust ops.arg_map(3) => rounded
+//=py,go,rust ops.reply_map(3) => rounded
+//=py,go,rust ops.arg_rate(3) => rounded
+//=py,go,rust ops.reply_rate(3) => rounded
+//=py,go,rust ops.arg_shape(3) => rounded
+//=py,go,rust ops.reply_shape(3) => rounded
+//=py,go,rust ops.arg_int(3) => 9007199254740993
+//=py,go,rust ops.reply_int(3) => 9007199254740993
+//=py ops.later("ada") => 42 ada
+type Rate = { at: Float, name: Str }
+type Shape = Disc(Float) | Dot
+
+fn big(k: Int) -> Float { return 94906267.0 }
+fn text(x: Float) -> Str {
+  if (x == 0.0) { if (1.0 / x < 0.0) { return "-0" } else { return "0" } }
+  if (x * x == 9007199515875288.0) { return "rounded" } else { return "exact" }
+}
+fn mk_whole(k: Int) -> Float { return big(k) }
+fn show_whole(v: Float) -> Str { return text(v) }
+fn mk_zero(k: Int) -> Float { return 0.0 * (0.0 - 1.0) }
+fn show_zero(v: Float) -> Str { return text(v) }
+fn mk_list(k: Int) -> List[Float] { return [1.5, big(k)] }
+fn show_list(v: List[Float]) -> Str { return text(v[1]) }
+fn mk_map(k: Int) -> Map[Str, Float] {
+  let empty: Map[Str, Float] = Map.empty()
+  return empty.set("a", big(k))
+}
+fn show_map(v: Map[Str, Float]) -> Str { return match v.lookup("a") { Some(x) => text(x), None => "none" } }
+fn mk_rate(k: Int) -> Rate { return { at: big(k), name: "n" } }
+fn show_rate(v: Rate) -> Str { return text(v.at) }
+fn mk_shape(k: Int) -> Shape { return Disc(big(k)) }
+fn show_shape(v: Shape) -> Str { return match v { Disc(x) => text(x), Dot => "dot" } }
+fn mk_int(k: Int) -> Int { return k + 9007199254740990 }
+fn show_int(v: Int) -> Str { return v.to_str() }
+service S {
+  fn arg_whole(v: Float) -> Str
+  fn reply_whole(k: Int) -> Float
+  fn arg_zero(v: Float) -> Str
+  fn reply_zero(k: Int) -> Float
+  fn arg_list(v: List[Float]) -> Str
+  fn reply_list(k: Int) -> List[Float]
+  fn arg_map(v: Map[Str, Float]) -> Str
+  fn reply_map(k: Int) -> Map[Str, Float]
+  fn arg_rate(v: Rate) -> Str
+  fn reply_rate(k: Int) -> Rate
+  fn arg_shape(v: Shape) -> Str
+  fn reply_shape(k: Int) -> Shape
+  fn arg_int(v: Int) -> Str
+  fn reply_int(k: Int) -> Int
+}
+service Later { async fn get(k: Str) -> Str }
+service Ops {
+  async fn later(k: Str) -> Str
+  fn arg_whole(k: Int) -> Str
+  fn reply_whole(k: Int) -> Str
+  fn arg_zero(k: Int) -> Str
+  fn reply_zero(k: Int) -> Str
+  fn arg_list(k: Int) -> Str
+  fn reply_list(k: Int) -> Str
+  fn arg_map(k: Int) -> Str
+  fn reply_map(k: Int) -> Str
+  fn arg_rate(k: Int) -> Str
+  fn reply_rate(k: Int) -> Str
+  fn arg_shape(k: Int) -> Str
+  fn reply_shape(k: Int) -> Str
+  fn arg_int(k: Int) -> Str
+  fn reply_int(k: Int) -> Str
+}
+component P provides s: S, l: Later {
+  provide l { async fn get(k) = `42 ${k}` }
+  provide s {
+    fn arg_whole(v) { return show_whole(v) }
+    fn reply_whole(k) { return mk_whole(k) }
+    fn arg_zero(v) { return show_zero(v) }
+    fn reply_zero(k) { return mk_zero(k) }
+    fn arg_list(v) { return show_list(v) }
+    fn reply_list(k) { return mk_list(k) }
+    fn arg_map(v) { return show_map(v) }
+    fn reply_map(k) { return mk_map(k) }
+    fn arg_rate(v) { return show_rate(v) }
+    fn reply_rate(k) { return mk_rate(k) }
+    fn arg_shape(v) { return show_shape(v) }
+    fn reply_shape(k) { return mk_shape(k) }
+    fn arg_int(v) { return show_int(v) }
+    fn reply_int(k) { return mk_int(k) }
+  }
+}
+component C requires l: Later, s: S provides ops: Ops {
+  provide ops {
+    async fn later(k) = l.get(k)
+    fn arg_whole(k) { return s.arg_whole(mk_whole(k)) }
+    fn reply_whole(k) { return show_whole(s.reply_whole(k)) }
+    fn arg_zero(k) { return s.arg_zero(mk_zero(k)) }
+    fn reply_zero(k) { return show_zero(s.reply_zero(k)) }
+    fn arg_list(k) { return s.arg_list(mk_list(k)) }
+    fn reply_list(k) { return show_list(s.reply_list(k)) }
+    fn arg_map(k) { return s.arg_map(mk_map(k)) }
+    fn reply_map(k) { return show_map(s.reply_map(k)) }
+    fn arg_rate(k) { return s.arg_rate(mk_rate(k)) }
+    fn reply_rate(k) { return show_rate(s.reply_rate(k)) }
+    fn arg_shape(k) { return s.arg_shape(mk_shape(k)) }
+    fn reply_shape(k) { return show_shape(s.reply_shape(k)) }
+    fn arg_int(k) { return s.arg_int(mk_int(k)) }
+    fn reply_int(k) { return show_int(s.reply_int(k)) }
+  }
+}

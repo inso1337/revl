@@ -53,6 +53,7 @@ import confidential  # noqa: E402
 # Spelled out rather than imported, so these tests can RUN against a tree with
 # no redaction in it and fail on the leak instead of on an import.
 CANARY = "SEKRIT-CANARY-421-F5F6"
+PROGRAM = ROOT / "tests" / "fixtures" / "py_seam" / "failing_write.rvl"
 REDACTED_SECRET = "<redacted:secret>"
 REDACTED_ARG = "<redacted:arg>"
 
@@ -266,46 +267,12 @@ def test_a_failing_seam_call_still_names_the_failure():
 # F5 + F6, end to end: two real processes, one real seam, one real console
 # ---------------------------------------------------------------------------
 #
-# The composition below is the audit's shape exactly: `mint_token` is the
+# The composition in PROGRAM is the audit's shape exactly: `mint_token` is the
 # `Secret[Str]` ORIGIN (item 256 §7a), the token is used as a `Map` key (the
 # shipped user_cache idiom, F6) and then crosses the seam into a declared
 # `Secret[Str]` receiver whose provider fails with a plain `KeyError` (F5). One
 # run therefore exercises all three sinks the findings name: the seam reply, the
 # runner log, and the operator console trace.
-
-LEAKY = """
-extern emission[vault.mint] fn mint_token(u: Str) -> Secret[Str]
-  = @py { return "SEKRIT-CANARY-421-F5F6" }
-
-extern emission[db.write] fn strict_write(sql: Secret[Str]) -> Int
-  = @py { raise KeyError(sql) }
-
-service Database { emission fn execute(sql: Secret[Str]) -> Int }
-service Cache { emission fn put(u: Str) -> Int }
-
-component PgDatabase provides db: Database {
-  provide db {
-    fn execute(sql) {
-      emit strict_write(sql)
-      return 1
-    }
-  }
-}
-
-component UserCache requires db: Database provides cache: Cache {
-  let store = effect Map.new() undo store.drop()
-
-  provide cache {
-    fn put(u) {
-      let t = emit mint_token(u)
-      effect store.insert(t, "PUBLIC-VALUE-421")
-      undo   store.remove(t)
-      emit db.execute(t)
-      return 1
-    }
-  }
-}
-"""
 
 PLACEMENT = """
 [processes.provider]
@@ -317,27 +284,22 @@ probe = ["cache.put('alice')"]
 """
 
 
-@pytest.fixture
-def placed(tmp_path):
-    source = tmp_path / "leaky.rvl"
-    source.write_text(LEAKY, encoding="utf-8")
-    toml = tmp_path / "leaky.toml"
+@pytest.fixture(scope="module")
+def trace(tmp_path_factory):
+    """The output of one run of the program, split over the two processes."""
+    toml = tmp_path_factory.mktemp("placed") / "placement.toml"
     toml.write_text(PLACEMENT, encoding="utf-8")
-    return source, toml
+    result = subprocess.run(
+        [CORDIS_PY, "-m", "revl", "run", str(PROGRAM), "--placement", str(toml), "--once"],
+        capture_output=True, text=True, timeout=300,
+        stdin=subprocess.DEVNULL, cwd=str(toml.parent),
+        env={**os.environ, "PYTHONPATH": str(ROOT / "src")})
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout + result.stderr
 
 
 @needs_cordis
-def test_no_sink_of_a_real_placement_run_carries_the_secret(placed):
-    source, toml = placed
-    result = subprocess.run(
-        [CORDIS_PY, "-m", "revl", "run", str(source),
-         "--placement", str(toml), "--once"],
-        capture_output=True, text=True, timeout=300,
-        stdin=subprocess.DEVNULL, cwd=str(source.parent),
-        env={**os.environ, "PYTHONPATH": str(ROOT / "src")})
-    trace = result.stdout + result.stderr
-    assert result.returncode == 0, trace
-
+def test_no_sink_of_a_real_placement_run_carries_the_secret(trace):
     # the run really did the things whose output is under test; without these
     # the absence assertions below would hold vacuously
     assert "map#1.insert" in trace, trace          # F6's sink fired
@@ -360,17 +322,9 @@ def test_no_sink_of_a_real_placement_run_carries_the_secret(placed):
 
 
 @needs_cordis
-def test_the_run_still_reverts_cleanly_with_the_redaction_in_place(placed):
+def test_the_run_still_reverts_cleanly_with_the_redaction_in_place(trace):
     """Redaction touches only what the trace SAYS. The failed emission still
     unwinds LIFO and both processes still prove no residue."""
-    source, toml = placed
-    result = subprocess.run(
-        [CORDIS_PY, "-m", "revl", "run", str(source),
-         "--placement", str(toml), "--once"],
-        capture_output=True, text=True, timeout=300,
-        stdin=subprocess.DEVNULL, cwd=str(source.parent),
-        env={**os.environ, "PYTHONPATH": str(ROOT / "src")})
-    trace = result.stdout + result.stderr
     assert trace.count("residue no residue") == 2, trace
 
 
@@ -385,7 +339,7 @@ def test_a_secret_returning_extern_is_stamped_into_the_ir():
     Without it the emitter cannot mark the value at its origin."""
     from revl import compile_source  # noqa: PLC0415
 
-    ir = compile_source(LEAKY)
+    ir = compile_source(PROGRAM.read_text(encoding="utf-8"))
     externs = {ext["name"]: ext for ext in ir["externs"]}
     assert externs["mint_token"]["secret_return"] is True
     assert externs["mint_token"]["returns"] == "Str"  # qualifier still stripped
@@ -412,6 +366,6 @@ def test_the_emitter_marks_both_ends_of_the_declared_marking():
 
     from revl import compile_source  # noqa: PLC0415
 
-    code = pyemit.emit(compile_source(LEAKY))
+    code = pyemit.emit(compile_source(PROGRAM.read_text(encoding="utf-8")))
     assert "@_revl_secret_result" in code
     assert "_revl_mark_secret(sql)" in code

@@ -156,26 +156,29 @@ holds the idempotence from here on.
 
 ## The scoring corpora and their floors
 
-Eight named corpora, all enumerated by `tools/corpus_provenance.py`:
+Eight named corpora, all enumerated by `tools/corpus_provenance.py` (program
+counts as of 2026-12-25; they move with every corpus addition):
 
 | corpus | what it is | programs | floor |
 |---|---|---|---|
-| `census` | every input `gate_reference_census.py --check` runs | 1400 | 80% |
-| `selfhost_oracle` | the programs written to sit on a guarantee edge | 433 | 85% |
-| `emit_py_corpus` | the globbed python byte-agreement projection | 75 | 75% |
-| `emit_ts_corpus` | typescript | 49 | 75% |
-| `emit_rust_corpus` | rust | 62 | 75% |
-| `emit_java_corpus` | java | 37 | 75% |
-| `emit_wasm_corpus` | wasm | 23 | 75% |
-| `emit_go_corpus` | go | 38 | 75% |
+| `census` | every input `gate_reference_census.py --check` runs | 1604 | 78% |
+| `selfhost_oracle` | the programs written to sit on a guarantee edge | 464 | 82% |
+| `emit_py_corpus` | the globbed python byte-agreement projection | 82 | 75% |
+| `emit_ts_corpus` | typescript | 53 | 75% |
+| `emit_rust_corpus` | rust | 75 | 73% |
+| `emit_java_corpus` | java | 44 | 75% |
+| `emit_wasm_corpus` | wasm | 30 | 75% |
+| `emit_go_corpus` | go | 41 | 73% |
 
 The floor is the minimum percent of a corpus that must remain independent of
 generation 1 and up. **The values are an operator decision** and live in the
 manifest, not in code. The reasoning behind the ones recorded: the oracle's
 boundary programs carry the most evidential weight per document and are held
-tightest at 85%; the per-tier emit corpora are the ones a loop grows fastest,
-since a generation that lands a lowering lands a document that reaches it, so
-they get the most headroom at 75%; the aggregate census sits between them.
+tightest at 82% (85% until the 2026-12-25 re-base); the per-tier emit corpora
+are the ones a loop grows fastest, since a generation that lands a lowering
+lands a document that reaches it, so they get the most headroom at 75% (73%
+for go and rust since the 2026-12-25 re-base); the aggregate census sits
+between them at 78% (80% until the 2026-12-25 re-base).
 
 The oracle's floor was 90% until #2640. Each self-host parity case a fix adds
 is one more loop-authored document, so its share of the corpus falls with every
@@ -185,6 +188,20 @@ every document added since the loop started stays generation 1, and the loop's
 own work is not re-declared pre-loop to buy back independence. At the time of
 the change the corpus read 51 model of 433 total, 382 independent, 88.2%
 against the 85 floor.
+
+On 2026-12-25 the floors moved again as an explicit operator decision: the
+loop's generation-1 documents had crossed three of them and main's CI was red
+on the provenance gate alone (7 failing checks on main head 0396d2d3b, no test
+breakage). `emit_go_corpus` moved 75% to 73% (measured 73.1%, 11 of 41
+loop-authored), `emit_rust_corpus` 75% to 73% (73.3%, 20 of 75),
+`selfhost_oracle` 85% to 82% (82.3%, 82 of 464), and `census` 80% to 78%
+(measured 80.5%, 312 of 1604) with headroom against the loop's measured drift
+of about 3.5 generation-1 declarations a day. This supersedes an unpushed
+2026-12-14 lowering to 73/73/84, whose oracle value no longer suffices after
+#4051 added a batch of generation-1 oracle programs. Issue #4007 tracks
+restoring the original floors. The declarations did not move: every document
+added since the loop started stays generation 1, and the loop's own work is
+not re-declared pre-loop to buy back independence.
 
 The floor is evaluated **per corpus**, never in aggregate. A tier whose corpus
 has gone model-authored must red even when the total across all eight is

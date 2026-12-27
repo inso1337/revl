@@ -318,28 +318,7 @@ def test_a_probe_whose_extern_fails_locally_does_not_print_the_secret(probed):
 
 ESCAPED_CANARY = 'SEC"RET\\815-CANARY-ESCAPED'
 
-ESCAPED = """
-extern emission[vault.connect] fn connect(key: Secret[Str], url: Str, user: Str) -> Unit
-  = @py { raise KeyError(key + " @ " + url) }
-
-service Vault { emission fn open(user: Str) -> Str }
-
-component Keeper provides vault: Vault {
-  config { url: Str = "pg://main", api_key: Secret[Str] = "SEC\\"RET\\\\815-CANARY-ESCAPED" }
-  provide vault {
-    fn open(user) {
-      emit connect(config.api_key, config.url, user)
-      return "opened"
-    }
-  }
-}
-"""
-
-ESCAPED_PLACEMENT = """
-[processes.provider]
-components = ["Keeper"]
-probe = ["vault.open('alice')"]
-"""
+ESCAPED = PROBED.replace("SEKRIT-CANARY-815-PROBE", 'SEC\\"RET\\\\815-CANARY-ESCAPED')
 
 
 def test_the_canary_really_is_escaped_where_the_harness_says_it_is():
@@ -452,7 +431,7 @@ def test_no_sink_carries_the_escaped_canary_in_its_escaped_or_raw_form(tmp_path)
     source = tmp_path / "escaped.rvl"
     source.write_text(ESCAPED, encoding="utf-8")
     toml = tmp_path / "escaped.toml"
-    toml.write_text(ESCAPED_PLACEMENT, encoding="utf-8")
+    toml.write_text(PROBED_PLACEMENT, encoding="utf-8")
 
     done = subprocess.run(
         [CORDIS_PY, "-m", "revl", "run", str(source),

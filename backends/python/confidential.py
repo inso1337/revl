@@ -213,6 +213,20 @@ def register_secret_value(value: Any) -> None:
         _secret_values.add(value)
 
 
+def _key_texts(key: Any) -> tuple:
+    """The texts of a number that is a declared `Map`'s key: python's own and, for a
+    float, the others a host or another tier writes (`1000`, `4.5e30`). There are
+    none for a Bool, for the reason :func:`_needles` gives, nor for a number that is
+    not finite: `inf` is a part of ordinary words."""
+    text = str(key)
+    if type(key) is int:
+        return (text,)
+    if type(key) is not float or text.lstrip("-") in ("inf", "nan"):
+        return ()
+    whole = (str(int(key)),) if key.is_integer() else ()
+    return (text, text.replace("e+", "e"), text.replace("e-0", "e-"), *whole)
+
+
 def _members(value: Any) -> Optional[list]:
     """The member VALUES of a wrapper object, or None if it is not one.
 
@@ -361,8 +375,11 @@ def register_secret_tree(
             # take this branch — the emitted record read is
             # `r['k'] if isinstance(r, dict) else getattr(r, 'k')`, and the
             # field NAMES are skipped here only when the declared type says the
-            # node is not a `Map`.
+            # node is not a `Map`. A number is remembered as text, like any key,
+            # and never as itself: an equal number that is no key keeps its value.
             for key, item in value.items():
+                for text in _key_texts(key):
+                    register_secret_value(text)
                 register_secret_tree(key, _path, args[0])
                 register_secret_tree(item, _path, args[1])
             return
@@ -482,7 +499,8 @@ def redact_value(value: Any, _path: Optional[set] = None) -> Any:
         if _entered(value, _path):
             return RECURSIVE
         rendered = {
-            (REDACTED if is_secret_value(k) else str(k)): redact_value(v, _path)
+            (REDACTED if is_secret_value(str(k) if type(k) in (int, float) else k)
+             else str(k)): redact_value(v, _path)
             for k, v in value.items()
         }
         _path.discard(id(value))
@@ -556,6 +574,8 @@ def _renderings(value: str) -> set:
 
     A value that cleared `minimum` also clears it in every escaped face — an
     escape only ever expands — so one bound covers all three."""
+    if value.isascii() and value.replace(".", "").isalnum():  # nothing to escape
+        return {value}
     return {
         value,
         _escape_form(value, '"', "\\u%04x", True),  # json.dumps(value)[1:-1]

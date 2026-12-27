@@ -572,19 +572,18 @@ def test_a_sibling_methods_call_does_not_make_a_parameter_ambiguous():
 
 # --------------------- the rule's two limits: callable existence and Never
 
-def test_a_call_on_a_non_function_binder_with_no_same_name_callee_is_admitted():
+def test_a_call_on_a_non_function_binder_with_no_same_name_callee_is_refused():
     """The guard's first limit: it names a fall-through, so it must not fire
     when there is nothing to fall through TO. `s: Str` called as `s("x")` has
     no same-named module `fn`/extern/case in this program, so no binding is
-    dropped and the #2544 refusal would be false. The call is left to the
-    ordinary checks and lowers on the binder (`var` in a fn body). Before the
-    limit this program was refused with the module-fall-through message."""
-    ir = compile_source('fn f(s: Str) -> Str { return s("x") }', "t.rvl")
-    assert ir["functions"][0]["body"] == [{
-        "step": "return",
-        "expr": {"kind": "call", "callee": {"kind": "var", "name": "s"},
-                 "args": [{"kind": "lit", "value": "x"}]},
-    }]
+    dropped and the #2544 fall-through refusal would be false. The call still
+    reaches the ordinary callee check, though, and that check refuses it: a
+    call whose callee's type is definitely not a function is refused no matter
+    what the callee is named (a `(` starting a new line used to smuggle such a
+    call past this point by rebinding the previous line)."""
+    with pytest.raises(RevlError) as exc:
+        compile_source('fn f(s: Str) -> Str { return s("x") }', "t.rvl")
+    assert "which is not a function" in exc.value.message, exc.value.message
 
 
 def test_a_never_binder_call_is_vacuous_even_beside_a_same_name_fn():

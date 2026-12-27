@@ -121,6 +121,22 @@ REFUSALS: dict[str, Entry] = {
         "session's unit of work, so the candidate it repairs no longer belongs "
         "to this unit"),
 
+    # CLI `--json` answers (`revl explain`, `revl query`)
+    "UNKNOWN_CODE": Entry(
+        "usage",
+        "`revl explain` was given a code that no diagnostic of this compiler "
+        "carries, or one the evolution curriculum reserves"),
+    "UNKNOWN_TARGET": Entry(
+        "usage",
+        "a `revl query` named a component, service, key or verb the "
+        "composition does not declare"),
+    # a host's session exposed through `host_listener.SessionListener` (#3459)
+    "HOST_NO_FORK": Entry(
+        "session",
+        "the session belongs to a host process that holds it directly, so a "
+        "fork, which would replace it with a branch the host does not hold, "
+        "is refused on the host listener"),
+
     # fallbacks for a refusal made before a verb's handler ran
     "USAGE": Entry(
         "usage",
@@ -170,6 +186,51 @@ PAYLOAD_KEYS: dict[str, str] = {
     "revl_apply_repair": "repaired",
     "revl_test_run": "tests",
 }
+
+#: The CLI `--json` answers that join the same envelope, keyed by the command
+#: line that produces them, and the key carrying their substance. A refusal
+#: from one of them draws its code from `REFUSALS` exactly as an MCP verb does.
+CLI_PAYLOAD_KEYS: dict[str, str] = {
+    "revl explain": "code",
+    "revl query": "query",
+}
+
+
+def cli_envelope(command: str, payload, refusal_code: str | None = None):
+    """`payload` with the envelope keys for a CLI `--json` answer.
+
+    `command` must be named in `CLI_PAYLOAD_KEYS`. A refusing answer (`ok`
+    false) names its registered `refusal_code`; the code is checked against
+    `REFUSALS` here, so a CLI site cannot emit an unregistered one either. The
+    envelope is additive: every key the command answered with before stays."""
+    if not isinstance(payload, dict):
+        return payload
+    answer = dict(payload)
+    answer.setdefault("payloadKey", CLI_PAYLOAD_KEYS[command])
+    if answer.get("ok"):
+        answer["verdict"] = "passed"
+        return answer
+    answer["verdict"] = "refused"
+    message = (answer.get("message") or answer.get("error")
+               or answer.get("note") or "")
+    answer["refusal"] = refusal(refusal_code or "USAGE", message,
+                                answer.get("location"), answer.get("repair"))
+    return answer
+
+
+#: The envelope's own fields, in the order the documentation lists them, and
+#: what each one says. `docs/mcp-reference.md` renders its envelope table from
+#: this tuple and `PAYLOAD_KEYS`/`CLI_PAYLOAD_KEYS` (`tools/docgen.py`), so the
+#: documented schema is byte-checked against the one the answers carry.
+ENVELOPE_FIELDS: tuple[tuple[str, str], ...] = (
+    ("ok", "did the call answer at all (this one is on every verb)"),
+    ("verdict", "`passed`, `failed` or `refused`"),
+    ("payloadKey", "the key in the same answer that carries the verb's "
+                   "substance (the table below names it per verb)"),
+    ("refusal", "present when `verdict` is `refused`: `code`, `category`, "
+                "`message`, `location`, `repair`, and `plain` when the "
+                "refusing diagnostic has one"),
+)
 
 
 class UnknownRefusalCode(KeyError):

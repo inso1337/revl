@@ -988,6 +988,13 @@ async def run(spec: dict, spec_path=None) -> None:
     # normalizes both to an `Endpoint`. The deadline/withdrawal/canonical machinery
     # applies unchanged over either transport (docs/network-placement.md).
     refused: list[str] = []
+    # issues #4237, #4238: the declared types this process decodes a seam value
+    # by, from the document it compiled itself.
+    from revl.placement import seam_typing  # noqa: PLC0415
+    services = {k: s for c in running_ir.get("components") or [] if c["name"] in spec["components"]
+                for k, s in (c.get("provides") or {}).items()}
+    services.update((k, info.get("service")) for k, info in (spec.get("proxies") or {}).items())
+    typing = seam_typing(running_ir, services)
     for key, info in (spec.get("proxies") or {}).items():
         # item 337 Seam 2: before wiring a same-composition proxy, re-admit its
         # provider against OUR OWN running manifest (`_apply_boot_wiring` ->
@@ -1042,7 +1049,7 @@ async def run(spec: dict, spec_path=None) -> None:
                                            deadline=info.get("deadline"),
                                            deadlines=info.get("deadlines"),
                                            async_methods=info.get("async_methods"),
-                                           correlation=correlation)
+                                           correlation=correlation, typing=typing)
             clients[key] = proxy["_client"]
             # the proxy stands in for a remote provider, so it is provided in
             # that provider's realm: a local consumer isolated into the same
@@ -1149,7 +1156,7 @@ async def run(spec: dict, spec_path=None) -> None:
         server = await bridge.serve(_RealmView(root, runtime_mod, running_ir),
                                     serve.get("methods") or serve["keys"], serve_target,
                                     module=module, correlation=guard, peers=allow,
-                                    replay=replay)
+                                    replay=replay, typing=typing)
         # The level this seam achieved, named on the seam's own log line so it is
         # readable where the seam is, not only in the conductor's audit block.
         fresh = " + replay-checked" if replay is not None else ""
