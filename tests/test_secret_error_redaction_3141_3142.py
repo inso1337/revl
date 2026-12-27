@@ -177,6 +177,41 @@ def test_an_emission_failure_without_a_secret_is_recorded_verbatim(tmp_path):
     }
 
 
+def test_a_provider_error_body_is_not_copied_into_the_wal(tmp_path):
+    """2026-11-07 review: a provider's error body may echo the API key in a
+    form no redaction recognises, so the `emission-failed` row keeps the
+    status and a fixed reason (`record_message`), never the body."""
+    from revl.providers import ProviderError
+    path = tmp_path / "run.wal"
+    wal = replay.WriteAheadLog(str(path), ir={}, generation=1).open()
+    timeline = replay.Timeline("C")
+    timeline.attach_wal(wal, {})
+    step = timeline.record_emission("send", "send", (), None, ("t", 1))
+    body = '{"error": "bad key c2stdGVzdC0x / sk-test-...TnYh9"}'
+
+    def host():
+        raise ProviderError(
+            "adapter: HTTP 401 from http://127.0.0.1:1/v1/messages: " + body,
+            status=401,
+            record="adapter: HTTP 401 from http://127.0.0.1:1/v1/messages: "
+                   "the provider refused the request (its error body is "
+                   "not recorded)")
+
+    with pytest.raises(ProviderError) as caught:
+        replay._call_within(replay._crossing_ref(timeline, step), host, (), {})
+    wal.close()
+    # the console keeps the body
+    assert body in str(caught.value)
+
+    failed = [r for r in read_wal(str(path))["records"]
+              if r.get("record") == "emission-failed"]
+    assert len(failed) == 1, failed
+    message = failed[0]["error"]["message"]
+    assert "bad key" not in message and "c2stdGVzdC0x" not in message
+    assert "HTTP 401" in message, message
+    assert "error body is not recorded" in message, message
+
+
 class _Fiber:
     """A cordis fiber reduced to the one field `_fiber_activation_error` reads."""
 

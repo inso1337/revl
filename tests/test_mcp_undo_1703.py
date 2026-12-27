@@ -88,6 +88,23 @@ def _fresh_server_session():
     server_mod.UNDO_STACK.clear()
 
 
+@pytest.fixture
+def grant_all_operator():
+    """issue #4826: `revl_restore` (with `revl_fork`/`revl_fork_confirm`) is
+    fail-closed with no operator bound, so the tests whose undo document is a
+    `revl_restore` call bind an operator holding every grant. That
+    reproduces the pre-change effective behavior (ungated) for every other
+    verb they call (load, snapshot, unload, swap)."""
+    from revl.mcp import server as server_mod
+    from revl.mcp.operator import Grant, Operator
+
+    saved = server_mod.SESSION.operator
+    server_mod.SESSION.operator = Operator(
+        "test", (Grant(("*",), ("*",), True),))
+    yield
+    server_mod.SESSION.operator = saved
+
+
 # ------------------------------------------------- the classification
 
 # Verbs the operator gate holds as AUTHORITY although they mutate nothing:
@@ -221,7 +238,7 @@ def test_undo_and_rollback_are_undone_too():
 
 
 @needs_runtime
-def test_unload_undo_re_admits_exactly_what_ran():
+def test_unload_undo_re_admits_exactly_what_ran(grant_all_operator):
     _call("revl_load", {"source": SIZED})
     before = _state()
     out = _call("revl_unload", {})
@@ -232,7 +249,7 @@ def test_unload_undo_re_admits_exactly_what_ran():
 
 
 @needs_runtime
-def test_restore_undoes_to_nothing_loaded():
+def test_restore_undoes_to_nothing_loaded(grant_all_operator):
     _call("revl_load", {"source": CACHE})
     snap = _call("revl_snapshot", {})
     assert "undo" not in snap          # a snapshot mutates nothing
