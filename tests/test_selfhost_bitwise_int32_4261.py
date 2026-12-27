@@ -3,7 +3,7 @@
 
 Bitwise operators are Int32-only (item 366, docs/arithmetic.md), and the
 reference's `_binop_type` answers `Int32` for them in the annotation
-projection — the checker refuses a known non-Int32 operand before lowering
+projection; the checker refuses a known non-Int32 operand before lowering
 (both gates draw the same T1), and the projection itself never raises. The
 self-host `binop_ty` answered "", so every rule that reads the inferred type
 diverged: the outer `+` over `(a & b)` saw an unknown operand and lost its
@@ -12,7 +12,7 @@ argument-marker, join and return-widen rules diverged the same way.
 
 Each document below is lowered both ways and the IR compared in full: the
 reference `compile_source` against the native `lower_to_ir_at`, with the
-reference's `manifest` key dropped — an environment artifact of the file set
+reference's `manifest` key dropped; an environment artifact of the file set
 that the single-document producer never emits (these documents declare no
 components, so it carries no source-derived fact). The filename is handed to
 both sides so an assert step's `file` key matches.
