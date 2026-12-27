@@ -650,6 +650,154 @@ fn subscribe_after_provider_close_terminates_immediately() {
 }
 
 // -------------------------------------------------------------------------
+// §4.5 — the last-n replay backlog (provider-declared). The durable
+// `replay(from: …)` cursor stays refused by name on this tier — its recovery
+// surface is the py reference tier's WAL — and what lowers here is the
+// in-memory backlog: `Stream::source_replay(n)` holds the newest n emitted
+// items whether or not anyone is listening, and `Stream::subscribe_replay`
+// delivers the newest k of them through the provider's own forward path
+// before any live item, each traced `stream.replay <item>`. Every case
+// mirrors the py reference's own case in
+// backends/python/tests/test_stream_runtime.py and the java tier's
+// RunStream130.java statement for statement: a backlog that COMPILES here
+// and behaves differently from the reference is strictly worse than one
+// refused by name, so the reference's case IS this tier's specification.
+// -------------------------------------------------------------------------
+
+/// A late subscriber receives the held backlog, oldest first, and live items
+/// follow it. The declaration holds the newest n items whether or not anyone
+/// is listening — a consumer that subscribes LATER is the case replay exists
+/// for.
+#[test]
+fn a_late_subscriber_receives_the_held_backlog_then_live_items() {
+    reset();
+    let src = Stream::source_replay(3);
+    for item in ["a", "b", "c", "d"] {
+        // nobody is listening yet; the bounded backlog trims "a"
+        assert!(src.emit(String::from(item)), "emit {} was refused", item);
+    }
+    let sub = Stream::subscribe_replay(&src, 3, "error", 0);
+    next_item(&sub, "b");
+    next_item(&sub, "c");
+    next_item(&sub, "d");
+    assert!(src.emit(String::from("e")), "the live emit was refused");
+    next_item(&sub, "e");
+    assert_eq!(
+        marks_with_prefix("stream.replay "),
+        vec![
+            String::from("stream.replay b"),
+            String::from("stream.replay c"),
+            String::from("stream.replay d"),
+        ],
+        "each replayed item is traced exactly once, in order"
+    );
+    sub.close();
+    src.close();
+    assert_eq!(revl_stream_pending(), 0);
+}
+
+/// The non-vacuity control: the same timing with no declaration sees nothing
+/// of what was emitted before `subscribe`, which is §4.5's default.
+#[test]
+fn without_a_declaration_there_is_no_backlog() {
+    reset();
+    let src = Stream::source();
+    for item in ["a", "b", "c", "d"] {
+        src.emit(String::from(item));
+    }
+    let sub = Stream::subscribe(&src, "error", 0);
+    assert!(src.emit(String::from("e")), "the live emit was refused");
+    next_item(&sub, "e");
+    assert!(
+        marks_with_prefix("stream.replay ").is_empty(),
+        "an undeclared provider replayed"
+    );
+    sub.close();
+    src.close();
+    assert_eq!(revl_stream_pending(), 0);
+}
+
+/// A request smaller than the held backlog takes the NEWEST items; the
+/// bounded backlog itself already trimmed the oldest.
+#[test]
+fn a_smaller_request_takes_the_newest_items() {
+    reset();
+    let src = Stream::source_replay(4);
+    for item in ["1", "2", "3", "4", "5"] {
+        src.emit(String::from(item)); // the bounded backlog trims "1"
+    }
+    let sub = Stream::subscribe_replay(&src, 2, "error", 0);
+    next_item(&sub, "4");
+    next_item(&sub, "5");
+    sub.close();
+    src.close();
+    assert_eq!(revl_stream_pending(), 0);
+}
+
+/// A replayed item is delivered through the provider's own forward path, so
+/// a backlog larger than the declared buffer is ordinary `error`-policy
+/// overflow — not a special case.
+#[test]
+fn a_backlog_takes_the_buffer_and_the_policy() {
+    reset();
+    let src = Stream::source_replay(6);
+    for item in ["0", "1", "2", "3", "4", "5"] {
+        src.emit(String::from(item));
+    }
+    let sub = Stream::subscribe_replay(&src, 6, "error", 2);
+    next_item(&sub, "0");
+    next_item(&sub, "1");
+    match sub.next() {
+        Err(reason) => assert!(
+            reason.contains("overflow"),
+            "a full buffer under `error` = {}",
+            reason
+        ),
+        other => panic!("a backlog past the buffer must fault, got {:?}", other),
+    }
+    sub.close();
+    src.close();
+    assert_eq!(revl_stream_pending(), 0);
+}
+
+/// The backlog lives on the provider at the chain's root, and a replayed item
+/// rides the combinator chain exactly as a live one does.
+#[test]
+fn the_backlog_rides_the_combinator_chain() {
+    reset();
+    let src = Stream::source_replay(4);
+    for item in ["1", "2", "3", "4"] {
+        src.emit(String::from(item));
+    }
+    let chain = Stream::filter(&src, |x| x == "2" || x == "4");
+    let sub = Stream::subscribe_replay(&chain, 4, "error", 0);
+    next_item(&sub, "2");
+    next_item(&sub, "4");
+    sub.close();
+    src.close();
+    assert_eq!(revl_stream_pending(), 0);
+}
+
+/// A declaration nobody requests replays nothing: the plain `subscribe` sees
+/// only live items, exactly as the py reference's does.
+#[test]
+fn a_declaration_alone_replays_nothing() {
+    reset();
+    let src = Stream::source_replay(4);
+    src.emit(String::from("old"));
+    let sub = Stream::subscribe(&src, "error", 0);
+    assert!(src.emit(String::from("new")), "the live emit was refused");
+    next_item(&sub, "new");
+    assert!(
+        marks_with_prefix("stream.replay ").is_empty(),
+        "a declaration nobody asked for replayed"
+    );
+    sub.close();
+    src.close();
+    assert_eq!(revl_stream_pending(), 0);
+}
+
+// -------------------------------------------------------------------------
 // §4.7/§6 — the iteration loop. `every x in sub { … }` and its typed-event
 // sibling `on <Event> as e in sub { … }` lower to ONE loop, so they are driven
 // here through the emitted components, and both surfaces are used.

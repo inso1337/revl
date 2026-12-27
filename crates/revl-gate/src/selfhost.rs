@@ -3912,6 +3912,11 @@ fn stream_host_lines() -> Vec<String> {
     o.push(String::from("    released: bool,"));
     o.push(String::from("    /// items a `take(n)` link still forwards"));
     o.push(String::from("    remaining: usize,"));
+    o.push(String::from("    /// §4.5's last-n backlog: `replay_cap` is the DECLARED `replay(<n>)`, 0"));
+    o.push(String::from("    /// for the default of no backlog, and `backlog` holds the newest"));
+    o.push(String::from("    /// `replay_cap` emitted items, oldest first."));
+    o.push(String::from("    replay_cap: usize,"));
+    o.push(String::from("    backlog: Vec<String>,"));
     o.push(String::from("}"));
     o.push(String::from(""));
     o.push(String::from("/// One link of a derived-stream combinator chain (item 130 Slice 2, §1). The"));
@@ -3929,6 +3934,10 @@ fn stream_host_lines() -> Vec<String> {
     o.push(String::from("    /// the combinator this link applies, when it is one"));
     o.push(String::from("    stage: Option<StreamStage>,"));
     o.push(String::from("    st: std::sync::Mutex<StreamState>,"));
+    o.push(String::from("    /// §4.5: serialises an emission against a late subscriber's replay on a"));
+    o.push(String::from("    /// DECLARED provider only, so a live item can never overtake the"));
+    o.push(String::from("    /// backlog; an undeclared provider never takes it."));
+    o.push(String::from("    emit_gate: std::sync::Mutex<()>,"));
     o.push(String::from("}"));
     o.push(String::from(""));
     o.push(String::from("/// The PROVIDER side: a source (`Stream.source()`) or the derived stream behind"));
@@ -3994,6 +4003,7 @@ fn stream_host_lines() -> Vec<String> {
     o.push(String::from("                remaining,"));
     o.push(String::from("                ..Default::default()"));
     o.push(String::from("            }),"));
+    o.push(String::from("            emit_gate: std::sync::Mutex::new(()),"));
     o.push(String::from("        });"));
     o.push(String::from("        revl_stream_registry(|r| r.streams.push(inner.clone()));"));
     o.push(String::from("        REVL_LIVE_HOST_RESOURCES.with(|c| c.set(c.get() + 1));"));
@@ -4044,6 +4054,16 @@ fn stream_host_lines() -> Vec<String> {
     o.push(String::from("        Self::make(\"source\", Vec::new())"));
     o.push(String::from("    }"));
     o.push(String::from(""));
+    o.push(String::from("    /// `Stream.source() replay(<n>)` (design §4.5): a provider that holds the"));
+    o.push(String::from("    /// newest `n` emitted items for a consumer that subscribes later. The"));
+    o.push(String::from("    /// backlog is recorded on every emit, whether or not anyone is listening"));
+    o.push(String::from("    /// (the py reference's `_hold`)."));
+    o.push(String::from("    pub fn source_replay(replay_cap: usize) -> Self {"));
+    o.push(String::from("        let s = Self::make(\"source\", Vec::new());"));
+    o.push(String::from("        s.inner.st.lock().unwrap().replay_cap = replay_cap;"));
+    o.push(String::from("        s"));
+    o.push(String::from("    }"));
+    o.push(String::from(""));
     o.push(String::from("    /// The fan-in behind `subscribe merge(a, b)` — one derived stream from two"));
     o.push(String::from("    /// (design §1). NOT a bracket of its own: the merged stream is DERIVED,"));
     o.push(String::from("    /// owned by the subscription opened on it, so multi-source teardown rides"));
@@ -4065,6 +4085,47 @@ fn stream_host_lines() -> Vec<String> {
     o.push(String::from("        Subscription::open(src.inner.clone(), policy, capacity)"));
     o.push(String::from("    }"));
     o.push(String::from(""));
+    o.push(String::from("    /// `subscribe <src> replay(<n>)` (design §4.5): the subscription"));
+    o.push(String::from("    /// `subscribe` opens, followed by the newest `n` items the provider"));
+    o.push(String::from("    /// holds, each traced `stream.replay <item>` and delivered through the"));
+    o.push(String::from("    /// PROVIDER's own forward path before any live item. So a replayed item"));
+    o.push(String::from("    /// takes the combinator chain, the declared buffer and the overflow"));
+    o.push(String::from("    /// policy exactly as a live one does: the py reference's"));
+    o.push(String::from("    /// `Stream.subscribe`, statement for statement."));
+    o.push(String::from("    ///"));
+    o.push(String::from("    /// `src` may be a combinator chain; the backlog lives on the provider at"));
+    o.push(String::from("    /// its root. The frontend refuses a replay on a `merge(a, b)` fan-in, so"));
+    o.push(String::from("    /// the walk up the chain ends at one source. The subscribe and the replay"));
+    o.push(String::from("    /// run under the provider's `emit_gate`, so a live emission on another"));
+    o.push(String::from("    /// thread lands after the backlog, never inside it."));
+    o.push(String::from("    pub fn subscribe_replay(src: &Stream, n: usize, policy: &str,"));
+    o.push(String::from("                            capacity: usize) -> Subscription {"));
+    o.push(String::from("        let mut root = src.inner.clone();"));
+    o.push(String::from("        loop {"));
+    o.push(String::from("            let up = {"));
+    o.push(String::from("                let st = root.st.lock().unwrap();"));
+    o.push(String::from("                if root.kind == \"stage\" && st.up.len() == 1 {"));
+    o.push(String::from("                    Some(st.up[0].clone())"));
+    o.push(String::from("                } else {"));
+    o.push(String::from("                    None"));
+    o.push(String::from("                }"));
+    o.push(String::from("            };"));
+    o.push(String::from("            match up {"));
+    o.push(String::from("                Some(u) => root = u,"));
+    o.push(String::from("                None => break,"));
+    o.push(String::from("            }"));
+    o.push(String::from("        }"));
+    o.push(String::from("        let _gate = root.emit_gate.lock().unwrap();"));
+    o.push(String::from("        let sub = Subscription::open(src.inner.clone(), policy, capacity);"));
+    o.push(String::from("        let held = root.st.lock().unwrap().backlog.clone();"));
+    o.push(String::from("        let skip = held.len().saturating_sub(n);"));
+    o.push(String::from("        for item in &held[skip..] {"));
+    o.push(String::from("            revl_stream_record(format!(\"stream.replay {}\", item));"));
+    o.push(String::from("            root.forward(item);"));
+    o.push(String::from("        }"));
+    o.push(String::from("        sub"));
+    o.push(String::from("    }"));
+    o.push(String::from(""));
     o.push(String::from("    /// Deliver one item to the single consumer (and into any merged stream fed"));
     o.push(String::from("    /// by this provider). A no-op once terminal."));
     o.push(String::from("    ///"));
@@ -4075,8 +4136,31 @@ fn stream_host_lines() -> Vec<String> {
     o.push(String::from("    /// refusal is never silent, and the line matches the py reference and ts"));
     o.push(String::from("    /// tiers byte for byte."));
     o.push(String::from("    pub fn emit(&self, item: String) -> bool {"));
-    o.push(String::from("        if self.inner.st.lock().unwrap().state != 0u8 {"));
-    o.push(String::from("            return false;"));
+    o.push(String::from("        // §4.5: a DECLARED provider serialises an emission against a late"));
+    o.push(String::from("        // subscriber's replay, so a live item can never overtake the"));
+    o.push(String::from("        // backlog; an undeclared provider never takes the gate."));
+    o.push(String::from("        let declared = self.inner.st.lock().unwrap().replay_cap > 0;"));
+    o.push(String::from("        let _gate = if declared {"));
+    o.push(String::from("            Some(self.inner.emit_gate.lock().unwrap())"));
+    o.push(String::from("        } else {"));
+    o.push(String::from("            None"));
+    o.push(String::from("        };"));
+    o.push(String::from("        {"));
+    o.push(String::from("            let mut st = self.inner.st.lock().unwrap();"));
+    o.push(String::from("            if st.state != 0u8 {"));
+    o.push(String::from("                return false;"));
+    o.push(String::from("            }"));
+    o.push(String::from("            if st.replay_cap > 0 {"));
+    o.push(String::from("                // §4.5: the declared backlog is recorded BEFORE delivery and"));
+    o.push(String::from("                // whether or not anyone is listening, since a consumer that"));
+    o.push(String::from("                // subscribes LATER is the case replay exists for (the py"));
+    o.push(String::from("                // reference's `_hold`)."));
+    o.push(String::from("                st.backlog.push(item.clone());"));
+    o.push(String::from("                if st.backlog.len() > st.replay_cap {"));
+    o.push(String::from("                    let drop = st.backlog.len() - st.replay_cap;"));
+    o.push(String::from("                    st.backlog.drain(0..drop);"));
+    o.push(String::from("                }"));
+    o.push(String::from("            }"));
     o.push(String::from("        }"));
     o.push(String::from("        let accepted = self.inner.forward(&item);"));
     o.push(String::from("        if accepted {"));
@@ -40499,8 +40583,12 @@ fn render_builtin(node: Value, ctx_: RsCtx) -> String {
 }
 
 pub fn render_host(node: Value, ctx_: RsCtx) -> String {
-    if (!value_is_null(value_field(node.clone(), String::from("replay")))) {
-        return String::from("<<UNSUPPORTED-host-replay>>");
+    let replay = value_field(node.clone(), String::from("replay"));
+    if (!value_is_null(replay.clone())) {
+        if (!value_is_null(value_field(replay.clone(), String::from("cursor")))) {
+            return String::from("<<UNSUPPORTED-host-replay>>");
+        }
+        return format!("Stream::source_replay({})", value_int(value_field(replay, String::from("count"))));
     }
     let fname = value_str(value_field(node.clone(), String::from("fn")));
     let parts = fname.revl_split(".");
@@ -40662,8 +40750,11 @@ pub fn stream_chain(head: Value, stages: Vec<Value>, ctx_: RsCtx) -> String {
 }
 
 pub fn render_subscribe(node: Value, ctx_: RsCtx) -> String {
-    if (!value_is_null(value_field(node.clone(), String::from("replay")))) {
-        return String::from("<<UNSUPPORTED-stream-replay>>");
+    let replay = value_field(node.clone(), String::from("replay"));
+    if (!value_is_null(replay.clone())) {
+        if (!value_is_null(value_field(replay.clone(), String::from("cursor")))) {
+            return String::from("<<UNSUPPORTED-stream-replay>>");
+        }
     }
     if (!value_is_null(value_field(node.clone(), String::from("drain")))) {
         return String::from("<<UNSUPPORTED-stream-drain>>");
@@ -40674,6 +40765,9 @@ pub fn render_subscribe(node: Value, ctx_: RsCtx) -> String {
     }
     let capacity = value_int(value_opt(node.clone(), String::from("buffer")).unwrap_or_else(|| Value::new(serde_json::Value::from(0i64))));
     let stream = stream_chain(value_field(node.clone(), String::from("stream")), value_list(value_field(node.clone(), String::from("stages"))), ctx_.clone());
+    if (!value_is_null(replay.clone())) {
+        return format!("Stream::subscribe_replay(&{}, {}, {}, {}usize)", stream, value_int(value_field(replay, String::from("count"))), string_lit(Value::new(serde_json::Value::from(policy))), capacity);
+    }
     return format!("Stream::subscribe(&{}, {}, {}usize)", stream, string_lit(Value::new(serde_json::Value::from(policy))), capacity);
 }
 
