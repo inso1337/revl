@@ -10,3 +10,7 @@ fn label_of(n: Named) -> Str { return n.label }
 fn wrap(s: Str, p: Point) -> Named { return { label: s, at: p } }
 fn first_x(ps: List[Point]) -> Int { return ps[0].x }
 fn relabel(n: Named, s: Str) -> Named { return { label: s, at: n.at } }
+// functional record update: the base is bound once, then struct update syntax
+fn moved(p: Point) -> Point { return { p | x = p.x + 1 } }
+fn swapped(p: Point) -> Point { return { p | x = p.y, y = p.x } }
+fn renamed(n: Named, s: Str) -> Named { return { n | label = s } }
