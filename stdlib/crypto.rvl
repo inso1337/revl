@@ -10,12 +10,14 @@
 // (a settings store), and two HMAC webhook-signature schemes (inbound
 // verification). Three witnesses, all security-load-bearing, none sharing code.
 // This module is that shared kit, ONCE — a PRIMITIVE kit, deliberately NOT a
-// framework. It ships the four irreducible operations those sites re-derived
-// and stops there; it does not ship an AEAD, a KDF, a key type, a nonce
-// manager, or a "secure envelope" object. A site composes the primitives it
-// needs (encrypt-then-MAC is `hmac_sha256` over the ciphertext + a `ct_equal`
-// on verify), exactly as the hand-rolled sites already did — only now over one
-// audited implementation instead of three.
+// framework. The string-typed doors below ship the four irreducible operations
+// those sites re-derived and stop there; they ship no KDF, no key type, no
+// nonce manager, and no "secure envelope" object. A later section of this same
+// file adds the BYTES-typed web-push doors (P-256 ECDH, ES256 signing,
+// AES-128-GCM encryption, random bytes — RFC 8291/8292), each documented at
+// its own section header. A site composes the primitives it needs, exactly as
+// the hand-rolled sites already did — only now over one audited implementation
+// instead of three.
 //
 // ------------------------------------------------------------ the four
 //   sha256(data)        -> Str   hex SHA-256 of the UTF-8 bytes of `data`
@@ -77,8 +79,9 @@
 // ------------------------------------------------------------ honest caveats
 // * These are PRIMITIVES, not a protocol. `hmac_sha256` is a MAC, not a
 //   password hash (no work factor) and not a KDF — do not stretch a password
-//   with it. Encrypt-then-MAC needs a CIPHER this kit does not ship; the kit
-//   supplies the MAC half and the `ct_equal` verify, not the confidentiality.
+//   with it. Encrypt-then-MAC over these string doors needs a CIPHER the string
+//   half does not ship; the Bytes-typed `aes128gcm_encrypt` door further down
+//   this file is the AEAD half for the web-push composition.
 // * `ct_equal` is constant-time in its COMPARISON: it always scans the full
 //   width and folds every byte difference, so it leaks neither the first
 //   differing position nor (via early exit) the match. It does compare over
@@ -397,4 +400,862 @@ pub fn sha256_b64url(data: Str) -> Str {
     Ok(s) => s,
     Err(e) => e.message,
   }
+}
+
+// ===========================================================================
+// Web-push doors: P-256 ECDH, ES256 signing, AES-128-GCM, random bytes
+// (RFC 8291 message encryption, RFC 8292 VAPID — the installable console and
+// push notifications design, revl-harness #2060)
+//
+// The doors above move STRINGS because their consumers store hex digests in
+// TEXT columns. Web push moves raw BYTES instead: a 32-byte P-256 private
+// scalar, a 65-byte uncompressed public point, a 32-byte ECDH shared secret, a
+// 16-byte content-encryption key, a 12-byte nonce, a ciphertext with its
+// 16-byte tag appended. These doors are that Bytes-typed half of the kit:
+//
+//   random_bytes(n)                              -> Bytes              [emission]
+//   p256_generate_private_key()                  -> Secret[Bytes]      [emission]
+//   p256_public_key(private_key)                 -> Result[Bytes, CryptoError]
+//   p256_ecdh(private_key, peer_public)          -> Result[Secret[Bytes], CryptoError]
+//   es256_sign(private_key, message)             -> Result[Bytes, CryptoError]
+//   aes128gcm_encrypt(key, nonce, plaintext)     -> Result[Bytes, CryptoError]
+//
+// ------------------------------------------------------------- spellings
+//   * a private key is the raw 32-byte big-endian scalar;
+//   * a public key is the 65-byte SEC1 uncompressed point (0x04 || X || Y) —
+//     the spelling a browser subscription's p256dh key and a VAPID public key
+//     carry. The ECDH door also accepts the 64-byte raw X || Y spelling;
+//   * the ECDH shared secret is the 32-byte x-coordinate of the shared point;
+//   * an ES256 signature is the fixed 64-byte r || s (the JWS raw spelling,
+//     not DER), over the SHA-256 digest of the message bytes;
+//   * AES-128-GCM takes a 16-byte key and a 12-byte nonce, uses no AAD, and
+//     returns ciphertext || 16-byte tag — the RFC 8188 aes128gcm record
+//     spelling, ready to concatenate behind the RFC 8291 header.
+//
+// ------------------------------------------------- the private key is a Secret
+// `p256_generate_private_key` returns `Secret[Bytes]`, and every door that
+// consumes a private key declares its parameter `Secret[Bytes]`. That is the
+// docs/design/256-capability-bound-secrets.md §7 flow, not a convention: the
+// scalar is minted with the `confidential` origin, crosses only into declared
+// `Secret[T]` receivers, and is refused at every disclosure sink (a log, a
+// prompt, an ordinary serialization) until it is declassified at a declared,
+// audited `endorse[confidential]` slot. A caller cannot accidentally print the
+// VAPID key; the compiler refuses the program.
+//
+// The ECDH shared secret comes back `Secret[Bytes]` too and stays fenced: it
+// is as confidential as the private key it derives from. NO door in this module
+// consumes it yet — the RFC 8291 key schedule needs HKDF over raw bytes, and
+// the string-typed `hmac_sha256` above cannot carry arbitrary key bytes, so an
+// HKDF door (taking `Secret[Bytes]`) is the named follow-up. Until it lands,
+// the shared secret can be compared and passed to `Secret[T]` receivers, and
+// nothing else — the fence is the point, not an oversight.
+//
+// ----------------------------------------------------- the endorsed outputs
+// Three doors derive a PUBLIC-BY-CONSTRUCTION value from a secret input: the
+// public key (a point carries no scalar), the signature (it verifies against
+// the public key), and the ciphertext (it travels to the push service). The
+// taint flow would otherwise keep those outputs `confidential` forever —
+// derived-from-a-secret stays secret — making the doors unusable. Each public
+// door is therefore a wrapper around a module-private raw extern, and the
+// wrapper declassifies the raw result at a declared `endorse[confidential]`
+// slot whose `reason` string sits on the audit surface. The error record is
+// endorsed with the value: its code and message are static text that never
+// carries key material. What is NOT endorsed is the shared secret (above) and
+// the private key itself, which has no declassifier anywhere in this module.
+//
+// ---------------------------------------------------------- classification
+// `random_bytes` and `p256_generate_private_key` are `emission` for exactly
+// the reason `random_token` is (the header's rationale): an entropy draw reads
+// the host CSPRNG, advances non-recoverable state and cannot be undone.
+// Everything else is `pure`: ECDH, public derivation and AES-GCM are total
+// functions of their inputs, and `es256_sign` is deliberately RFC 6979
+// DETERMINISTIC — the same key and message always produce the same signature,
+// which is what makes the published vectors reproducible and the two tiers
+// byte-comparable. A randomized nonce would make signing an entropy draw; the
+// deterministic construction needs none.
+//
+// ------------------------------------------------------------------ tiers
+//   * py — each door tries the optional `revl[crypto]` extra (`cryptography`,
+//     OpenSSL, constant-time) FIRST and falls back to a pure-Python
+//     implementation when the import fails. Both paths are byte-identical —
+//     RFC 6979 on both signing paths, standard ECDH and GCM elsewhere — pinned
+//     by the RFC 8291 / RFC 6979 / NIST vectors in tests/test_crypto_stdlib.py.
+//     CAVEAT, honestly stated: the pure fallback's scalar multiplication is
+//     double-and-add and its AES is table-driven, so their running time depends
+//     on secret bits. A deployment whose attacker can time these operations
+//     (a network-exposed VAPID signer, say) should install `revl[crypto]`,
+//     which switches every py door to OpenSSL; this is the same dual-path
+//     pattern src/revl/tee_quote.py uses for quote signing (issue #1460).
+//   * ts — key generation, public derivation, ECDH and AES-GCM go through
+//     node:crypto's OpenSSL (constant-time, synchronous), reached through the
+//     emitted-ts runtime contract's `process.getBuiltinModule` — the same door
+//     stdlib/kdf.rvl's ts body uses. `es256_sign` is the exception: node
+//     exposes no deterministic ECDSA, so its scalar multiplication is pure
+//     BigInt (variable-time, same caveat as the py fallback) while the message
+//     digest and the RFC 6979 DRBG's HMAC go through node:crypto. `random_bytes`
+//     uses `globalThis.crypto.getRandomValues` (host-independent, like
+//     `random_token`), drawn in 65536-byte windows.
+//   * rs / go / java / wasm — DEFERRED, refused at emit time by name.
+//
+// ------------------------------------------------------------- error codes
+// Every fallible door returns `Result[..., CryptoError]`; nothing raises for a
+// bad input. `code` is a stable machine tag from a closed set, checked in a
+// fixed order (width first, then range/curve), so two call sites cannot
+// disagree about which refusal a doubly-bad call earns:
+//
+//   bad-length       a width violation: a private key that is not 32 bytes, a
+//                    peer public key that is neither 65 nor 64 bytes, an AES
+//                    key that is not 16 bytes, a nonce that is not 12 bytes
+//   bad-private-key  a private scalar outside [1, n)
+//   bad-public-key   a peer point that is the point at infinity or not on the
+//                    P-256 curve (checked before any host call, so the refusal
+//                    is this code and not an OpenSSL exception text)
+//
+// `random_bytes` and `p256_generate_private_key` return no Result: a negative
+// width is a caller bug and refuses by raising, exactly as `random_token` does.
+//
+// ------------------------------------------------------------- not here
+//   * NO HKDF (see above — the named follow-up; without it the RFC 8291 key
+//     schedule cannot be composed in revl yet);
+//   * NO decryption — the user agent decrypts; the application server only
+//     encrypts, so only the encrypt door ships;
+//   * NO ECDSA verify — stdlib/jose.rvl already carries `es256_verify` (py);
+//   * NO key storage or transport formats (JWK, PEM, base64url wrapping) —
+//     stdlib/base64.rvl and stdlib/jose.rvl own those spellings.
+//
+// Import with a named `use`:
+//
+//     use "stdlib/crypto.rvl" { random_bytes, p256_generate_private_key,
+//       p256_public_key, p256_ecdh, es256_sign, aes128gcm_encrypt, CryptoError }
+
+// A typed refusal from the Bytes doors: a stable machine `code` and a human
+// `message`. Never carries key material.
+pub type CryptoError = { code: Str, message: Str }
+
+// -------------------------------------------------------------- random_bytes
+// `n` cryptographic random bytes as a `Bytes` — the salt and the nonce a web
+// push composition draws, where `random_token`'s hex string would force a
+// decode step. `emission`, for the same reason as `random_token` (an entropy
+// draw is a non-revertible boundary crossing that reads the host CSPRNG).
+// `n == 0` yields an empty Bytes; a negative `n` refuses by raising on both
+// tiers, exactly as `random_token` does. The ts tier draws in 65536-byte
+// windows (the WHATWG `getRandomValues` per-call cap), so any `n` the py
+// reference accepts is accepted at the same width.
+pub extern emission fn random_bytes(n: Int) -> Bytes
+  = @py {
+    import secrets
+    if n < 0:
+        raise ValueError("random_bytes: n must be non-negative")
+    return secrets.token_bytes(n)
+  }
+  = @ts {
+    // getRandomValues is a synchronous WHATWG global (browser + modern Node),
+    // so the draw needs no host import and no `await`. Number(n): revl `Int`
+    // maps to a JS `bigint` on the ts backend, and `new Uint8Array(bigint)`
+    // throws — the length must be a JS number. ONE call is capped at 65536
+    // bytes, so the draw runs in windows, mirroring `random_token`.
+    const total = Number(n)
+    if (total < 0) {
+      throw new RangeError("random_bytes: n must be non-negative")
+    }
+    const out = new Uint8Array(total)
+    for (let off = 0; off < total; off += 65536) {
+      const chunk = new Uint8Array(Math.min(65536, total - off))
+      globalThis.crypto.getRandomValues(chunk)
+      out.set(chunk, off)
+    }
+    return out
+  }
+
+// ------------------------------------------------- p256_generate_private_key
+// A fresh P-256 private scalar as 32 raw big-endian bytes, typed `Secret[Bytes]`
+// so the `confidential` origin is minted at the boundary and the scalar can
+// never reach a disclosure sink. `emission` — the draw reads the host CSPRNG.
+// The public half of the pair is derived with `p256_public_key`; keeping the
+// two doors separate is what lets the private key stay a bare Secret instead of
+// a record field (a `Secret[T]` record member is refused at compile time).
+pub extern emission fn p256_generate_private_key() -> Secret[Bytes]
+  = @py {
+    # OpenSSL's generator when the optional revl[crypto] extra is installed
+    # (constant-time); a secrets draw with a range re-check otherwise. Both
+    # spell the scalar as 32 big-endian bytes. The re-check matters: n sits a
+    # hair below 2^256, so a uniform 32-byte draw lands outside [1, n) with
+    # probability about 2^-32 and must be redrawn, not truncated.
+    try:
+        from cryptography.hazmat.primitives.asymmetric import ec
+    except ImportError:
+        ec = None
+    if ec is not None:
+        key = ec.generate_private_key(ec.SECP256R1())
+        return key.private_numbers().private_value.to_bytes(32, "big")
+    import secrets
+    n = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+    while True:
+        candidate = secrets.token_bytes(32)
+        if 1 <= int.from_bytes(candidate, "big") < n:
+            return candidate
+  }
+  = @ts {
+    // node:crypto's OpenSSL generator (constant-time), reached through the
+    // emitted-ts runtime contract's process.getBuiltinModule, never a bare
+    // import. getPrivateKey spells the scalar big-endian, but OpenSSL's
+    // BN_bn2bin STRIPS leading zero bytes, so the buffer is 31 bytes about
+    // one draw in 256 — left-pad to the fixed 32-byte spelling the module
+    // documents (the py bodies pad with to_bytes(32) and token_bytes(32)).
+    const nodeCrypto = (process as any).getBuiltinModule("node:crypto")
+    const ecdh = nodeCrypto.createECDH("prime256v1")
+    ecdh.generateKeys()
+    const raw: Uint8Array = ecdh.getPrivateKey()
+    const out = new Uint8Array(32)
+    out.set(raw, 32 - raw.length)
+    return out
+  }
+
+// ------------------------------------------------------------ p256_public_key
+// The raw derivation, module-private: the public door below is the only way
+// out, and it declassifies at a declared slot. Validates its own inputs (width,
+// then scalar range) so the refusal carries a stable code rather than an
+// OpenSSL exception text. `pure`: a total function of the scalar.
+extern pure fn p256_public_key_raw(private_key: Secret[Bytes]) -> Result[Bytes, CryptoError]
+  = @py {
+    n = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+    if len(private_key) != 32:
+        return Err({"code": "bad-length",
+                    "message": "a P-256 private key is 32 bytes, got %d" % len(private_key)})
+    d = int.from_bytes(private_key, "big")
+    if not 1 <= d < n:
+        return Err({"code": "bad-private-key",
+                    "message": "a P-256 private scalar must lie in [1, n)"})
+    try:
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives import serialization
+    except ImportError:
+        ec = None
+    if ec is not None:
+        key = ec.derive_private_key(d, ec.SECP256R1())
+        point = key.public_key().public_bytes(
+            serialization.Encoding.X962,
+            serialization.PublicFormat.UncompressedPoint)
+        return Ok(point)
+    # Pure-Python fallback (variable-time; the section header names the caveat
+    # and the revl[crypto] extra that replaces this path with OpenSSL). The
+    # point arithmetic mirrors src/revl/tee_quote.py's.
+    p = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
+    a = p - 3
+    gx = 0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296
+    gy = 0x4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5
+
+    def add(left, right):
+        if left is None:
+            return right
+        if right is None:
+            return left
+        x1, y1 = left
+        x2, y2 = right
+        if (x1 - x2) % p == 0:
+            if (y1 + y2) % p == 0:
+                return None
+            slope = (3 * x1 * x1 + a) * pow(2 * y1, -1, p) % p
+        else:
+            slope = (y2 - y1) * pow(x2 - x1, -1, p) % p
+        x3 = (slope * slope - x1 - x2) % p
+        return x3, (slope * (x1 - x3) - y1) % p
+
+    def mul(scalar, point):
+        result = None
+        addend = point
+        while scalar:
+            if scalar & 1:
+                result = add(result, addend)
+            addend = add(addend, addend)
+            scalar >>= 1
+        return result
+
+    point = mul(d, (gx, gy))
+    return Ok(b"\x04" + point[0].to_bytes(32, "big") + point[1].to_bytes(32, "big"))
+  }
+  = @ts {
+    // node:crypto's OpenSSL derivation (constant-time). The scalar is validated
+    // here first so the refusal carries a stable code instead of OpenSSL's
+    // exception text. revl `Int` is a JS bigint, so the scalar is read through
+    // its hex spelling; `private_key` arrives as a Uint8Array.
+    const n = BigInt("0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")
+    if (private_key.length !== 32) {
+      return { kind: "Err", value: { code: "bad-length", message: "a P-256 private key is 32 bytes, got " + private_key.length } }
+    }
+    let hex = ""
+    for (const x of private_key) hex += x.toString(16).padStart(2, "0")
+    const d = BigInt("0x" + hex)
+    if (d < 1n || d >= n) {
+      return { kind: "Err", value: { code: "bad-private-key", message: "a P-256 private scalar must lie in [1, n)" } }
+    }
+    const nodeCrypto = (process as any).getBuiltinModule("node:crypto")
+    const ecdh = nodeCrypto.createECDH("prime256v1")
+    ecdh.setPrivateKey(private_key)
+    const raw: Uint8Array = ecdh.getPublicKey()
+    return { kind: "Ok", value: new Uint8Array(raw) }
+  }
+
+// The public door. The derived point is public by construction — it carries no
+// scalar — but the taint flow keeps anything derived from a `Secret[Bytes]`
+// input `confidential`, which would make the public key unusable (it must be
+// base64url-encoded into a subscription response). The wrapper therefore
+// declassifies the raw result at this declared, audited `endorse[confidential]`
+// slot; the reason string is on the audit surface. The error record rides
+// along: its code and message are static text that never carries key material.
+pub endorse[confidential] fn p256_public_key(private_key: Secret[Bytes]) -> Result[Bytes, CryptoError] {
+  return endorse[confidential](p256_public_key_raw(private_key),
+    reason = "a P-256 public key is public by construction: the point carries no scalar, and the error record holds only a code and a static message")
+}
+
+// ------------------------------------------------------------------ p256_ecdh
+// The ECDH shared secret with a peer's public key: the 32-byte x-coordinate of
+// `private_key * peer_public`. The peer key is accepted as the 65-byte SEC1
+// uncompressed point (0x04 || X || Y — the spelling a browser subscription's
+// p256dh key carries) or as the 64-byte raw X || Y. The point is validated ON
+// the curve before any host call, because a small-order or off-curve point
+// must never reach a scalar multiplication. `pure`: a total function of its
+// inputs. The result is `Secret[Bytes]` and is NOT endorsed anywhere in this
+// module — the shared secret is as confidential as the private key it derives
+// from, and the HKDF door that would consume it is the named follow-up (see the
+// section header).
+pub extern pure fn p256_ecdh(private_key: Secret[Bytes], peer_public: Bytes) -> Result[Secret[Bytes], CryptoError]
+  = @py {
+    n = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+    if len(private_key) != 32:
+        return Err({"code": "bad-length",
+                    "message": "a P-256 private key is 32 bytes, got %d" % len(private_key)})
+    d = int.from_bytes(private_key, "big")
+    if not 1 <= d < n:
+        return Err({"code": "bad-private-key",
+                    "message": "a P-256 private scalar must lie in [1, n)"})
+    peer = bytes(peer_public)
+    body = peer
+    if len(body) == 65 and body[0] == 4:
+        body = body[1:]
+    if len(body) != 64:
+        return Err({"code": "bad-public-key",
+                    "message": "a P-256 public key is 65 bytes (04||X||Y) or 64 bytes (X||Y), got %d" % len(peer)})
+    p = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
+    a = p - 3
+    b = 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B
+    x = int.from_bytes(body[:32], "big")
+    y = int.from_bytes(body[32:], "big")
+    if (x == 0 and y == 0) or not (0 <= x < p and 0 <= y < p) \
+            or (y * y - x * x * x - a * x - b) % p != 0:
+        return Err({"code": "bad-public-key",
+                    "message": "the peer public key is not a point on the P-256 curve"})
+    try:
+        from cryptography.hazmat.primitives.asymmetric import ec
+    except ImportError:
+        ec = None
+    if ec is not None:
+        key = ec.derive_private_key(d, ec.SECP256R1())
+        other = ec.EllipticCurvePublicKey.from_encoded_point(
+            ec.SECP256R1(), b"\x04" + body)
+        return Ok(key.exchange(ec.ECDH(), other))
+    # Pure-Python fallback (variable-time; the section header names the caveat).
+    def add(left, right):
+        if left is None:
+            return right
+        if right is None:
+            return left
+        x1, y1 = left
+        x2, y2 = right
+        if (x1 - x2) % p == 0:
+            if (y1 + y2) % p == 0:
+                return None
+            slope = (3 * x1 * x1 + a) * pow(2 * y1, -1, p) % p
+        else:
+            slope = (y2 - y1) * pow(x2 - x1, -1, p) % p
+        x3 = (slope * slope - x1 - x2) % p
+        return x3, (slope * (x1 - x3) - y1) % p
+
+    def mul(scalar, point):
+        result = None
+        addend = point
+        while scalar:
+            if scalar & 1:
+                result = add(result, addend)
+            addend = add(addend, addend)
+            scalar >>= 1
+        return result
+
+    point = mul(d, (x, y))
+    if point is None:
+        return Err({"code": "bad-public-key",
+                    "message": "the shared point is the point at infinity"})
+    return Ok(point[0].to_bytes(32, "big"))
+  }
+  = @ts {
+    // node:crypto's OpenSSL ECDH (constant-time). Both inputs are validated
+    // here first — width, scalar range, and the peer point ON the curve — so
+    // the refusal carries a stable code instead of an OpenSSL exception text.
+    // The peer point is re-spelled to the 65-byte SEC1 form for computeSecret,
+    // which does not accept a bare 64-byte X||Y.
+    const n = BigInt("0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")
+    const p = BigInt("0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff")
+    const a = p - 3n
+    const b = BigInt("0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b")
+    const hexOf = (buf: Uint8Array): string => {
+      let s = ""
+      for (const x of buf) s += x.toString(16).padStart(2, "0")
+      return s
+    }
+    if (private_key.length !== 32) {
+      return { kind: "Err", value: { code: "bad-length", message: "a P-256 private key is 32 bytes, got " + private_key.length } }
+    }
+    const d = BigInt("0x" + hexOf(private_key))
+    if (d < 1n || d >= n) {
+      return { kind: "Err", value: { code: "bad-private-key", message: "a P-256 private scalar must lie in [1, n)" } }
+    }
+    let body = peer_public
+    if (body.length === 65 && body[0] === 4) body = body.slice(1)
+    if (body.length !== 64) {
+      return { kind: "Err", value: { code: "bad-public-key", message: "a P-256 public key is 65 bytes (04||X||Y) or 64 bytes (X||Y), got " + peer_public.length } }
+    }
+    const x = BigInt("0x" + hexOf(body.slice(0, 32)))
+    const y = BigInt("0x" + hexOf(body.slice(32, 64)))
+    const onCurve = ((y * y - (x * x * x + a * x + b)) % p + p) % p === 0n
+    if ((x === 0n && y === 0n) || x >= p || y >= p || !onCurve) {
+      return { kind: "Err", value: { code: "bad-public-key", message: "the peer public key is not a point on the P-256 curve" } }
+    }
+    const encoded = new Uint8Array(65)
+    encoded[0] = 4
+    encoded.set(body, 1)
+    const nodeCrypto = (process as any).getBuiltinModule("node:crypto")
+    const ecdh = nodeCrypto.createECDH("prime256v1")
+    ecdh.setPrivateKey(private_key)
+    const secret: Uint8Array = ecdh.computeSecret(encoded)
+    return { kind: "Ok", value: new Uint8Array(secret) }
+  }
+
+// ----------------------------------------------------------------- es256_sign
+// The raw signing body, module-private: the public door below is the only way
+// out, and it declassifies at a declared slot. Deterministic ECDSA (RFC 6979)
+// over P-256 with SHA-256 — ES256 — with the signature spelled as the fixed
+// 64-byte r || s (the JWS raw spelling a VAPID JWT carries, not DER). `pure`:
+// the deterministic nonce makes the signature a total function of (key,
+// message), which is what pins the published vectors and keeps the two tiers
+// byte-comparable. Validates its own inputs (width, then scalar range).
+extern pure fn es256_sign_raw(private_key: Secret[Bytes], message: Bytes) -> Result[Bytes, CryptoError]
+  = @py {
+    n = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+    if len(private_key) != 32:
+        return Err({"code": "bad-length",
+                    "message": "a P-256 private key is 32 bytes, got %d" % len(private_key)})
+    d = int.from_bytes(private_key, "big")
+    if not 1 <= d < n:
+        return Err({"code": "bad-private-key",
+                    "message": "a P-256 private scalar must lie in [1, n)"})
+    message = bytes(message)
+    # OpenSSL's deterministic ECDSA when the optional revl[crypto] extra is
+    # installed (constant-time, and byte-identical to the pure path below —
+    # both are RFC 6979). A `cryptography` that predates deterministic signing
+    # (older than 44) raises TypeError on the keyword and falls through to the
+    # pure path, exactly as src/revl/_ecdsa_backend.py's probe decides.
+    try:
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+    except ImportError:
+        ec = None
+    if ec is not None:
+        key = ec.derive_private_key(d, ec.SECP256R1())
+        try:
+            der = key.sign(message, ec.ECDSA(hashes.SHA256(), deterministic_signing=True))
+        except Exception:
+            der = None
+        if der is not None:
+            r, s = decode_dss_signature(der)
+            return Ok(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+    # Pure-Python RFC 6979 fallback (variable-time; the section header names
+    # the caveat and the revl[crypto] extra that replaces this path with
+    # OpenSSL). Mirrors src/revl/tee_quote.py's signer, P-256/SHA-256 only.
+    import hashlib
+    import hmac
+    p = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
+    a = p - 3
+    gx = 0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296
+    gy = 0x4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5
+
+    def add(left, right):
+        if left is None:
+            return right
+        if right is None:
+            return left
+        x1, y1 = left
+        x2, y2 = right
+        if (x1 - x2) % p == 0:
+            if (y1 + y2) % p == 0:
+                return None
+            slope = (3 * x1 * x1 + a) * pow(2 * y1, -1, p) % p
+        else:
+            slope = (y2 - y1) * pow(x2 - x1, -1, p) % p
+        x3 = (slope * slope - x1 - x2) % p
+        return x3, (slope * (x1 - x3) - y1) % p
+
+    def mul(scalar, point):
+        result = None
+        addend = point
+        while scalar:
+            if scalar & 1:
+                result = add(result, addend)
+            addend = add(addend, addend)
+            scalar >>= 1
+        return result
+
+    def bits2int(data, qlen):
+        value = int.from_bytes(data, "big")
+        shift = len(data) * 8 - qlen
+        return value >> shift if shift > 0 else value
+
+    def mac(key, *parts):
+        m = hmac.new(key, digestmod=hashlib.sha256)
+        for part in parts:
+            m.update(part)
+        return m.digest()
+
+    digest = hashlib.sha256(message).digest()
+    e = bits2int(digest, 256) % n
+    # RFC 6979 section 3.2, HMAC-SHA-256 DRBG.
+    h1 = bits2int(digest, 256) % n
+    bx = bytes(private_key) + h1.to_bytes(32, "big")
+    v = b"\x01" * 32
+    k = b"\x00" * 32
+    k = mac(k, v, b"\x00", bx)
+    v = mac(k, v)
+    k = mac(k, v, b"\x01", bx)
+    v = mac(k, v)
+    while True:
+        t = b""
+        while len(t) * 8 < 256:
+            v = mac(k, v)
+            t += v
+        nonce = bits2int(t, 256)
+        if 1 <= nonce < n:
+            break
+        k = mac(k, v, b"\x00")
+        v = mac(k, v)
+    while True:
+        point = mul(nonce, (gx, gy))
+        if point is not None:
+            r = point[0] % n
+            if r != 0:
+                s = (pow(nonce, -1, n) * (e + r * d)) % n
+                if s != 0:
+                    return Ok(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+        nonce = (nonce + 1) % n or 1
+  }
+  = @ts {
+    // Deterministic ECDSA (RFC 6979) over P-256 with SHA-256. node exposes no
+    // deterministic ECDSA, so the scalar multiplication is pure BigInt here
+    // (variable-time; the section header names the caveat) while the message
+    // digest and the DRBG's HMAC go through node:crypto's OpenSSL
+    // (constant-time, synchronous, via process.getBuiltinModule). The inputs
+    // are validated first so the refusal carries a stable code.
+    const n = BigInt("0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")
+    const p = BigInt("0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff")
+    const a = p - 3n
+    const gx = BigInt("0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296")
+    const gy = BigInt("0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
+    const hexOf = (buf: Uint8Array): string => {
+      let s = ""
+      for (const x of buf) s += x.toString(16).padStart(2, "0")
+      return s
+    }
+    const bytesOf = (v: bigint, width: number): Uint8Array => {
+      const h = v.toString(16).padStart(width * 2, "0")
+      const out = new Uint8Array(width)
+      for (let i = 0; i < width; i++) out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16)
+      return out
+    }
+    if (private_key.length !== 32) {
+      return { kind: "Err", value: { code: "bad-length", message: "a P-256 private key is 32 bytes, got " + private_key.length } }
+    }
+    const d = BigInt("0x" + hexOf(private_key))
+    if (d < 1n || d >= n) {
+      return { kind: "Err", value: { code: "bad-private-key", message: "a P-256 private scalar must lie in [1, n)" } }
+    }
+    const modInv = (x: bigint, m: bigint): bigint => {
+      const v0 = ((x % m) + m) % m
+      let oldR = v0, r = m, oldS = 1n, s = 0n
+      while (r !== 0n) {
+        const q = oldR / r
+        const nr = oldR - q * r; oldR = r; r = nr
+        const ns = oldS - q * s; oldS = s; s = ns
+      }
+      return oldS < 0n ? oldS + m : oldS
+    }
+    const add = (left: [bigint, bigint] | null, right: [bigint, bigint] | null): [bigint, bigint] | null => {
+      if (left === null) return right
+      if (right === null) return left
+      const x1 = left[0], y1 = left[1], x2 = right[0], y2 = right[1]
+      let lam: bigint
+      if (x1 === x2) {
+        if ((y1 + y2) % p === 0n) return null
+        lam = ((3n * x1 * x1 + a) * modInv(2n * y1, p)) % p
+      } else {
+        lam = ((y2 - y1) * modInv(x2 - x1, p)) % p
+      }
+      const x3 = ((lam * lam - x1 - x2) % p + p) % p
+      const y3 = ((lam * (x1 - x3) - y1) % p + p) % p
+      return [x3, y3]
+    }
+    const mul = (scalar: bigint, point: [bigint, bigint] | null): [bigint, bigint] | null => {
+      let result: [bigint, bigint] | null = null
+      let addend = point
+      let k = scalar
+      while (k > 0n) {
+        if (k & 1n) result = add(result, addend)
+        addend = add(addend, addend)
+        k >>= 1n
+      }
+      return result
+    }
+    const bits2int = (buf: Uint8Array, qlen: number): bigint => {
+      let v = BigInt("0x" + hexOf(buf))
+      const shift = buf.length * 8 - qlen
+      if (shift > 0) v >>= BigInt(shift)
+      return v
+    }
+    const nodeCrypto = (process as any).getBuiltinModule("node:crypto")
+    const mac = (key: Uint8Array, parts: Uint8Array[]): Uint8Array => {
+      const h = nodeCrypto.createHmac("sha256", key)
+      for (const part of parts) h.update(part)
+      return new Uint8Array(h.digest())
+    }
+    const digest: Uint8Array = new Uint8Array(nodeCrypto.createHash("sha256").update(message).digest())
+    const e = bits2int(digest, 256) % n
+    // RFC 6979 section 3.2, HMAC-SHA-256 DRBG.
+    const h1 = bits2int(digest, 256) % n
+    const bx = new Uint8Array(64)
+    bx.set(private_key, 0)
+    bx.set(bytesOf(h1, 32), 32)
+    let v = new Uint8Array(32).fill(0x01)
+    let k = new Uint8Array(32).fill(0x00)
+    k = mac(k, [v, new Uint8Array([0x00]), bx])
+    v = mac(k, [v])
+    k = mac(k, [v, new Uint8Array([0x01]), bx])
+    v = mac(k, [v])
+    let nonce = 0n
+    while (true) {
+      let t = new Uint8Array(0)
+      while (t.length * 8 < 256) {
+        v = mac(k, [v])
+        const next = new Uint8Array(t.length + v.length)
+        next.set(t, 0)
+        next.set(v, t.length)
+        t = next
+      }
+      const candidate = bits2int(t, 256)
+      if (candidate >= 1n && candidate < n) { nonce = candidate; break }
+      k = mac(k, [v, new Uint8Array([0x00])])
+      v = mac(k, [v])
+    }
+    while (true) {
+      const point = mul(nonce, [gx, gy])
+      if (point !== null) {
+        const r = point[0] % n
+        if (r !== 0n) {
+          const s = (modInv(nonce, n) * (e + r * d)) % n
+          if (s !== 0n) {
+            const out = new Uint8Array(64)
+            out.set(bytesOf(r, 32), 0)
+            out.set(bytesOf(s, 32), 32)
+            return { kind: "Ok", value: out }
+          }
+        }
+      }
+      nonce = (nonce + 1n) % n
+      if (nonce === 0n) nonce = 1n
+    }
+  }
+
+// The public signing door. A signature is public by construction — it verifies
+// against the public key and carries no scalar — but the taint flow keeps
+// anything derived from a `Secret[Bytes]` input `confidential`, which would
+// make the VAPID JWT impossible to assemble. The wrapper declassifies the raw
+// result at this declared, audited `endorse[confidential]` slot; the reason
+// string is on the audit surface. The error record rides along: its code and
+// message are static text that never carries key material.
+pub endorse[confidential] fn es256_sign(private_key: Secret[Bytes], message: Bytes) -> Result[Bytes, CryptoError] {
+  return endorse[confidential](es256_sign_raw(private_key, message),
+    reason = "an ECDSA signature is public by construction: it verifies against the public key and carries no scalar, and the error record holds only a code and a static message")
+}
+
+// --------------------------------------------------------- aes128gcm_encrypt
+// The raw encryption body, module-private: the public door below is the only
+// way out, and it declassifies at a declared slot. AES-128-GCM over the
+// plaintext with no AAD (RFC 8291 uses none), returning ciphertext || 16-byte
+// tag — the RFC 8188 aes128gcm record spelling, ready to concatenate behind
+// the RFC 8291 header. `pure`: a total function of (key, nonce, plaintext).
+// Validates its own inputs (key width, then nonce width). Decryption is
+// deliberately absent: the user agent decrypts, the application server only
+// encrypts (see the section header).
+extern pure fn aes128gcm_encrypt_raw(key: Secret[Bytes], nonce: Bytes, plaintext: Bytes) -> Result[Bytes, CryptoError]
+  = @py {
+    if len(key) != 16:
+        return Err({"code": "bad-length",
+                    "message": "an AES-128 key is 16 bytes, got %d" % len(key)})
+    if len(nonce) != 12:
+        return Err({"code": "bad-length",
+                    "message": "an AES-GCM nonce is 12 bytes, got %d" % len(nonce)})
+    key = bytes(key)
+    nonce = bytes(nonce)
+    plaintext = bytes(plaintext)
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ImportError:
+        AESGCM = None
+    if AESGCM is not None:
+        return Ok(AESGCM(key).encrypt(nonce, plaintext, None))
+    # Pure-Python AES-128-GCM fallback (variable-time, table-driven; the
+    # section header names the caveat and the revl[crypto] extra that replaces
+    # this path with OpenSSL). FIPS 197 AES-128 plus the GCM of NIST SP 800-38D.
+    sbox = bytes.fromhex(
+        "637c777bf26b6fc53001672bfed7ab76ca82c97dfa5947f0add4a2af9ca472c0"
+        "b7fd9326363ff7cc34a5e5f171d8311504c723c31896059a071280e2eb27b275"
+        "09832c1a1b6e5aa0523bd6b329e32f8453d100ed20fcb15b6acbbe394a4c58cf"
+        "d0efaafb434d338545f9027f503c9fa851a3408f929d38f5bcb6da2110fff3d2"
+        "cd0c13ec5f974417c4a77e3d645d197360814fdc222a908846eeb814de5e0bdb"
+        "e0323a0a4906245cc2d3ac629195e479e7c8376d8dd54ea96c56f4ea657aae08"
+        "ba78252e1ca6b4c6e8dd741f4bbd8b8a703eb5664803f60e613557b986c11d9e"
+        "e1f8981169d98e949b1e87e9ce5528df8ca1890dbfe6426841992d0fb054bb16")
+    rcon = (0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36)
+
+    def xtime(x):
+        x <<= 1
+        if x & 0x100:
+            x ^= 0x11B
+        return x & 0xFF
+
+    def gmul8(x, y):
+        r = 0
+        while y:
+            if y & 1:
+                r ^= x
+            x = xtime(x)
+            y >>= 1
+        return r
+
+    def expand_key(k):
+        words = [list(k[i:i + 4]) for i in range(0, 16, 4)]
+        for i in range(4, 44):
+            temp = list(words[i - 1])
+            if i % 4 == 0:
+                temp = temp[1:] + temp[:1]
+                temp = [sbox[b] for b in temp]
+                temp[0] ^= rcon[i // 4 - 1]
+            words.append([words[i - 4][j] ^ temp[j] for j in range(4)])
+        return [b for w in words for b in w]
+
+    def encrypt_block(rk, block):
+        state = list(block)
+
+        def add_round_key(rnd):
+            for i in range(16):
+                state[i] ^= rk[rnd * 16 + i]
+
+        def sub_bytes():
+            for i in range(16):
+                state[i] = sbox[state[i]]
+
+        def shift_rows():
+            old = list(state)
+            for r in range(4):
+                for c in range(4):
+                    state[r + 4 * c] = old[r + 4 * ((c + r) % 4)]
+
+        def mix_columns():
+            for c in range(4):
+                i = 4 * c
+                s0, s1, s2, s3 = state[i], state[i + 1], state[i + 2], state[i + 3]
+                state[i] = gmul8(s0, 2) ^ gmul8(s1, 3) ^ s2 ^ s3
+                state[i + 1] = s0 ^ gmul8(s1, 2) ^ gmul8(s2, 3) ^ s3
+                state[i + 2] = s0 ^ s1 ^ gmul8(s2, 2) ^ gmul8(s3, 3)
+                state[i + 3] = gmul8(s0, 3) ^ s1 ^ s2 ^ gmul8(s3, 2)
+
+        add_round_key(0)
+        for rnd in range(1, 10):
+            sub_bytes()
+            shift_rows()
+            mix_columns()
+            add_round_key(rnd)
+        sub_bytes()
+        shift_rows()
+        add_round_key(10)
+        return bytes(state)
+
+    def gmul128(x, y):
+        z = 0
+        v = y
+        for i in range(128):
+            if (x >> (127 - i)) & 1:
+                z ^= v
+            if v & 1:
+                v = (v >> 1) ^ 0xE1000000000000000000000000000000
+            else:
+                v >>= 1
+        return z
+
+    def ghash(h, data):
+        y = 0
+        h_int = int.from_bytes(h, "big")
+        for off in range(0, len(data), 16):
+            block = int.from_bytes(data[off:off + 16], "big")
+            y = gmul128(y ^ block, h_int)
+        return y.to_bytes(16, "big")
+
+    rk = expand_key(key)
+    h = encrypt_block(rk, b"\x00" * 16)
+    j0 = nonce + b"\x00\x00\x00\x01"
+    out = b""
+    counter = int.from_bytes(j0, "big")
+    for off in range(0, len(plaintext), 16):
+        counter = (counter & ~0xFFFFFFFF) | ((counter + 1) & 0xFFFFFFFF)
+        stream = encrypt_block(rk, counter.to_bytes(16, "big"))
+        chunk = plaintext[off:off + 16]
+        out += bytes(x ^ y for x, y in zip(chunk, stream))
+    padded = out + b"\x00" * ((-len(out)) % 16)
+    lengths = (0).to_bytes(8, "big") + (len(out) * 8).to_bytes(8, "big")
+    s = ghash(h, padded + lengths)
+    tag_mask = encrypt_block(rk, j0)
+    tag = bytes(x ^ y for x, y in zip(s, tag_mask))
+    return Ok(out + tag)
+  }
+  = @ts {
+    // node:crypto's OpenSSL AES-128-GCM (constant-time, synchronous), reached
+    // through the emitted-ts runtime contract's process.getBuiltinModule. The
+    // widths are validated here first so the refusal carries a stable code.
+    // The tag is appended to the ciphertext — the RFC 8188 record spelling.
+    if (key.length !== 16) {
+      return { kind: "Err", value: { code: "bad-length", message: "an AES-128 key is 16 bytes, got " + key.length } }
+    }
+    if (nonce.length !== 12) {
+      return { kind: "Err", value: { code: "bad-length", message: "an AES-GCM nonce is 12 bytes, got " + nonce.length } }
+    }
+    const nodeCrypto = (process as any).getBuiltinModule("node:crypto")
+    const cipher = nodeCrypto.createCipheriv("aes-128-gcm", key, nonce)
+    const body: Uint8Array = cipher.update(plaintext)
+    const rest: Uint8Array = cipher.final()
+    const tag: Uint8Array = cipher.getAuthTag()
+    const out = new Uint8Array(body.length + rest.length + tag.length)
+    out.set(body, 0)
+    out.set(rest, body.length)
+    out.set(tag, body.length + rest.length)
+    return { kind: "Ok", value: out }
+  }
+
+// The public encryption door. A ciphertext and its tag are public by
+// construction — they travel to the push service — but the taint flow keeps
+// anything derived from a `Secret[Bytes]` key `confidential`, which would make
+// the encrypted record impossible to send. The wrapper declassifies the raw
+// result at this declared, audited `endorse[confidential]` slot; the reason
+// string is on the audit surface. The error record rides along: its code and
+// message are static text that never carries key material. The KEY stays
+// `Secret[Bytes]` on the way in and is never endorsed anywhere.
+pub endorse[confidential] fn aes128gcm_encrypt(key: Secret[Bytes], nonce: Bytes, plaintext: Bytes) -> Result[Bytes, CryptoError] {
+  return endorse[confidential](aes128gcm_encrypt_raw(key, nonce, plaintext),
+    reason = "a ciphertext and its tag are public by construction: they travel to the push service, and the error record holds only a code and a static message")
 }

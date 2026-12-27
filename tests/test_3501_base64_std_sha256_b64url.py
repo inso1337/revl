@@ -7,8 +7,8 @@ each time: a hex-to-bytes step, a base64url encoder over a list of byte
 values, and a text-to-bytes step, re-derived per test file.
 
 This suite pins, on the py tier (the other tiers inherit: every new fn is pure
-revl over the base Str/Int surface, and crypto.rvl's only extern is the
-existing `sha256`):
+revl over the base Str/Int surface, and the crypto.rvl doors it reaches are the
+existing classified externs):
 
   * the STANDARD RFC 4648 section 4 variant in stdlib/base64.rvl:
     `base64_encode`/`base64_decode` (Str doors) and `base64_encode_bytes`/
@@ -117,9 +117,15 @@ def test_base64_module_stays_pure_revl():
 
 
 def test_crypto_import_of_base64_adds_no_extern(consumer_ir):
-    # crypto.rvl's own externs are unchanged; stdlib/base64.rvl contributes none
+    # stdlib/base64.rvl contributes no extern of its own; the set below is
+    # crypto.rvl's whole extern surface (the string doors plus the web-push
+    # doors), nothing added by the base64 import
     externs = {e["name"] for e in consumer_ir["externs"]}
-    assert externs == {"sha256", "hmac_sha256", "ct_equal", "random_token"}
+    assert externs == {
+        "sha256", "hmac_sha256", "ct_equal", "random_token",
+        "random_bytes", "p256_generate_private_key", "p256_public_key_raw",
+        "p256_ecdh", "es256_sign_raw", "aes128gcm_encrypt_raw",
+    }
 
 
 def test_new_functions_reach_the_ir(consumer_ir):

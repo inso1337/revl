@@ -924,19 +924,34 @@ def test_the_identity_module_implements_no_curve_of_its_own():
                 f"implementations, not one against itself")
 
 
-def test_the_pool_publishes_no_asymmetric_primitive_to_revl_programs():
+def test_the_pool_publishes_no_unargued_asymmetric_primitive_to_revl_programs():
     """The exposure decision, held so it cannot drift silently.
 
-    ``stdlib/crypto.rvl`` publishes four symmetric primitives and nothing
-    asymmetric. If a later change publishes a signer or a verifier there, that
-    is a decision with its own tier bar and its own differential, and it should
-    fail this test and be argued rather than appear."""
+    ``stdlib/crypto.rvl`` originally published four symmetric primitives and
+    nothing asymmetric; this guard made any signer or verifier appearing there
+    fail loudly so the decision would be argued rather than sneak in. The
+    web-push ticket made that argument: P-256 key generation and ECDH,
+    deterministic ES256 signing, AES-128-GCM encryption and random bytes now
+    publish from the same module, each with py + ts bodies, RFC 8291 /
+    RFC 6979 / NIST vectors executed on both tiers, and the host-OpenSSL paths
+    pinned byte-identical against the pure fallbacks
+    (tests/test_crypto_stdlib.py). The guard now holds the NEW published set —
+    the public externs plus the `pub endorse[confidential]` wrappers, which
+    are the public doors — so any FURTHER primitive appearing here without its
+    own tier bar and differential still fails this test and must be argued."""
     stdlib = Path(__file__).resolve().parents[1] / "stdlib" / "crypto.rvl"
     text = stdlib.read_text(encoding="utf-8")
-    published = {line.split("fn ")[1].split("(")[0]
-                 for line in text.splitlines()
-                 if line.startswith("pub extern") and "fn " in line}
-    assert published == {"sha256", "hmac_sha256", "ct_equal", "random_token"}
+    published = set()
+    for line in text.splitlines():
+        if line.startswith("pub extern") and "fn " in line:
+            published.add(line.split("fn ")[1].split("(")[0])
+        elif line.startswith("pub endorse[") and " fn " in line:
+            published.add(line.split(" fn ")[1].split("(")[0])
+    assert published == {
+        "sha256", "hmac_sha256", "ct_equal", "random_token",
+        "random_bytes", "p256_generate_private_key", "p256_ecdh",
+        "p256_public_key", "es256_sign", "aes128gcm_encrypt",
+    }
 
 
 @pytest.mark.parametrize("hostile", [

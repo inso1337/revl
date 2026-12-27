@@ -638,6 +638,36 @@ the same rigor item 244 spent on its clonefile-preimage choice:
 A `fn`, `test`, or provider that draws a token therefore carries the
 `random_token` capability outward, honestly.
 
+### Web-push doors (RFC 8291 message encryption, RFC 8292 VAPID)
+
+The same file later gained the Bytes-typed half of the kit for web push: P-256
+key generation and ECDH, deterministic (RFC 6979) ES256 signing, AES-128-GCM
+encryption, and random bytes as `Bytes`. The private key is typed
+`Secret[Bytes]` — minted `confidential` at the boundary, admitted only at
+declared `Secret[T]` receivers, refused at every disclosure sink — and the
+public-by-construction outputs (the public key, the signature, the ciphertext)
+are declassified at declared, audited `endorse[confidential]` slots in the
+public wrappers. The ECDH shared secret comes back `Secret[Bytes]` and stays
+fenced: the HKDF door that would consume it is a named follow-up.
+
+| fn | signature | class | semantics |
+|---|---|---|---|
+| `random_bytes(n)` | `Int -> Bytes` | **`emission`** | `n` cryptographic random bytes |
+| `p256_generate_private_key()` | `() -> Secret[Bytes]` | **`emission`** | a fresh P-256 scalar, 32 raw bytes |
+| `p256_public_key(private_key)` | `Secret[Bytes] -> Result[Bytes, CryptoError]` | `pure` | the 65-byte SEC1 uncompressed point |
+| `p256_ecdh(private_key, peer_public)` | `(Secret[Bytes], Bytes) -> Result[Secret[Bytes], CryptoError]` | `pure` | the 32-byte x-coordinate shared secret |
+| `es256_sign(private_key, message)` | `(Secret[Bytes], Bytes) -> Result[Bytes, CryptoError]` | `pure` | deterministic ECDSA, 64-byte `r \|\| s` |
+| `aes128gcm_encrypt(key, nonce, plaintext)` | `(Secret[Bytes], Bytes, Bytes) -> Result[Bytes, CryptoError]` | `pure` | ciphertext \|\| 16-byte tag, no AAD |
+
+py tries the optional `revl[crypto]` extra (OpenSSL, constant-time) first and
+falls back to a byte-identical pure-Python path; ts uses node:crypto's OpenSSL
+for keygen/ECDH/AES and a pure-BigInt scalar multiplication for the
+deterministic signature (node exposes no deterministic ECDSA). The pure paths
+are variable-time — a network-exposed signer should install `revl[crypto]`.
+RFC 8291 appendix A, RFC 6979 appendix A.2.5 and NIST SP 800-38D vectors run
+unchanged on both tiers in `tests/test_crypto_stdlib.py`. The module header in
+`stdlib/crypto.rvl` carries the full rationale, spellings and error codes.
+
 ### Examples
 
 `sha256`: a content-addressing fingerprint (the `@py` body is inlined so the

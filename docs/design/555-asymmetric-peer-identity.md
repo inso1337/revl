@@ -39,6 +39,16 @@ hand-rolled the same crypto in one wave.
 
 ## Question 1: exposure. Nothing is published to revl programs, and why
 
+> Superseded in part: a later web-push ticket argued P-256 key generation,
+> ECDH, deterministic ES256 signing, AES-128-GCM encryption and random bytes
+> into `stdlib/crypto.rvl` with the private key typed `Secret[Bytes]` (the
+> §7 information-flow mechanism this doc predates), py + ts bodies, RFC 8291 /
+> RFC 6979 / NIST vectors on both tiers, and a pure-fallback-vs-OpenSSL
+> differential on random inputs. The guard test named below now holds that
+> argued set; the pool-specific reasoning here (a pool peer must not hold a
+> signing scalar) is unchanged and still holds for the pool. The rest of this
+> section records the original decision as it was made.
+
 `stdlib/crypto.rvl` publishes `sha256`, `hmac_sha256`, `ct_equal` as `pure` and
 `random_token` as an `emission`. This change publishes nothing. Three reasons,
 in the order they decide it.
