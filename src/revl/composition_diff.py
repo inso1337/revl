@@ -211,7 +211,7 @@ def diff(before: dict, after: dict) -> dict:
 
     # PERF-29 (issue #4378): precompute component->touched indexes in one
     # pass instead of re-scanning every crossing/scope/extern/provider list
-    # per component — O(C × T) with per-token string splitting and a full
+    # per component; O(C × T) with per-token string splitting and a full
     # _moved_externs recomputation per component. Each index is a set built
     # once; the loop below is then O(C) set-membership checks.
     cross_touched = {_split(t)[1] for t in cross["added"] + cross["removed"]}

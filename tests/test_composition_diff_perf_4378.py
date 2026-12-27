@@ -1,7 +1,7 @@
 """PERF-29: composition diff precomputes component->touched indexes (issue #4378).
 
 The `changed_c` loop in `diff()` re-scanned every crossing/scope/extern/
-provider list per common component — O(C × T) with per-token string
+provider list per common component ; O(C × T) with per-token string
 splitting via `_split` and a full `_moved_externs` recomputation per
 component. The fix precomputes set-based indexes in one pass before the
 loop, reducing the per-component work to O(1) set-membership checks.
@@ -56,7 +56,7 @@ def test_correctness_changed_components():
     component Worker requires cache: Cache { }
     """
     delta = _diff(BASE, after)
-    # Front gained an emission — should be changed
+    # Front gained an emission ; should be changed
     assert "Front" in delta["components"]["changed"]
     # PgCache, Api, Worker unchanged
     assert "PgCache" not in delta["components"]["changed"]
@@ -66,23 +66,29 @@ def test_correctness_changed_components():
 
 def test_correctness_provider_swap():
     """A provider swap marks both from and to components as changed."""
-    after = """
-    service Database { emission fn execute(sql: Str) -> Int }
-    service Cache { emission[db] fn put(key: Str, value: Str) }
-
-    component PgCache requires db: Database provides cache: Cache {
-      provide cache { fn put(key, value) { emit db.execute(`INSERT ${key}`) } }
+    before = """
+    service Database { fn execute(sql: Str) -> Int }
+    component PgDatabase provides db: Database {
+      provide db { fn execute(sql) = 1 }
     }
-    component Front requires cache: Cache { }
-    component Api requires cache: Cache { }
-    component Worker requires cache: Cache {
-      provide cache { fn put(key, value) { emit db.execute(`INSERT ${key}`) } }
-    }
+    component MysqlDatabase { }
+    component App requires db: Database { }
     """
-    # Note: Worker now provides cache but doesn't require db — this may not
-    # compile. Let me use a simpler test.
-    delta = _diff(BASE, BASE)
-    assert delta["components"]["changed"] == []
+    after = """
+    service Database { fn execute(sql: Str) -> Int }
+    component PgDatabase { }
+    component MysqlDatabase provides db: Database {
+      provide db { fn execute(sql) = 2 }
+    }
+    component App requires db: Database { }
+    """
+    delta = _diff(before, after)
+    swap = delta["providers"]["changed"]
+    assert len(swap) == 1
+    assert swap[0]["from"] == "PgDatabase"
+    assert swap[0]["to"] == "MysqlDatabase"
+    assert {"PgDatabase", "MysqlDatabase"} <= set(
+        delta["components"]["changed"])
 
 
 def test_correctness_identical_diff_empty():
@@ -128,7 +134,7 @@ def test_split_called_linearly_not_quadratically(monkeypatch):
     # For a composition with many components and many crossings, base
     # would be O(C × T) while fixed is O(T).
     assert split_count <= 50, (
-        f"expected at most 50 _split calls, got {split_count} — "
+        f"expected at most 50 _split calls, got {split_count} ; "
         f"the per-component re-scanning is still present"
     )
 
@@ -137,7 +143,7 @@ def test_moved_externs_called_once(monkeypatch):
     """`_moved_externs` is called once, not once per component.
 
     On the base code, `_moved_externs(cross, backends, bodies)` was called
-    inside the per-component loop — recomputing the same set for every
+    inside the per-component loop ; recomputing the same set for every
     component. With the fix, it's called exactly once during precomputation.
     """
     before_ir = compile_source(BASE)
@@ -158,7 +164,7 @@ def test_moved_externs_called_once(monkeypatch):
     # On base: called once per common component (4 times for BASE)
     # With fix: called exactly once
     assert call_count == 1, (
-        f"expected exactly 1 _moved_externs call, got {call_count} — "
+        f"expected exactly 1 _moved_externs call, got {call_count} ; "
         f"it's still being recomputed per component"
     )
 
