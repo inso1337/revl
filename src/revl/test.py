@@ -1502,6 +1502,33 @@ def _run_wasm_lifecycle(ir: dict, lifecycle: list) -> tuple[str, str]:
     *with a reason*, per test — never a false pass. A missing cordis-wasm
     runtime is a skip-with-reason for the whole lifecycle portion, exactly as
     the py tier skips a missing cordis-py."""
+    # issue #3449 fail-closed guard (PR #4241 review): the wasm emitter never
+    # sees `lifecycle test` units (they are stripped before emit), so a `skip`
+    # modifier on one would reach this driver unseen and its body would run
+    # and count as passed. Refuse by name, with the same sentence the wasm
+    # emitter raises for the plain tests it does see; the doc-specified wasm
+    # mechanism (`__revl_skip_<n>` export, docs/design/dx/1-test-and-assert.md
+    # #3449) is the cross-tier port follow-up. This is a hard failure, not a
+    # per-test classify skip: a skipped unit is never counted as passed, and
+    # it is never silently run either.
+    carrying = [
+        (test.get("name"), (test.get("skip") or {}).get("reason"))
+        for test in lifecycle
+        if test.get("skip")
+    ]
+    if carrying:
+        named = ", ".join(
+            f"test {name!r} (reason: {reason!r})" for name, reason in carrying)
+        # "emitter refused:" keeps the one rendering every other tier gives
+        # this class of failure (see the py runner's issue #1393 note): the
+        # driver stands in for the emitter for the units the runner strips
+        # before emit.
+        return ("fail",
+                f"emitter refused: `skip` on {named}: the wasm tier does not "
+                f"implement the skip modifier yet, so it refuses rather than "
+                f"run a skipped test's body and count it as passed "
+                f"(docs/design/dx/1-test-and-assert.md #3449). Run it on the "
+                f"py tier, or drop the `skip` modifier for this tier.")
     from .run_wasm import (  # noqa: PLC0415 — sibling driver; reused, not edited
         _cordis_wasm_dir,
         _cordis_wasm_python,
