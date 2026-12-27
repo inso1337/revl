@@ -8185,7 +8185,7 @@ def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
             declared = field_types.get(k)
             if declared not in ctx.declaration_params(type_name):
                 rendered = _coerce_any_arg(v, rendered, declared, ctx)
-            if ctx.field_is_boxed(type_name, _ident(k, "record field")):
+            if ctx.field_is_boxed(type_name, k):
                 # recursive struct field -> the struct holds `Box<T>` (E0072);
                 # move the field value onto the heap to match.
                 rendered = f"Box::new({rendered})"
@@ -12161,6 +12161,37 @@ def _refuse_fault_tests(ir) -> None:
     )
 
 
+def _refuse_skip_tests(ir) -> None:
+    """issue #3449 fail-closed guard (PR #4241 review): a test carrying the
+    `skip` modifier on a tier whose emitter does not implement it is REFUSED
+    by name, never emitted with the modifier dropped. A dropped skip runs the
+    body and counts it as passed, which docs/design/dx/1-test-and-assert.md
+    #3449 forbids ("a skipped unit is never counted as passed on any tier").
+    The py tier implements the modifier (backends/python/emit.py
+    `_emit_tests`). On rust the doc specifies `#[ignore = "<reason>"]` for an
+    unconditional skip and a by-design TIER_REFUSED for `skip when` (cargo has
+    no runtime skip, and an early `return` would count as a pass); both are
+    the cross-tier port follow-up. Until that lands this tier refuses every
+    skip, naming the tier, the test and the reason, so the gate reports
+    TIER_REFUSED and no runner can silently execute a skipped body."""
+    carrying = [
+        (test.get("name"), (test.get("skip") or {}).get("reason"))
+        for test in (ir or {}).get("tests") or []
+        if test.get("skip")
+    ]
+    if not carrying:
+        return
+    named = ", ".join(
+        f"test {name!r} (reason: {reason!r})" for name, reason in carrying)
+    raise EmitError(
+        f"`skip` on {named}: the rust tier does not implement the skip "
+        f"modifier yet, so it refuses the document rather than run a skipped "
+        f"test's body and count it as passed "
+        f"(docs/design/dx/1-test-and-assert.md #3449). Run it on the py tier, "
+        f"or drop the `skip` modifier for this tier."
+    )
+
+
 def _refuse_deferred_emissions(ir: dict) -> None:
     """Roadmap 245 Decision 2 tier gate: a CALL to a `deferred` emission needs a
     session-owner runtime (the deferral queue and the commit verb) this tier does
@@ -12332,6 +12363,7 @@ def emit(ir: dict, record: bool = False) -> str:
     _check_host_keys(ir)
 
     _refuse_fault_tests(ir)
+    _refuse_skip_tests(ir)
 
     # item 421 F6: secret mode is a pure function of the IR (does it declare a
     # `Secret[T]`?), saved/restored so a caller emitting several documents is
