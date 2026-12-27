@@ -7,7 +7,7 @@ after every document and the dependency graph was rebuilt from scratch each
 time.  The crate is now staged under a SHARED, gitignored target dir
 (`_rust_test_target_dir`: `CARGO_TARGET_DIR` when set, else
 `backends/rust/target/`) in a directory named by the hash of its emitted
-source, with the crate name carrying the same key — the pattern
+source, with the crate name carrying the same key; the pattern
 `placement._stage_rust_runner` already proves for the rust runner.
 
 These tests pin the definition of done:
@@ -16,7 +16,7 @@ These tests pin the definition of done:
     inside it (`--target-dir` / `--manifest-path`), honouring the
     `CARGO_TARGET_DIR` override;
   * the same document reuses its crate (same manifest path, same crate name),
-    and a different document gets a different one — so identical inputs are a
+    and a different document gets a different one, so identical inputs are a
     cargo no-op and different inputs never clobber a binary;
   * the skip and refusal paths are unchanged;
   * a REAL cargo run (dependency-free stand-in manifest, offline) passes
@@ -132,7 +132,7 @@ def test_emitter_refusal_still_fails(monkeypatch):
 @pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
 def test_real_cargo_runs_twice_against_the_shared_target_dir(monkeypatch, tmp_path):
     """A real (offline, dependency-free) cargo run passes twice on the same
-    staged crate — the second run is the no-op the shared dir exists for."""
+    staged crate; the second run is the no-op the shared dir exists for."""
     monkeypatch.setattr(test_mod, "_crates_io_reachable", lambda: True)
     monkeypatch.setattr(test_mod, "_fault_note", lambda ir, tier: "")
     monkeypatch.setattr(test_mod, "_emit_cached", lambda backend, ir, **kw: SOURCE)

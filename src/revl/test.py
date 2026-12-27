@@ -1030,7 +1030,7 @@ def _rust_test_target_dir() -> Path:
     """The shared cargo target dir for rust test documents: `CARGO_TARGET_DIR`
     when set, else the gitignored `backends/rust/target/`.  It is shared on
     purpose, so the cordis-rs dependency graph is compiled ONCE across
-    documents instead of from scratch per document (PERF-90, issue #4447) —
+    documents instead of from scratch per document (PERF-90, issue #4447);
     the same reason `placement._rust_runner_target_dir` shares one.  Cargo's
     own lock on the target dir serializes concurrent builds, and every
     document stages its crate under a content key with its own crate name
@@ -1042,7 +1042,7 @@ def _rust_test_target_dir() -> Path:
 
 def _write_if_changed(path: Path, text: str) -> None:
     """Write `text` to `path` only when the content differs, so re-running an
-    unchanged document leaves the file's mtime — and cargo's fingerprint —
+    unchanged document leaves the file's mtime and cargo's fingerprint
     untouched and the rebuild a no-op."""
     if path.exists() and path.read_text(encoding="utf-8") == text:
         return
