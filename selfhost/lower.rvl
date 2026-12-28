@@ -26640,6 +26640,10 @@ pub fn admit_ambient(src: Str, manifest: Str) -> Str {
   // reasoning, exactly as `admit_src`: a running manifest cannot rescue a text
   // that does not parse, so these ride alone with no line.
   let ts = lex_src(src)
+  // issue #4524: the dollar-interpolation lexer refusal runs here too, ahead
+  // of the foreign redirect and every parse-stage refusal, as in `admit_src`.
+  let lxd = lex_dollar_scan(ts)
+  if (lxd.v != "") { return lxd.v }
   let fgn = foreign_scan_ts(ts)
   if (fgn != "") { return tagged("FOREIGN", fgn) }
   if (nesting_depth(ts) > nesting_limit()) { return tagged("BAD", too_deep_msg()) }
