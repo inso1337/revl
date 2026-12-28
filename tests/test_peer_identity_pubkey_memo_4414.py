@@ -3,7 +3,7 @@ not per access.
 
 The derived key is invariant for the life of the frozen identity, but
 `sign_record` reads `key_id` and `public_key` both, and `key_id` reads
-`public_key` again — so before the fix every signature on the pool paths paid
+`public_key` again, so before the fix every signature on the pool paths paid
 two full scalar multiplications, and every extra read paid another. The
 property now caches the derivation on first access in the instance dict
 (`object.__setattr__` bypasses the frozen guard; the value is a deterministic
@@ -43,8 +43,8 @@ def _counting_derivation(monkeypatch):
 
 
 def test_signing_derives_the_key_once_per_identity(monkeypatch):
-    """The PERF-65 fix: the pool-path shape — sign_record reads key_id and
-    public_key per signature — derives once for the identity's whole life,
+    """The PERF-65 fix: the pool-path shape, where sign_record reads key_id and
+    public_key per signature, derives once for the identity's whole life,
     not twice per signature."""
     calls = _counting_derivation(monkeypatch)
     identity = _identity()
