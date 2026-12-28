@@ -4,7 +4,7 @@
 `_working_jdk_bin()` and `_accepts_release21`) and then called
 `_working_jdk_bin()` a second time. Each probe spawns `/usr/libexec/java_home`
 and runs `javac -version`/`java -version` (full JVM boots) for every candidate
-bin dir — up to ~15 JVM boots per probe, paid twice per run. Both
+bin dir, up to ~15 JVM boots per probe, paid twice per run. Both
 `_working_jdk_bin()` and `java_runtime_reason()` are now cached at module
 level: the probe runs at most once per process.
 
