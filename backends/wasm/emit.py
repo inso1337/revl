@@ -5730,6 +5730,24 @@ class _V3Emitter:
             return self._nullish_expr(node, scope, where)
         left_node = node.get("left")
         right_node = node.get("right")
+        if op in ("==", "===", "!=", "!=="):
+            # issue #4251: an empty list literal in an equality must not die
+            # in `_list_type` with the untyped-literal message — the real
+            # limit is that list equality is not lowerable on this tier at
+            # all (the annotated form `xs == n` already refuses with the
+            # message below). Say that instead, when the other operand fixes
+            # a List type; `[] == []` keeps the old error.
+            for operand, other in ((left_node, right_node),
+                                   (right_node, left_node)):
+                if not (isinstance(operand, dict)
+                        and operand.get("kind") == "list"
+                        and not operand.get("items")):
+                    continue
+                if _is_list_type(self._infer_type(other, scope)):
+                    raise EmitError(
+                        f"{where}: equality on this tier is lowerable for Int, Int32, "
+                        f"Bool, Float, and Str")
+                break
         left_ty = self._infer_type(left_node, scope)
         right_ty = self._infer_type(right_node, scope)
         if op in ("==", "===", "!=", "!==") and left_ty == "Str" and right_ty == "Str":
