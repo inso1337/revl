@@ -921,6 +921,14 @@ class ContainerDriver:
     def __init__(self, docker: str | None = None) -> None:
         self._docker = docker
         self._containers: dict[str, str] = {}
+        # issue #4400 (PERF-51): the daemon pre-checks memoized on SUCCESS
+        # only, so one placement run pays `docker version` once and one image
+        # inspect per image instead of once per sandboxed process. A failure is
+        # never memoized — every process that hits a dead daemon or a missing
+        # image gets the same refusal, recomputed. The per-process canaries are
+        # never memoized: they are the boundary evidence for THAT process.
+        self._server: str | None = None
+        self._images_ok: set[str] = set()
 
     # -- preflight ---------------------------------------------------------
     def preflight(self, pname: str, env: dict, ctx: dict) -> tuple[dict | None, str | None]:
@@ -964,15 +972,9 @@ class ContainerDriver:
                 f"an unconfined process: install a container runtime, or remove "
                 f"the `[processes.{pname}.sandbox]` isolation from the placement.")
 
-        rc, out, err = _run([docker, "version", "--format", "{{.Server.Version}}"])
-        if rc != 0:
-            return None, (
-                f"process {pname!r} declares the `container` isolation rung, but "
-                f"the container runtime is not usable: `{Path(docker).name} version` "
-                f"failed ({_tail(err) or _tail(out)}). Is the daemon running? The "
-                f"sandbox cannot be established, so the placement refuses rather "
-                f"than running {pname!r} unconfined.")
-        server = (out or "").strip() or "unknown"
+        server, version_err = self._daemon_version(docker, pname)
+        if version_err:
+            return None, version_err
 
         image = env.get("image")
         image_err = self._ensure_image(docker, pname, str(image))
@@ -1079,12 +1081,41 @@ class ContainerDriver:
             self._docker = shutil.which("docker") or ""
         return self._docker or None
 
+    def _daemon_version(self, docker: str, pname: str) -> tuple[str | None, str | None]:
+        """The daemon's server version, or a refusal diagnostic — memoized on
+        success only (issue #4400, PERF-51): one `docker version` per driver
+        (one per placement run, where the conductor hoists the driver) instead
+        of one per sandboxed process. A failure is never memoized, so every
+        process that hits a dead daemon gets the same refusal, recomputed; the
+        per-process canaries remain the proof the daemon actually runs THAT
+        process's boundary."""
+        if self._server is not None:
+            return self._server, None
+        rc, out, err = _run([docker, "version", "--format", "{{.Server.Version}}"])
+        if rc != 0:
+            return None, (
+                f"process {pname!r} declares the `container` isolation rung, but "
+                f"the container runtime is not usable: `{Path(docker).name} version` "
+                f"failed ({_tail(err) or _tail(out)}). Is the daemon running? The "
+                f"sandbox cannot be established, so the placement refuses rather "
+                f"than running {pname!r} unconfined.")
+        self._server = (out or "").strip() or "unknown"
+        return self._server, None
+
     def _ensure_image(self, docker: str, pname: str, image: str) -> str | None:
         """The image is trusted input at the level of the placement file, but it
         must EXIST before anything is launched: an image resolved lazily by `run`
-        turns a missing image into a dead child instead of a refusal."""
+        turns a missing image into a dead child instead of a refusal. Memoized on
+        success per image (issue #4400, PERF-51): one inspect — and at most one
+        pull — per image per driver instead of per process. A failure is never
+        memoized, so every process that hits a missing image gets the same
+        refusal; the per-process canaries still prove the image runs THIS
+        process's boundary."""
+        if image in self._images_ok:
+            return None
         rc, _, _ = _run([docker, "image", "inspect", image])
         if rc == 0:
+            self._images_ok.add(image)
             return None
         rc, _, err = _run([docker, "pull", image])
         if rc != 0:
@@ -1093,6 +1124,7 @@ class ContainerDriver:
                 f"present locally nor pullable ({_tail(err)}). The isolation "
                 f"cannot be established, so the placement refuses; pin an image "
                 f"that exists (by digest), or pull it first.")
+        self._images_ok.add(image)
         return None
 
     def _canary_for(self, env: dict, ctx: dict) -> str:

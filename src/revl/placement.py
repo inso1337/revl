@@ -5619,11 +5619,27 @@ def run_placement(files, placement_path: str, once: bool = False,
             relay_manager.teardown()
             return abort(f"sandbox seam transport refused (item 411 T3): {est_err}")
 
+    # issue #4400 (PERF-51): one container driver per placement run, hoisted out
+    # of the per-process loop (the class docstring has always said "one instance
+    # per placement run"). The driver memoizes its daemon pre-checks — `docker
+    # version` and the per-image inspect — on success only, so a run with N
+    # sandboxed processes pays them once instead of N times. The canaries still
+    # run per process: they are the boundary evidence for THAT process, and a
+    # refusal is never memoized, so every process that hits a dead daemon or a
+    # missing image gets the same diagnostic. Other rungs keep their
+    # per-process driver; their preflights are in-process probes, not runtime
+    # round-trips.
+    container_driver = None
     for pname in processes:
         if pname not in sandboxes:
             continue
         env = sandboxes[pname]
-        driver = resolve_sandbox_driver(env["isolation"])
+        if env["isolation"] == _sb.ContainerDriver.rung:
+            if container_driver is None:
+                container_driver = resolve_sandbox_driver(env["isolation"])
+            driver = container_driver
+        else:
+            driver = resolve_sandbox_driver(env["isolation"])
         if driver is None:
             return abort(
                 f"process {pname!r} declares the {env['isolation']!r} isolation "
