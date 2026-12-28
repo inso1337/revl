@@ -2945,6 +2945,16 @@ def test_native_compile_carries_the_declared_secret_marking(
     assert got == want
 
 
+def test_contract_errata_records_the_unported_taint_flow_analysis():
+    """Issue #4488: the block above records in a comment that the self-host
+    ports the declaration-side `Secret[...]` marking but not the reference's
+    taint FLOW analysis; the errata must carry the gap too, because a
+    divergence that lives only in a code comment is the failure mode
+    docs/contract-errata.md exists to prevent."""
+    errata = (ROOT / "docs" / "contract-errata.md").read_text(encoding="utf-8")
+    assert "no taint FLOW analysis" in errata
+
+
 def test_compile_rvl_in_file_tests_pass(compile_rvl):
     """The composed artifact's own `test` blocks run under the python backend —
     including the driver's four (unsupported tier, native refusal, fully-native
