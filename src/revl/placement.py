@@ -4577,7 +4577,8 @@ def _placement_tables(placement: dict, ir: dict, seat_env):
 
 def run_placement(files, placement_path: str, once: bool = False,
                   estop_latch: str | None = None, wal: str | None = None,
-                  providers: str | None = None, seat_env=None) -> int:
+                  providers: str | None = None, seat_env=None,
+                  config_preflight=None) -> int:
     # item 443: the operator E-Stop. `--estop-latch FILE` (or the ambient
     # REVL_ESTOP_LATCH) arms it; UNARMED is the default, and a placement that
     # never arms one runs byte-identically to the pre-443 conductor — no
@@ -4616,6 +4617,17 @@ def run_placement(files, placement_path: str, once: bool = False,
     if problem:
         print(f"error: {problem}", file=sys.stderr)
         return 1
+    # issue #4186: the config checks a single `revl run` applies, run here in
+    # the conductor before anything spawns — required config (item 2) and, when
+    # `--env` is not given, the environment contract's rules over the placement
+    # file's own `[config.<boot>]` table (item 3). `config_preflight` is the
+    # run's step, passed in like `seat_env` so this module never imports
+    # `revl.run`; a caller that passes none keeps the old behavior.
+    if config_preflight is not None:
+        problem = config_preflight(ir, config, placement_path)
+        if problem:
+            print(f"error: {problem}", file=sys.stderr)
+            return 1
     processes = placement.get("processes") or {}
     # composition-wide seam-deadline default; a process may override it, and a
     # process may set per-operation deadlines (docs/seam-deadlines.md).

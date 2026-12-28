@@ -71,11 +71,20 @@ interpreter with no cordis installed at all.
 4. **Bounds.** A value outside a field's declared bound is refused, naming the
    field and the bound, never the value.
 
-`revl run --placement` applies rules 1, 2 and 4 to its `--env` file before any
-process starts, and gives the values only to the process that hosts the boot
-component. There the "other door" of rule 1 is the placement file's own
-`[config.<boot component>]` table. It is refused when `--env` is given, and
-still read when it is not.
+`revl run --placement` applies all four rules before any process starts, and
+gives the values only to the process that hosts the boot component. There the
+"other door" of rule 1 is the placement file's own `[config.<boot component>]`
+table. It is refused when `--env` is given — the refusal names that table, not
+a `--config` flag nobody passed — and still read when it is not, in which case
+its values take rules 2 and 4 exactly as `--env` values do (an undeclared key,
+a wrong type, a value outside a declared bound refuses the run). Rule 3 holds
+there too: required config — a contract field no `--env` file and no placement
+table supplies, or an ordinary component's required field — is refused in the
+conductor before anything boots, where before the component failed its load
+inside a child and the run still exited 0 (issue #4186). A host-wide
+`--config` file is refused with `--placement` outright: a placement cuts each
+process only its own components' tables, so the placement file's own
+`[config.<component>]` table is the one door.
 
 ## Rule 4 is the authority rule
 
