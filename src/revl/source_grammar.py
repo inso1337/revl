@@ -894,9 +894,14 @@ def nonterminals(expr):
         yield from nonterminals(expr[1])
 
 
-def parser_methods(source: str | None = None) -> dict:
-    """`{name: FunctionDef}` for every method of `revl.parser.Parser`."""
-    tree = ast.parse(source if source is not None else _parser_module_source())
+def parser_methods(source: str | None = None, tree=None) -> dict:
+    """`{name: FunctionDef}` for every method of `revl.parser.Parser`.
+
+    `tree` is a pre-parsed AST of the source; when omitted the source is
+    parsed here. Passing a shared tree lets `derive` parse once for both
+    `parser_methods` and `parser_constants`."""
+    if tree is None:
+        tree = ast.parse(source if source is not None else _parser_module_source())
     for node in tree.body:
         if isinstance(node, ast.ClassDef) and node.name == "Parser":
             return {n.name: n for n in node.body
@@ -904,7 +909,7 @@ def parser_methods(source: str | None = None) -> dict:
     raise ValueError("revl.parser defines no Parser class")
 
 
-def parser_constants(source: str | None = None) -> dict:
+def parser_constants(source: str | None = None, tree=None) -> dict:
     """`{name: tuple}` for the parser module's top-level string-tuple constants.
 
     These are the closed vocabularies a parse method can be specialised on, and
@@ -912,8 +917,11 @@ def parser_constants(source: str | None = None) -> dict:
     still has to reach `_bin` here. Only tuples of string literals qualify: the
     derivation never evaluates an expression, and a computed value has no
     static spelling to read.
-    """
-    tree = ast.parse(source if source is not None else _parser_module_source())
+
+    `tree` is a pre-parsed AST of the source; when omitted the source is
+    parsed here."""
+    if tree is None:
+        tree = ast.parse(source if source is not None else _parser_module_source())
     out: dict = {}
     for node in tree.body:
         if (isinstance(node, ast.Assign) and len(node.targets) == 1
@@ -935,6 +943,9 @@ _STARTS = ("_parse_program", "stmt__in_method_off", "fn_stmt", "pure_expr", "typ
 _START_SPECS = {"stmt__in_method_off": ("stmt", {"in_method": ("flag", False)})}
 
 
+_derive_cache: dict = {}
+
+
 def derive(source: str | None = None):
     """`(rules, notes, unguarded)`: every reachable rule, where the compilation
     had to be loose, and each `self.next()` it read as any token.
@@ -942,9 +953,17 @@ def derive(source: str | None = None):
     Two passes. The first records the guard every call site held; the second
     compiles each rule with the union of its call sites' guards as its entry
     guard, so a method that opens with `self.next()` reads what its callers
-    tested for. A rule with any unguarded call site gets no entry guard."""
-    methods = parser_methods(source)
-    constants = parser_constants(source)
+    tested for. A rule with any unguarded call site gets no entry guard.
+
+    Memoized per process for the default (None) source: the parser module's
+    source is invariant during a process, so the ~537 KB `ast.parse` and the
+    two fixpoint passes run at most once. A custom `source` is never cached."""
+    if source is None and "default" in _derive_cache:
+        return _derive_cache["default"]
+    text = source if source is not None else _parser_module_source()
+    tree = ast.parse(text)
+    methods = parser_methods(source, tree=tree)
+    constants = parser_constants(source, tree=tree)
     first = _Compiler(methods, constants=constants)
     first.specs.update(_START_SPECS)
     first.reach(_STARTS)
@@ -959,7 +978,10 @@ def derive(source: str | None = None):
     second = _Compiler(methods, entries, constants=constants)
     second.specs.update(first.specs)
     second.reach(_STARTS)
-    return second.rules, second.notes, second.unguarded
+    result = (second.rules, second.notes, second.unguarded)
+    if source is None:
+        _derive_cache["default"] = result
+    return result
 
 
 # --------------------------------------------------------------------------
