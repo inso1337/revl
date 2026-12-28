@@ -1,0 +1,78 @@
+// A large value crosses whole, as an argument and as a reply (issue #4247): a reply
+// was cut at 64 KB, and an argument over the system's limit on the environment did
+// not leave. `wide` holds characters of 2, 3 and 4 bytes. Each side builds the value
+// and compares, so the answer is short. Run by tests/test_ts_seam_variant_args_4200.py.
+//=py,ts ops.arg_text(200000) => same 200000
+//=py,ts ops.reply_text(200000) => same 200000
+//=py,ts ops.arg_text(2000000) => same 2000000
+//=py,ts ops.reply_text(2000000) => same 2000000
+//=py,ts ops.arg_wide(40000) => same 40000
+//=py,ts ops.reply_wide(40000) => same 40000
+//=py,ts ops.arg_wide(400000) => same 400000
+//=py,ts ops.arg_rows(5000) => same 5000
+//=py,ts ops.reply_rows(5000) => same 5000
+//=py,ts ops.arg_rows(40000) => same 40000
+type Row = { id: Int, name: Str, note: Opt[Str] }
+
+// `n` copies of `s`, built by doubling.
+fn copies(s: Str, n: Int) -> Str {
+  var out = ""
+  var unit = s
+  var left = n
+  while (left > 0) {
+    if (left % 2 == 1) { out = out + unit }
+    unit = unit + unit
+    left = left.div_floor(2)
+  }
+  return out
+}
+fn text(n: Int) -> Str { return copies("a", n) }
+// The first "x" puts the wide characters at odd offsets.
+fn wide(n: Int) -> Str { return "x" + copies("é€😀", n) }
+fn rows(n: Int) -> List[Row] {
+  var out: List[Row] = []
+  var i = 0
+  while (i < n) {
+    out = out.push({ id: i + 9007199254740993, name: `row ${i} €😀`, note: if (i % 2 == 0) { Some("é") } else { None } })
+    i = i + 1
+  }
+  return out
+}
+fn same(ok: Bool, n: Int) -> Str { if (ok) { return `same ${n}` } else { return `changed ${n}` } }
+
+service S {
+  fn arg_text(v: Str, n: Int) -> Str
+  fn reply_text(n: Int) -> Str
+  fn arg_wide(v: Str, n: Int) -> Str
+  fn reply_wide(n: Int) -> Str
+  fn arg_rows(v: List[Row], n: Int) -> Str
+  fn reply_rows(n: Int) -> List[Row]
+}
+service Ops {
+  fn arg_text(n: Int) -> Str
+  fn reply_text(n: Int) -> Str
+  fn arg_wide(n: Int) -> Str
+  fn reply_wide(n: Int) -> Str
+  fn arg_rows(n: Int) -> Str
+  fn reply_rows(n: Int) -> Str
+}
+component P provides s: S {
+  provide s {
+    fn arg_text(v, n) { return same(v == text(n), n) }
+    fn reply_text(n) { return text(n) }
+    fn arg_wide(v, n) { return same(v == wide(n), n) }
+    fn reply_wide(n) { return wide(n) }
+    fn arg_rows(v, n) { return same(v == rows(n), n) }
+    fn reply_rows(n) { return rows(n) }
+  }
+}
+component C requires s: S provides ops: Ops {
+  provide ops {
+    fn arg_text(n) { return s.arg_text(text(n), n) }
+    fn reply_text(n) { return same(s.reply_text(n) == text(n), n) }
+    fn arg_wide(n) { return s.arg_wide(wide(n), n) }
+    fn reply_wide(n) { return same(s.reply_wide(n) == wide(n), n) }
+    fn arg_rows(n) { return s.arg_rows(rows(n), n) }
+    fn reply_rows(n) { return same(s.reply_rows(n) == rows(n), n) }
+  }
+}
