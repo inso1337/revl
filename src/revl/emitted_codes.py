@@ -83,9 +83,21 @@ def _package_constants(sources: dict) -> dict:
             if len(values) == 1}
 
 
+_sources_cache: dict = {}
+
+
 def _sources(root: Path) -> dict:
-    return {path: ast.parse(path.read_text(encoding="utf-8"))
-            for path in sorted(root.rglob("*.py"))}
+    """`{path: AST}` for every .py file under `root`, memoized per root.
+
+    The package source is invariant during a process, so the ~2s parse of
+    every .py file runs at most once per root directory."""
+    key = str(root)
+    if key not in _sources_cache:
+        _sources_cache[key] = {
+            path: ast.parse(path.read_text(encoding="utf-8"))
+            for path in sorted(root.rglob("*.py"))
+        }
+    return _sources_cache[key]
 
 
 def _resolve(node: ast.AST, local: dict, package: dict):
