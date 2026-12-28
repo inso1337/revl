@@ -469,7 +469,8 @@ def _providers_of(running_ir: dict, key: str) -> set[str]:
 
     The same key -> component map `placement.py` builds (`key_component`,
     `placement.py:1742`), recomputed here from `running_ir =
-    compile_files(spec["files"])` rather than believed off the wire. It answers
+    compile_cached(spec["files"], PLACEMENT_BOOT_FLAGS)` rather than believed
+    off the wire. It answers
     two receiver-derived questions: is the selector the wire named genuinely the
     provider of this key, and — since a key this composition provides nowhere is
     by definition not a member of it — is a proxy a same-composition seam at
@@ -661,8 +662,9 @@ def _repoint_decision(spec_files: list, running_ir: dict, cmd: dict,
     `placement.swap_admission` (the standalone admission gate, `placement.py`),
     which is exactly what the conductor ran and is what this process has in
     scope: every process spec carries the full composition source, so
-    `running_ir = compile_files(spec["files"])` IS the running manifest, with no
-    extra transport. (`gate.admit_into` admits a fresh source into a manifest,
+    `running_ir = compile_cached(spec["files"], PLACEMENT_BOOT_FLAGS)` IS the
+    running manifest, with no extra transport. (`gate.admit_into` admits a
+    fresh source into a manifest,
     the add-a-component shape, not a tier re-point, so `swap_admission` is the
     fit here.) Returns (True, None) to accept, or (False, reason) to REFUSE.
 
@@ -721,8 +723,8 @@ def _boot_wiring_decision(spec_files: list, running_ir: dict, key: str, info: di
     already stamps the provider's admissible identity (`component`, `backend`)
     onto every same-composition proxy entry, so the selector is already in
     hand — no new transport. The gate runs against `running_ir =
-    compile_files(spec["files"])`, exactly the manifest this process already
-    computes at boot.
+    compile_cached(spec["files"], PLACEMENT_BOOT_FLAGS)`, exactly the manifest
+    this process already computes at boot.
 
     THE QUESTION IS A RE-ADMISSION, NOT A SWAP. `_repoint_decision` asks
     `swap_admission`: "may this component be MOVED to that tier", which is
@@ -930,12 +932,18 @@ async def run(spec: dict, spec_path=None) -> None:
         # the watcher engages records its `host | estop` line through it
         _start_estop_watch(name, runtime_mod)
 
-    from revl.compiler import compile_files  # noqa: PLC0415
+    from revl.compile_cache import PLACEMENT_BOOT_FLAGS, compile_cached  # noqa: PLC0415
     # The full composition IR this process compiles from `spec["files"]`. Every
     # process spec carries the whole composition source, so this is the RUNNING
     # manifest a re-pointed successor must re-admit against at the seam (item
     # 337, `_repoint_decision`); it also feeds the emitter for this slice.
-    running_ir = compile_files(spec["files"])
+    # Issue #4394 (PERF-45): served through the whole-compile cache the
+    # conductor seeded at plan time, so an N-process placement pays one
+    # compile instead of N. The entry is content-keyed and every read it
+    # records is re-hashed before it is served, so a hit is the IR a cold
+    # compile gives; a miss (cache off, changed sources, a sandboxed boot
+    # whose mounts read differently) compiles cold and stores, as before.
+    running_ir = compile_cached(spec["files"], PLACEMENT_BOOT_FLAGS)
     # issue #1513: every by-key lookup in this process (the probe namespace, the
     # served seam) goes through run.py's one resolver, and every component and
     # proxy is plugged into its realm, as `revl run` and `revl mcp` plug them.

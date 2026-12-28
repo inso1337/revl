@@ -4596,6 +4596,19 @@ def run_placement(files, placement_path: str, once: bool = False,
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
+    # issue #4394 (PERF-45): seed the whole-compile cache with this compile.
+    # Every py process spawned below boots through `compile_cached` over these
+    # same roots, so the entry stored here is what each child serves its
+    # running manifest from instead of recompiling the whole composition — an
+    # N-process placement pays one compile, not N. The conductor still compiles
+    # cold, exactly as before: it needs `compile_report` (the sandbox file
+    # list below) either way, and a refusal is never stored. A child whose key
+    # differs (changed sources, a sandbox whose mounts read differently) simply
+    # misses and compiles cold, as it did before this note existed.
+    from .compile_cache import (PLACEMENT_BOOT_FLAGS, compile_key,  # noqa: PLC0415
+                                note_compile)
+    note_compile(compile_key(files, PLACEMENT_BOOT_FLAGS), ir, compile_report)
+
     # issue #3198: the exact FILES a container-sandboxed body may read to
     # re-compile its own composition: the roots plus every file that compile
     # read from disk (`use` dependencies, and every host file a ref, asset or

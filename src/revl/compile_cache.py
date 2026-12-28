@@ -1,4 +1,6 @@
-"""The whole-compile cache `revl test` keeps between calls (issue #3508 item 3).
+"""The whole-compile cache `revl test` keeps between calls (issue #3508 item 3)
+and a placement boot shares between its conductor and the processes it spawns
+(issue #4394).
 
 Three runs of one group of tests in a row pay the compile every time; for a
 small group the compile is most of a py run, so a project that calls
@@ -232,6 +234,39 @@ def lookup_compile(key: dict) -> dict | None:
     return ir
 
 
+def note_compile(key: dict | None, ir: dict, report: dict) -> None:
+    """Store the IR a compile produced under `key`, together with every file
+    the compile read (hashed) and the listing digest of each directory those
+    reads came from, so a later `lookup_compile` serves it only while every
+    one is unchanged. A None key (the cache off, or a named file unreadable)
+    stores nothing, and so does a read set that cannot be hashed end to end:
+    an entry that cannot be validated whole is never written. A refusal
+    never reaches here — the compile raises before any store."""
+    if key is None:
+        return
+    directory = cache_dir()
+    reads = {path: _hash_text(text)
+             for path, text in report.get("disk_reads", {}).items()}
+    complete = True
+    for path in report.get("host_file_reads", []):
+        digest = _hash_file(path)
+        if digest is None:
+            complete = False
+            break
+        reads[path] = digest
+    dirs = {}
+    if complete:
+        for dirname in sorted({os.path.dirname(path) for path in reads}):
+            digest = _dir_listing_digest(dirname)
+            if digest is None:
+                complete = False
+                break
+            dirs[dirname] = digest
+    if complete and directory is not None:
+        _write_entry(_entry_path(directory, "compile-", key),
+                     {"key": key, "reads": reads, "dirs": dirs, "ir": ir})
+
+
 def compile_for_test(files: list[str], profile, flags: dict) -> dict:
     """`compile_files(files, profile=profile)` with the whole-compile cache:
     a call whose key is present and whose recorded reads are unchanged gets
@@ -248,28 +283,42 @@ def compile_for_test(files: list[str], profile, flags: dict) -> dict:
             return ir
     report: dict = {}
     ir = compile_files(list(files), profile=profile, report=report)
+    note_compile(key, ir, report)
+    return ir
+
+
+#: The flags key of the placement boot compile (issue #4394): the conductor
+#: and every process it spawns compile the same roots with the same defaults,
+#: so the one entry the conductor stores at plan time is the entry each child
+#: serves its running manifest from. Distinct from `revl test`'s flags so the
+#: two doors never mistake one another's entries.
+PLACEMENT_BOOT_FLAGS: dict = {"door": "placement-boot"}
+
+
+def compile_cached(files: list[str], flags: dict) -> dict:
+    """`compile_files(files)` under the whole-compile cache: a call whose key
+    is present and whose recorded reads are unchanged gets the stored IR and
+    skips parse, check and lower; any other call compiles and stores the
+    result, so the next caller over the same sources is served.
+
+    This is the door a spawned placement process boots through (issue #4394,
+    PERF-45): the conductor stores the entry at plan time with `note_compile`,
+    and each child serves its running manifest from it instead of recompiling
+    the whole composition, so an N-process placement pays one compile instead
+    of N. A miss — the cache off, changed sources, a sandboxed boot whose
+    mounts read differently — compiles cold and stores, exactly as before.
+    The IR a hit serves is the one a cold compile gives: the entry is data
+    only and every read it records is re-hashed before it is served."""
+    from .compiler import compile_files  # noqa: PLC0415 - lazy, no cycle
+
+    key = compile_key(files, flags)
     if key is not None:
-        directory = cache_dir()
-        reads = {path: _hash_text(text)
-                 for path, text in report.get("disk_reads", {}).items()}
-        complete = True
-        for path in report.get("host_file_reads", []):
-            digest = _hash_file(path)
-            if digest is None:
-                complete = False
-                break
-            reads[path] = digest
-        dirs = {}
-        if complete:
-            for dirname in sorted({os.path.dirname(path) for path in reads}):
-                digest = _dir_listing_digest(dirname)
-                if digest is None:
-                    complete = False
-                    break
-                dirs[dirname] = digest
-        if complete and directory is not None:
-            _write_entry(_entry_path(directory, "compile-", key),
-                         {"key": key, "reads": reads, "dirs": dirs, "ir": ir})
+        ir = lookup_compile(key)
+        if ir is not None:
+            return ir
+    report: dict = {}
+    ir = compile_files(list(files), report=report)
+    note_compile(key, ir, report)
     return ir
 
 
