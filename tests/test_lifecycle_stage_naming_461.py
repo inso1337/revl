@@ -164,6 +164,81 @@ def test_malformed_config_file_names_the_config_stage(tmp_path):
     assert _stage_line(result.stderr, "config") is not None, result.stderr
 
 
+def _config_test_src(tmp_path):
+    """A minimal program with one component that takes config."""
+    src = tmp_path / "app.rvl"
+    src.write_text(
+        "service S {\n"
+        "  fn get() -> Int\n"
+        "}\n"
+        "component C provides s: S {\n"
+        "  config { n: Int = 0 }\n"
+        "  provide s {\n"
+        "    fn get() = config.n\n"
+        "  }\n"
+        "}\n", encoding="utf-8")
+    return src
+
+
+def test_invalid_json_config_is_a_clean_error_not_a_traceback(tmp_path):
+    """Issue #4267: a `--config` file that is not valid JSON used to escape as
+    a `json.decoder.JSONDecodeError` traceback. It is now one `error:` line
+    naming the file, line and column, at the config stage, nonzero exit."""
+    src = _config_test_src(tmp_path)
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text('{"C": {"n": 1,}}', encoding="utf-8")
+    for extra in ([], ["--once"], ["--plan"]):
+        result = _run_cli([str(src), "--backend", "py", "--config", str(cfg), *extra])
+        assert result.returncode == 1, result.stderr
+        assert "Traceback" not in result.stderr, result.stderr
+        assert "JSONDecodeError" not in result.stderr, result.stderr
+        assert str(cfg) in result.stderr, result.stderr
+        assert "invalid JSON" in result.stderr, result.stderr
+        assert _stage_line(result.stderr, "config") is not None, result.stderr
+
+
+def test_empty_config_file_is_a_clean_error_not_a_traceback(tmp_path):
+    """Issue #4267: an empty `--config` file used to escape as a traceback."""
+    src = _config_test_src(tmp_path)
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text("", encoding="utf-8")
+    result = _run_cli([str(src), "--backend", "py", "--config", str(cfg)])
+    assert result.returncode == 1, result.stderr
+    assert "Traceback" not in result.stderr, result.stderr
+    assert str(cfg) in result.stderr, result.stderr
+    assert _stage_line(result.stderr, "config") is not None, result.stderr
+
+
+def test_invalid_toml_config_is_a_clean_error_not_a_traceback(tmp_path):
+    """Issue #4267: a `--config` file that is not valid TOML used to escape as
+    a `tomllib.TOMLDecodeError` traceback."""
+    src = _config_test_src(tmp_path)
+    cfg = tmp_path / "cfg.toml"
+    cfg.write_text("[invalid\n", encoding="utf-8")
+    result = _run_cli([str(src), "--backend", "py", "--config", str(cfg)])
+    assert result.returncode == 1, result.stderr
+    assert "Traceback" not in result.stderr, result.stderr
+    assert "TOMLDecodeError" not in result.stderr, result.stderr
+    assert str(cfg) in result.stderr, result.stderr
+    assert "invalid TOML" in result.stderr, result.stderr
+    assert _stage_line(result.stderr, "config") is not None, result.stderr
+
+
+def test_unknown_config_table_names_the_unused_and_the_known(tmp_path):
+    """Issue #4267: a `--config` table for a component the program does not
+    have used to be dropped without a word. It now prints a note on stderr
+    naming each unused table and the components the program has, and the run
+    still starts (a config shared by several programs keeps working)."""
+    src = _config_test_src(tmp_path)
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text('{"C": {"n": 42}, "Zed": {"n": 2}}', encoding="utf-8")
+    for extra in ([], ["--once"], ["--plan"]):
+        result = _run_cli([str(src), "--backend", "py", "--config", str(cfg), *extra])
+        assert "Zed" in result.stderr, result.stderr
+        assert "not used" in result.stderr, result.stderr
+        assert "C" in result.stderr, result.stderr
+
+
 # ------------------------------------------------------------------ boot stage
 
 
