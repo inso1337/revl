@@ -1,0 +1,94 @@
+{
+ "schema": 1,
+ "driver": "compile.rvl",
+ "tiers": [
+  "py",
+  "rust"
+ ],
+ "states": {
+  "checker.rvl": {
+   "py": "refused:BAD",
+   "rust": "refused:BAD"
+  },
+  "compile.rvl": {
+   "py": "refused:BAD",
+   "rust": "refused:BAD"
+  },
+  "emit_codec.rvl": {
+   "py": "refused:BAD",
+   "rust": "refused:BAD"
+  },
+  "emit_go.rvl": {
+   "py": "unmeasured",
+   "rust": "unmeasured"
+  },
+  "emit_go_comp.rvl": {
+   "py": "unmeasured",
+   "rust": "unmeasured"
+  },
+  "emit_go_core.rvl": {
+   "py": "refused:BAD",
+   "rust": "refused:BAD"
+  },
+  "emit_go_module.rvl": {
+   "py": "refused:BAD",
+   "rust": "refused:BAD"
+  },
+  "emit_java.rvl": {
+   "py": "refused:BAD",
+   "rust": "refused:BAD"
+  },
+  "emit_py.rvl": {
+   "py": "refused:BAD",
+   "rust": "refused:BAD"
+  },
+  "emit_py_core.rvl": {
+   "py": "refused:BAD",
+   "rust": "refused:BAD"
+  },
+  "emit_rust.rvl": {
+   "py": "unmeasured",
+   "rust": "unmeasured"
+  },
+  "emit_rust_core.rvl": {
+   "py": "refused:BAD",
+   "rust": "refused:BAD"
+  },
+  "emit_shared.rvl": {
+   "py": "refused:LINK",
+   "rust": "refused:LINK"
+  },
+  "emit_ts.rvl": {
+   "py": "unmeasured",
+   "rust": "unmeasured"
+  },
+  "emit_ts_core.rvl": {
+   "py": "refused:BAD",
+   "rust": "refused:BAD"
+  },
+  "emit_ts_temporal.rvl": {
+   "py": "unmeasured",
+   "rust": "unmeasured"
+  },
+  "emit_wasm.rvl": {
+   "py": "refused:BAD",
+   "rust": "refused:BAD"
+  },
+  "lexer.rvl": {
+   "py": "stage1-equals-reference",
+   "rust": "stage1-differs"
+  },
+  "lower.rvl": {
+   "py": "unmeasured",
+   "rust": "unmeasured"
+  },
+  "parser.rvl": {
+   "py": "refused:LINK",
+   "rust": "refused:LINK"
+  },
+  "types.rvl": {
+   "py": "refused:LINK",
+   "rust": "refused:LINK"
+  }
+ }
+}
