@@ -358,9 +358,26 @@ def test_f9_instance_handle_returned_refused():
     assert "308" in msg and "F9" in msg
 
 
-def test_f9_instance_handle_stored_into_activation_state_refused():
-    msg = _refuse(_sup(
+def test_f9_instance_handle_stored_into_activation_state_admits():
+    """Issue #3974: storing a method-spawned handle into the component's OWN
+    activation state (the owner pool) is admitted — the frame-adopted safety
+    net lives exactly as long as that state, so the instance cannot outlive
+    its holder. This is what lets a provide method replace a held resource:
+    release the pooled handle early, spawn the replacement, park the new
+    handle in the pool."""
+    _admit(_sup(
         _SPAWN + '      effect cells.insert("k", w) undo cells.remove("k")\n'
+                 "      return 1\n",
+        activation="  let cells = effect Map.new() undo cells.drop()\n"))
+
+
+def test_f9_instance_handle_in_carrier_argument_refused():
+    """The owner-pool admission covers only the BARE handle as an argument of
+    a host method call on an activation-scope host local; a handle nested in
+    a carrier argument (`cells.insert("k", [w])`) still escapes and is
+    refused."""
+    msg = _refuse(_sup(
+        _SPAWN + '      effect cells.insert("k", [w]) undo cells.remove("k")\n'
                  "      return 1\n",
         activation="  let cells = effect Map.new() undo cells.drop()\n"))
     assert "request-scoped instance handle `w`" in msg
