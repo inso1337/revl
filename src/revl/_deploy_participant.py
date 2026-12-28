@@ -14,6 +14,18 @@ and nowhere else:
   * the durable WAL, written by this process as each effect commits;
   * the boundary state itself (a JSON `world` file this process owns).
 
+The boundary state is held in memory across a run and published with ONE
+atomic durable write at the end of commit/abort instead of a read-parse-write
+round trip per effect (issue #4402, PERF-53). That relies on two things this
+protocol already guarantees: the world file is THIS process's own (each
+participant's spec names its own `{identity}.world.json`), and the conductor
+drives participants sequentially, so a participant's first read happens after
+every earlier participant's publish completed. The WAL record stream is
+unchanged: effect records still append as each effect applies, and the
+world publish still precedes the `activation-complete` record, so a crash
+between them leaves a WAL recovery unwinds rather than a completion record
+over state that was never written.
+
 The conductor holds a pipe and a name. When it sends ``{"op": "abort"}`` it is
 making a REQUEST; the unwind below runs here, newest-first, and this process
 reports what it settled to. A conductor that cannot reach us gets nothing back
@@ -159,14 +171,46 @@ class _Participant:
         # process's memory, which is the whole point.
         self.applied: list[tuple[dict, dict | None]] = []
         self._wal_open = False
+        # The boundary state, held in memory across the run (issue #4402). None
+        # until the first access loads it from the file.
+        self._world_cache: dict | None = None
 
     # -- boundary state -----------------------------------------------------
 
-    def _world(self) -> dict:
+    def _read_world(self) -> dict:
+        """The boundary state as the FILE currently holds it.
+
+        Used for the first load, for `status`, and for the unwind's no-residue
+        proof, which must re-read the published file rather than trust the
+        in-memory copy.
+        """
         try:
             return json.loads(Path(self.world_path).read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return {}
+
+    def _world(self) -> dict:
+        """The in-memory boundary state, loaded once per run (issue #4402).
+
+        Mutations happen here and are published once by `_publish_world` at the
+        end of commit/abort, instead of a read-parse-write round trip per
+        effect. The file is this process's own and the conductor drives
+        participants sequentially, so the first load already sees every earlier
+        participant's publish.
+        """
+        if self._world_cache is None:
+            self._world_cache = self._read_world()
+        return self._world_cache
+
+    def _publish_world(self) -> None:
+        """Atomically and durably publish the in-memory world, once per phase.
+
+        The return of `_write_world` (confirmed-durable vs published-but-
+        unknown off POSIX) is ignored exactly as the per-effect writes ignored
+        it before; a sync fault still raises `WorldDurabilityError` out of the
+        phase, leaving the previous generation's file whole.
+        """
+        self._write_world(self._world())
 
     def _write_world(self, world: dict) -> bool:
         """Atomically replace the boundary-state world file AND durably publish
@@ -261,10 +305,12 @@ class _Participant:
                 "effects": len(self.effects)}
 
     def _apply_one(self, effect: dict) -> None:
+        # The mutation is in-memory only: the world is published once, by
+        # `_publish_world` at the end of commit (issue #4402). The WAL record
+        # still appends here, as each effect applies.
         world = self._world()
         referent = self._referent(effect)
         world[referent] = True
-        self._write_world(world)
         # R-C8 (issue #538): the effect record must be written in the SAME
         # schema `recovery.py`/`settle_stranded` read, or a stranded
         # participant's own WAL is unreadable — recover's `_referent_key` calls
@@ -307,14 +353,16 @@ class _Participant:
             # read off the inverse record — the inverse is now a recover-schema
             # call descriptor (R-C8), and `_referent(effect)` is the same
             # `{identity}:{name}` key both `_write_world` and recover use.
-            world = self._world()
-            world.pop(referent, None)
-            self._write_world(world)
+            # The pop is in-memory; the world is published once below.
+            self._world().pop(referent, None)
             self._append({"record": "undo", "participant": self.identity,
                           "referent": referent, "pid": os.getpid()})
         self.applied = []
+        # ONE atomic durable write for the whole unwind (issue #4402), before
+        # the proof and the `aborted` record.
+        self._publish_world()
         # the proof: re-read the boundary state and check nothing of ours is left
-        world = self._world()
+        world = self._read_world()
         left = sorted(k for k in world if k.startswith(f"{self.identity}:"))
         clean = not left and not outstanding
         self._append({"record": "aborted", "participant": self.identity,
@@ -337,6 +385,11 @@ class _Participant:
                                    f"{effect['name']!r} failed at step {index}"),
                         "rolledBackLocally": True, "residue": residue}
             self._apply_one(effect)
+        # ONE atomic durable write for the whole slice (issue #4402), placed
+        # BEFORE the `activation-complete` record: a crash between the two
+        # leaves a WAL without a completion, which recovery unwinds, rather
+        # than a completion record over a world that was never published.
+        self._publish_world()
         self._append({"record": "activation-complete",
                       "participant": self.identity,
                       "generation": self.generation,
@@ -352,7 +405,7 @@ class _Participant:
                 "residue": residue}
 
     def status(self) -> dict:
-        world = self._world()
+        world = self._read_world()
         return {"ok": True, "identity": self.identity, "pid": os.getpid(),
                 "applied": [self._referent(e) for e, _ in self.applied],
                 "world": sorted(k for k in world
