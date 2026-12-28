@@ -72,7 +72,7 @@ regenerated rather than edited.
 | capability-attenuation.md | needs-work | 25 |  |
 | capability-realm-placement.md | needs-work | 11 |  |
 | census-artifact.md | current | 0 |  |
-| closures.md | needs-work | 7 |  |
+| closures.md | needs-work | 0 |  |
 | collections.md | needs-work | 34 | yes |
 | commands-reference.md | current | 0 |  |
 | component-leases.md | needs-work | 33 |  |

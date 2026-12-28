@@ -62,7 +62,7 @@ The diagnostic:
 ```
 a closure cannot assign to `n`: captures are by value, not by reference (G6)
   a revl closure snapshots the values it reads (syntax-2.0 §3.5,
-  docs/closures.md) — there is no shared mutable cell to write through.
+  docs/closures.md); there is no shared mutable cell to write through.
   Return the computed value, or mutate the `var` `n` in the enclosing `fn`
   body, not inside the closure.
 ```
@@ -82,11 +82,11 @@ a taste call but a requirement of G7 and A8.
 revl's whole claim is that the derived teardown is correct by construction. Two
 guarantees state it (DESIGN.md §4):
 
-* **G7** — derived teardown is LIFO-complete over the accumulated effects
+* **G7**: derived teardown is LIFO-complete over the accumulated effects
   (paper Thm. 16). When a component deactivates, the runtime replays the
   inverses it accumulated, in reverse order, and every installed effect is
   undone.
-* **A8** — a mid-body failure reverts and contains (L-Raise): the effects
+* **A8**: a mid-body failure reverts and contains (L-Raise): the effects
   installed before the failure are rolled back, leaving no residue.
 
 Both rest on a property that is easy to state and easy to lose: **an inverse is
@@ -163,7 +163,7 @@ that teaches the divergence.
   value-copy the closure does, and is likewise fine.
 * **Effect and provide bodies.** `var`/`while`/`for` are function-local (they
   parse only inside a `fn`/provide-method body), and a plain `fn` body may not
-  hold an `effect` at all (roadmap item 399) — so a provide-method body is the
+  hold an `effect` at all (roadmap item 399), so a provide-method body is the
   one place a mutable local and a derived inverse coexist. There the two DO
   meet, and the accumulator entry has to be pinned rather than assumed:
 
@@ -174,7 +174,7 @@ that teaches the divergence.
   ```
 
   The inverse runs at teardown, or on abort, long after the method returned. An
-  inverse that read `k`'s cell would remove `"zz"` — it would not merely fail to
+  inverse that read `k`'s cell would remove `"zz"`; it would not merely fail to
   undo, it would MUTATE A KEY THE COMPONENT NEVER ACQUIRED, leave `"alpha"`
   behind, and report success: G7 counts the entry discharged, A8 reports the
   revert complete, and R4 reports no residue. So the derived inverse takes the
@@ -187,9 +187,9 @@ that teaches the divergence.
   (`src/revl/lower.py::_pin_inverse_captures`). Each emitter binds those names
   to their current values where it builds the closure, in whatever idiom its
   language spells that: a Python default argument (`lambda k=k: …`), a
-  TypeScript IIFE around the arrow (a default parameter cannot spell it — the
+  TypeScript IIFE around the arrow (a default parameter cannot spell it: the
   initialiser's right-hand side resolves to the parameter and hits the TDZ), a
-  Go inner-scope shadow (`k := k`), a Java `final` copy — which the Java tier
+  Go inner-scope shadow (`k := k`), a Java `final` copy, which the Java tier
   needs anyway, since javac refuses to let a lambda read a local that is not
   effectively final. Rust needs no annotation to act on: it already clones each
   of the inverse's free names into the `move` closure at the effect site.
