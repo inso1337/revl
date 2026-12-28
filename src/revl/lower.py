@@ -2989,8 +2989,9 @@ def _check_match_exhaustiveness(expr: ExprMatch, type_env: dict, types: dict, fi
     # bug rather than a compile error there — which is exactly what revl exists
     # to refuse.
     declared = [case["name"] for case in spec.get("cases", [])]
+    declared_set = set(declared)
     for pattern, _, _ in expr.arms:
-        if pattern != "_" and pattern not in declared:
+        if pattern != "_" and pattern not in declared_set:
             raise RevlError(
                 filename, expr.line,
                 f"`{pattern}` is not a case of `{type_name}` "
