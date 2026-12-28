@@ -1483,6 +1483,36 @@ def run_component(component_path: pathlib.Path, invoke: str, *,
 ARGV_STR_LIMIT = 100_000
 
 
+def _wave_string_body(value: str) -> str:
+    """`value` escaped for a WAVE string-literal BODY (caller adds the quotes).
+
+    Verbatim copy of the character mapping in tools/build_gate_wasm.py
+    `wave_string` (:955-975), minus its outer quotes. Keep the two in sync:
+    the gate tool and this CLI driver must emit the same literal, because a
+    payload one escapes and the other does not breaks in exactly one of them.
+    Raw LF is the case that already bites: wasmtime 47.0.3 refuses a raw
+    newline inside a string token ("invalid token"), so an argument carrying
+    one never reached the guest at all (issue #4460 follow-up).
+    """
+    out = []
+    for ch in value:
+        if ch == '"':
+            out.append('\\"')
+        elif ch == "\\":
+            out.append("\\\\")
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ord(ch) < 0x20:
+            out.append("\\u{%x}" % ord(ch))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def run_component_str(component_path: pathlib.Path, func: str, arg: str, *,
                       limits: ComponentLimits | None = None,
                       fuel: int | None = None,
@@ -1511,7 +1541,7 @@ def run_component_str(component_path: pathlib.Path, func: str, arg: str, *,
     ``declared_targets``) are forwarded to :func:`run_component`; a generated
     component is confined by default, so no caller has to remember to pass a
     budget."""
-    arg = arg.replace("\\", "\\\\").replace('"', '\\"')  # issue #4460: WAVE-literal escaping
+    arg = _wave_string_body(arg)  # issue #4460: WAVE-literal escaping
     if len(arg) > ARGV_STR_LIMIT:
         raise EmitError(
             f"argument of {len(arg)} bytes exceeds what one argv entry can carry "
