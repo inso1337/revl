@@ -725,8 +725,8 @@ def test_mcp_advertises_revl_plan_as_read_only(all_mcp_tools):
     assert "revl_plan" in tools
     assert tools["revl_plan"]["annotations"]["readOnlyHint"] is True
     assert tools["revl_plan"]["annotations"]["destructiveHint"] is False
-    # `manifest` is optional here (unlike revl_admit) — it defaults to the
-    # loaded session
+    # `manifest` is optional here, as on revl_admit since #4396 — it defaults
+    # to the loaded session
     assert "required" not in tools["revl_plan"]["inputSchema"]
 
 

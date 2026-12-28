@@ -127,7 +127,8 @@ revl_check  ->  revl_admit  ->  revl_plan  ->  revl_swap
 
 That is four schema+result exchanges for a single intent — *ship this* — and,
 because each call re-serialises the candidate (and `revl_admit` additionally
-round-trips the running manifest back in), roughly **4× the source in tokens**.
+round-tripped the running manifest back in before issue #4396 gave it the
+session default `revl_plan` has), roughly **4× the source in tokens**.
 
 `revl_ship` fuses the chain into one call:
 
