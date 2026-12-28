@@ -1113,11 +1113,39 @@ def _read_json(path: Path) -> dict:
         raise RevlError(str(path), 0, f"bundle's {path.name} is unreadable: {error}") from error
 
 
+def _source_name_problem(bundle: Path, name: str) -> str | None:
+    """Why a manifest-recorded source name must not be read, or None if safe.
+
+    The name comes from the bundle's own runtime-manifest.json — the artifact
+    under verification, so it is attacker-controlled (issue #4346). An absolute
+    name replaces the base entirely (pathlib semantics) and `..` segments
+    traverse lexically; without this gate a forged bundle reads any file on the
+    verifying machine, leaking its sha256 and parser-error fragments. Mirrors
+    the containment jail `unpack_bundle` and `_check_stdlib_refs` already
+    enforce on the same input class."""
+    if not name or os.path.isabs(name) or "\x00" in name:
+        return (f"recorded source name {name!r} is empty, absolute or contains "
+                f"a NUL byte; a source name is relative to the bundle's "
+                f"source/ directory, so this is a forged or tampered bundle")
+    source_real = os.path.realpath(str(bundle / "source"))
+    target = bundle / "source" / name
+    if not _contained(os.path.realpath(str(target)), source_real):
+        return (f"recorded source name {name!r} escapes the bundle's source/ "
+                f"directory ({source_real}); a forged or tampered bundle")
+    return None
+
+
 def _check_source(bundle: Path, manifest: dict) -> tuple[Check, list[str]]:
     """The committed source bytes re-hash to what the manifest recorded. Returns
     the check and the ordered list of source basenames for the recompile."""
     records = (manifest.get("source") or {}).get("files") or []
     names = [r.get("name") for r in records]
+    # Validate EVERY name before any path is built or read: a single forged
+    # name must not reach `bundle / "source" / name` (issue #4346).
+    for rec in records:
+        problem = _source_name_problem(bundle, rec.get("name") or "")
+        if problem is not None:
+            return Check("source", MISMATCH, problem), []
     for rec in records:
         path = bundle / "source" / rec["name"]
         if not path.exists():
