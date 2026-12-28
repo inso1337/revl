@@ -686,6 +686,8 @@ JAVA_NAMED_REFUSALS = [
      "<<UNSUPPORTED-VALIDATED:Model.complete>>"),
     ("emit_java_refusals/required_stream_coeffect.rvl",
      "<<UNSUPPORTED-REQUIRED-STREAM:Fulfiller.feed>>"),
+    ("emit_java_refusals/case_name_reserved.rvl",
+     "<<UNSUPPORTED-CASE-NAME:Void>>"),
 ]
 
 
@@ -696,6 +698,32 @@ def test_a_java_reference_refusal_is_named_by_the_port(emitted, reference, rel, 
     with pytest.raises(reference.EmitError):
         reference.emit(ir)
     assert marker in emitted["emit_java_src"](ir)
+
+
+def test_a_reserved_case_name_is_refused_by_name(emitted, reference, tmp_path):
+    """Issue #4232: a variant case named `Void` or `Object` collides with
+    `_EMITTER_RESERVED`. The reference refuses the document by name — a case
+    name is keyed by its raw spelling in `case_owners`, so it is never
+    renamed — and the port, which cannot fail, names the collision with a
+    marker in place of the name at the declaration, the match pattern and the
+    construction. Before the marker existed the port silently emitted
+    `public sealed interface T permits T.Full, T.Void`."""
+    for case in ("Void", "Object"):
+        path = tmp_path / f"case_{case}.rvl"
+        path.write_text(
+            f"type T = Full(Int) | {case}\n"
+            f"fn f(t: T) -> Int {{ return match t {{ Full(n) => n, {case} => 0 }} }}\n"
+            f"fn g() -> T {{ return {case} }}\n",
+            encoding="utf-8")
+        ir = compile_files([str(path)])
+        with pytest.raises(
+                reference.EmitError,
+                match=f"case name identifier collides with Java/reserved name: '{case}'"):
+            reference.emit(ir)
+        got = emitted["emit_java_src"](ir)
+        assert f"<<UNSUPPORTED-CASE-NAME:{case}>>" in got
+        # the pre-fix silent emission is gone
+        assert f"permits T.Full, T.{case}" not in got
 
 
 # Local arrows. An arrow has no Java declaration, so it can only be bound with
