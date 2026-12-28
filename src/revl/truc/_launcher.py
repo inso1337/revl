@@ -224,7 +224,7 @@ def _repinned(rows: object) -> list[dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    from revl.compiler import compile_files  # noqa: PLC0415 — lazy, pulls cordis
+    from revl.compile_cache import compile_for_truc  # noqa: PLC0415 — lazy, pulls cordis
     from revl.errors import RevlError  # noqa: PLC0415
     from revl.mcp.session import Session, SessionError  # noqa: PLC0415
 
@@ -252,7 +252,15 @@ def main(argv: list[str] | None = None) -> int:
         return 70
 
     try:
-        ir = compile_files(sources)
+        # issue #4399 (PERF-50): the compile goes through the whole-compile
+        # cache, so a repeated invocation over an unchanged package reads the
+        # IR back instead of paying parse, check and lower again. The lock
+        # rows were verified above on every invocation, unchanged — the cache
+        # key is those verified files, and a lookup re-hashes every file the
+        # compile read before serving, so a drifted source is a miss (and the
+        # verification above refuses it) rather than a stale hit. The session
+        # boot below still runs on every invocation: live runtime state.
+        ir = compile_for_truc(sources)
     except RevlError as error:  # truc's own components no longer admit — a bug
         print(f"truc: internal composition failed to compile:\n{error}",
               file=sys.stderr)

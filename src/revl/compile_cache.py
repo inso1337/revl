@@ -13,7 +13,8 @@ Two entry kinds live in one per-user directory (`REVL_CACHE_DIR`, default
 `$XDG_CACHE_HOME/revl` or `~/.cache/revl`, under a `compile/` subdirectory;
 `REVL_COMPILE_CACHE=off` disables the cache entirely):
 
-* a `compile-` entry holds the IR a `revl test` call compiled, under a key of
+* a `compile-` entry holds the IR a `revl test` call compiled, or the IR the
+  truc launcher compiled for a boot (issue #4399), under a key of
   the compiler digest, the working directory, `REVL_IMPORT_PATH`, the
   admission flags, and the hash of every file named on the command line. The
   entry also records every file the compile read (modules and non-module
@@ -232,13 +233,43 @@ def lookup_compile(key: dict) -> dict | None:
     return ir
 
 
-def compile_for_test(files: list[str], profile, flags: dict) -> dict:
-    """`compile_files(files, profile=profile)` with the whole-compile cache:
-    a call whose key is present and whose recorded reads are unchanged gets
-    the stored IR and skips parse, check, lower and emit; any other call
-    compiles and stores the result. A refusal compiles again every time (and
-    is stored never), so the error a cold call gives is the error every call
-    gives."""
+def _store_compile(key: dict, ir: dict, report: dict) -> None:
+    """Store the IR a cold compile produced under `key`, recording every file
+    the compile read (modules and non-module host files) with its text hash
+    and a listing digest of each directory those reads came from, so a later
+    lookup serves the IR only when every one is unchanged. An incomplete read
+    set — a host file that cannot be re-hashed, a directory that cannot be
+    listed — stores nothing: a partial record could serve a stale hit."""
+    directory = cache_dir()
+    if directory is None:
+        return
+    reads = {path: _hash_text(text)
+             for path, text in report.get("disk_reads", {}).items()}
+    complete = True
+    for path in report.get("host_file_reads", []):
+        digest = _hash_file(path)
+        if digest is None:
+            complete = False
+            break
+        reads[path] = digest
+    dirs = {}
+    if complete:
+        for dirname in sorted({os.path.dirname(path) for path in reads}):
+            digest = _dir_listing_digest(dirname)
+            if digest is None:
+                complete = False
+                break
+            dirs[dirname] = digest
+    if complete:
+        _write_entry(_entry_path(directory, "compile-", key),
+                     {"key": key, "reads": reads, "dirs": dirs, "ir": ir})
+
+
+def _compile_cached(files: list[str], profile, flags: dict) -> dict:
+    """The shared whole-compile cache path: look the key up, and on a miss
+    compile and store. `flags` names everything about the call that changes
+    the output beyond the files themselves; a caller compiling with every
+    default passes {}."""
     from .compiler import compile_files  # noqa: PLC0415 - lazy, no cycle
 
     key = compile_key(files, flags)
@@ -249,28 +280,33 @@ def compile_for_test(files: list[str], profile, flags: dict) -> dict:
     report: dict = {}
     ir = compile_files(list(files), profile=profile, report=report)
     if key is not None:
-        directory = cache_dir()
-        reads = {path: _hash_text(text)
-                 for path, text in report.get("disk_reads", {}).items()}
-        complete = True
-        for path in report.get("host_file_reads", []):
-            digest = _hash_file(path)
-            if digest is None:
-                complete = False
-                break
-            reads[path] = digest
-        dirs = {}
-        if complete:
-            for dirname in sorted({os.path.dirname(path) for path in reads}):
-                digest = _dir_listing_digest(dirname)
-                if digest is None:
-                    complete = False
-                    break
-                dirs[dirname] = digest
-        if complete and directory is not None:
-            _write_entry(_entry_path(directory, "compile-", key),
-                         {"key": key, "reads": reads, "dirs": dirs, "ir": ir})
+        _store_compile(key, ir, report)
     return ir
+
+
+def compile_for_test(files: list[str], profile, flags: dict) -> dict:
+    """`compile_files(files, profile=profile)` with the whole-compile cache:
+    a call whose key is present and whose recorded reads are unchanged gets
+    the stored IR and skips parse, check, lower and emit; any other call
+    compiles and stores the result. A refusal compiles again every time (and
+    is stored never), so the error a cold call gives is the error every call
+    gives."""
+    return _compile_cached(files, profile, flags)
+
+
+def compile_for_truc(files: list[str]) -> dict:
+    """`compile_files(files)` with the whole-compile cache, for the truc
+    launcher (issue #4399, PERF-50): every `truc` invocation verified the
+    lock rows and then recompiled truc's whole stage-0 composition, so
+    repeated invocations over an unchanged package paid the full parse,
+    check and lower each time. The lock rows are still verified on every
+    invocation — `component_files` is unchanged, and a component whose bytes
+    moved without the lock moving with them still refuses to boot; what the
+    cache skips is the compile, keyed on the verified files exactly as
+    `revl test` is keyed (truc compiles with every default, so its flags are
+    {}). The session boot that follows still runs on every invocation: it is
+    live runtime state, not a function of the sources."""
+    return _compile_cached(files, None, {})
 
 
 # --- the per-tier emitted-module entries ------------------------------------
