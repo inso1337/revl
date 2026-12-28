@@ -87,7 +87,7 @@ def test_walkthrough_matches_mcp_refusal_and_admission(fresh_server):
     assert BAD_CANDIDATE.strip() in page
     assert CORRECTED_CANDIDATE.strip() in page
 
-    refused = _call("revl_check", {"source": BAD_CANDIDATE})
+    refused = _call("revl_check", {"source": BAD_CANDIDATE, "profile": "full"})
     assert refused["ok"] is False
     diagnostic = refused["diagnostics"][0]
     assert diagnostic["code"] == "G1"

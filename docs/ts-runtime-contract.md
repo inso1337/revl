@@ -151,6 +151,24 @@ and the helper is emitted only in a module that has such an extern. Issue #2147;
 without it the emitted function's `bigint` annotation was false and the value
 threw `Cannot mix BigInt and other types` at its first use in arithmetic.
 
+### Checked parallel emissions (item 259)
+
+A run of `emit` steps the checker proved independent
+(`docs/design/259-checked-parallel-emissions.md`) fans out on the **py and ts
+tiers only**. On ts the emitter renders the group as
+`await revlParallel([...])` under the same gate as py: every member is an
+awaited, idempotent emission whose compensation is idempotent or absent, with
+no approval and no spawn-handle call, so its records are produced on the
+branch's own async chain. Each branch records into its own sink (an
+`AsyncLocalStorage` created on the first group that runs), every branch is
+driven to completion, and at the join the sinks are replayed in plan order
+(`revlFlush`), the compensation of each branch that succeeded is registered in
+plan order, and the first fault in plan order is raised once
+(`revlRaiseFirst`). A host without `AsyncLocalStorage` cannot keep the
+branches' records apart, so `revlParallel` runs the group sequentially there.
+**go, rust, java and wasm run every group sequentially**: correct, without the
+latency gain. The gate is `backends/typescript/test_parallel_259_ts.py`.
+
 The Temporal emission target (`emit(ir, target="temporal")`) obeys the same
 rules and additionally imports `@temporalio/workflow`, which its own worker
 provides. It is executed against a real dev server in the `temporal-exit` CI

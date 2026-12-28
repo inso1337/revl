@@ -312,3 +312,75 @@ def test_each_converted_verb_section_names_the_codes_it_can_emit():
 def test_the_converted_verbs_are_the_only_ones_converted():
     assert set(answer.PAYLOAD_KEYS) == {"revl_check", "revl_apply_repair",
                                         "revl_test_run"}
+
+
+# ------------------------------------------------------ the CLI `--json` half
+
+def _cli(capsys, argv: list[str]) -> tuple[int, dict]:
+    import json
+
+    from revl.__main__ import main
+
+    status = main(argv)
+    return status, json.loads(capsys.readouterr().out)
+
+
+def _assert_envelope(payload: dict) -> None:
+    assert payload["verdict"] in ("passed", "failed", "refused"), payload
+    assert payload["payloadKey"] in payload, payload
+    if payload["verdict"] == "refused":
+        refusal = payload["refusal"]
+        entry = answer.REFUSALS[refusal["code"]]
+        assert refusal["category"] == entry.category
+        assert set(refusal) == {"code", "category", "message", "location",
+                                "repair"}
+        assert refusal["message"]
+    else:
+        assert "refusal" not in payload
+
+
+def test_cli_explain_json_answers_in_the_envelope(capsys):
+    status, payload = _cli(capsys, ["explain", "g4", "--json"])
+    assert status == 0
+    _assert_envelope(payload)
+    assert payload["verdict"] == "passed"
+    assert payload["payloadKey"] == "code"
+    assert payload["code"] == "G4"
+
+
+def test_cli_explain_json_refuses_an_unknown_code_by_registered_code(capsys):
+    status, payload = _cli(capsys, ["explain", "no-such-code", "--json"])
+    assert status == 1
+    _assert_envelope(payload)
+    assert payload["refusal"]["code"] == "UNKNOWN_CODE"
+    # every key the refusal answered with before is still there
+    assert payload["ok"] is False and payload["known"]
+
+
+def test_cli_query_json_answers_in_the_envelope(capsys, tmp_path):
+    source = tmp_path / "c.rvl"
+    source.write_text(CLEAN, encoding="utf-8")
+    status, payload = _cli(capsys, ["query", "depends-on", "S", str(source),
+                                    "--json"])
+    assert status == 0, payload
+    _assert_envelope(payload)
+    assert payload["payloadKey"] == "query"
+
+    status, payload = _cli(capsys, ["query", "depends-on", "Nope",
+                                    str(source), "--json"])
+    assert status == 1
+    _assert_envelope(payload)
+    assert payload["refusal"]["code"] == "UNKNOWN_TARGET"
+    assert payload["error"]
+
+
+def test_a_cli_refusal_code_does_not_follow_its_message():
+    first = answer.cli_envelope("revl explain", {"ok": False, "message": "a"},
+                                refusal_code="UNKNOWN_CODE")
+    second = answer.cli_envelope("revl explain",
+                                 {"ok": False, "message": "reworded"},
+                                 refusal_code="UNKNOWN_CODE")
+    assert first["refusal"]["code"] == second["refusal"]["code"]
+    with pytest.raises(answer.UnknownRefusalCode):
+        answer.cli_envelope("revl query", {"ok": False, "error": "m"},
+                            refusal_code="NOT_REGISTERED")

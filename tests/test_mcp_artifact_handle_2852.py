@@ -76,7 +76,7 @@ def test_a_handle_answer_replaces_the_formatted_body(session):
             replaced["artifactId"] = held["artifactId"]
         else:
             replaced[key] = value
-    assert held_text == json.dumps(replaced, indent=2)
+    assert held_text == json.dumps(replaced, separators=(",", ":"))
     # so the answer is smaller by nearly the body: the id line that replaces
     # the body's JSON literal is under 32 bytes
     delta = len(plain_text) - len(held_text)

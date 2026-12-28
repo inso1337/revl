@@ -140,7 +140,8 @@ def _recompile_verifier(patched: str, error: RevlError):
 def _check(source: str) -> dict:
     response = handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                        "params": {"name": "revl_check",
-                                  "arguments": {"source": source}}})
+                                  "arguments": {"source": source,
+                                                "profile": "full"}}})
     return response["result"]["structuredContent"]
 
 
