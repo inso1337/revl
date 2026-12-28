@@ -233,6 +233,7 @@ class _Deriver:
     def __init__(self) -> None:
         self.rules: list[tuple[str, str]] = []
         self.memo: dict[str, str] = {}
+        self._id_memo: dict[int, str] = {}
         self.lexical: set[str] = set()
         self._n = 0
 
@@ -254,8 +255,16 @@ class _Deriver:
         return name
 
     def ref(self, schema: dict) -> str:
-        """The rule name (or lexical name) that accepts `schema`."""
-        key = json.dumps(schema, sort_keys=True)
+        """The rule name (or lexical name) that accepts `schema`.
+
+        The canonical JSON key is cached per `id(schema)` so a sub-schema
+        object reached twice (a shared node in the type DAG) is serialized
+        once, not once per reference — avoiding O(d²) in nesting depth."""
+        schema_id = id(schema)
+        key = self._id_memo.get(schema_id)
+        if key is None:
+            key = json.dumps(schema, sort_keys=True)
+            self._id_memo[schema_id] = key
         if key in self.memo:
             return self.memo[key]
         name = self._render(schema, key)
