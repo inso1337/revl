@@ -65,7 +65,7 @@ import rescore  # noqa: E402
 
 _HOST_METHOD = re.compile(r"`(?P<family>[A-Za-z_][\w.]*)` has no method `(?P<method>[^`]+)`")
 _HOST_ARITY = re.compile(r"host `(?P<symbol>[A-Za-z_][\w.]+)` takes \d+ argument")
-_STDLIB_METHOD = re.compile(r"no builtin method `(?P<method>[^`]+)`(?: on `?(?P<recv>[^`]+?)`?)?(?: —|$)")
+_STDLIB_METHOD = re.compile(r"no builtin method `(?P<method>[^`]+)`(?: on `?(?P<recv>[^`]+?)`?)?(?: —|;|$)")
 _NOT_A_TYPE = re.compile(r"`(?P<type>[^`]+)` is not a type")
 _PARSE_FOUND = re.compile(r"found ['`](?P<token>[^'`]+)['`]")
 _LEX = re.compile(r"^(?P<what>unexpected character|unterminated string)")

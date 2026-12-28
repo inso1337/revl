@@ -9,45 +9,90 @@ revl refuses.)
 
 ## The surface
 
-| method | arity | on | semantics | py lowering | ts lowering |
-|---|---|---|---|---|---|
-| `length()` | 0 | Str, List | element count | `len(x)` | `x.length` |
-| `push(v)` | 1 | List | **persistent** append: returns a new list | `x + [v]` | `[...x, v]` |
-| `slice(a, b)` | 2 | Str, List | half-open sub-range | `x[a:b]` | `x.slice(a, b)` |
-| `charAt(i)` | 1 | Str | 1-char string | `x[i]` | `x.charAt(i)` |
-| `charCodeAt(i)` | 1 | Str | code point at i | `ord(x[i])` | `x.charCodeAt(i)` |
-| `codepoint_at(i)` | 1 | Str | code point at i, returned directly (item 276) | `ord(x[i])` | `x.charCodeAt(i)` |
-| `indexOf(v)` / `indexOf(v, from)` | 1 or 2 | Str, List | first index at or after `from` (default 0), `-1` if absent | inline dispatch helper | `x.indexOf(v)` |
-| `concat(y)` | 1 | Str, List | joined copy | `x + y` | `x.concat(y)` |
-| `split(sep)` | 1 | Str | pieces between separators; `""` → 1-char strings; trailing empties kept | inline dispatch | `x.split(sep)` |
-| `join(sep)` | 1 | List[Str] | elements joined by sep | `sep.join(x)` | `x.join(sep)` |
-| `repeat(n)` | 1 | Str | n copies concatenated | `x * n` | `x.repeat(n)` |
-| `startsWith(p)` | 1 | Str | prefix probe: `p` is the receiver's first `p.length()` code points (FR-6) | `x.startswith(p)` | `x.startsWith(p)` |
-| `endsWith(p)` | 1 | Str | suffix probe: `p` is the receiver's last `p.length()` code points (FR-6) | `x.endswith(p)` | `x.endsWith(p)` |
-| `is_digit()` | 0 | Str | single-char ASCII digit `0`-`9` (item 233) | `"0" <= x <= "9"` | chained compare in an IIFE |
-| `is_alpha()` | 0 | Str | single-char ASCII letter `a`-`z`/`A`-`Z` (NOT `_`) | chained range compare | chained range compare |
-| `is_alnum()` | 0 | Str | single-char ASCII letter or digit | chained range compare | chained range compare |
-| `is_space()` | 0 | Str | single-char ASCII blank: space, tab, LF, CR | `x in (" ", "\t", "\n", "\r")` | equality set |
-| `trim()` | 0 | Str | drop the `is_space` set (space, tab, LF, CR) from both ends (issue #3361) | `x.strip(" \t\n\r")` | anchored regex replace |
-| `text()` | 0 | Bytes | the bytes as UTF-8 text, each ill-formed sequence one U+FFFD (issue #3540) | `x.decode("utf-8", "replace")` | `new TextDecoder("utf-8", { ignoreBOM: true }).decode(x)` |
-| `bytes()` | 0 | Str | the text as UTF-8 bytes, a lone surrogate as U+FFFD (issue #3540) | through UTF-16, then `.encode("utf-8")` | `new TextEncoder().encode(x)` |
-| `div_trunc(b)` | 1 | Int | integer division rounding toward zero | built | `Math.trunc(a / b)` |
-| `div_floor(b)` | 1 | Int | integer division rounding toward −∞ | `a // b` | `Math.floor(a / b)` |
-| `div_euclid(b)` | 1 | Int | division whose remainder is ≥ 0 | built | built |
-| `mod(b)` | 1 | Int | Euclidean remainder, always in [0, \|b\|) | `a % abs(b)` | built |
-| `checked_add(b)` | 1 | Int | total `+`: `Result[Int, Str]`, `Err("revl: Int overflow")` at the i64 edge instead of a fault (docs/arithmetic.md) | `a + b` under `Ok` | `a + b` under `Ok` |
-| `checked_sub(b)` | 1 | Int | total `-`, same Result shape | `a - b` under `Ok` | `a - b` under `Ok` |
-| `checked_mul(b)` | 1 | Int | total `*`, same Result shape | `a * b` under `Ok` | `a * b` under `Ok` |
-| `checked_div_trunc(b)` | 1 | Int | total `div_trunc`: `Result[Int, Str]`, `Err(reason)` at a zero divisor instead of a fault (docs/arithmetic.md) | built | built |
-| `checked_div_floor(b)` | 1 | Int | total `div_floor`, same Result shape | native `//` under `Ok` | built |
-| `checked_div_euclid(b)` | 1 | Int | total `div_euclid`, same Result shape | built | built |
-| `checked_mod(b)` | 1 | Int | total `mod`, same Result shape | `a % abs(b)` under `Ok` | built |
-| `set(k, v)` | 2 | Map | **persistent** put: new map, receiver unchanged (§Map below) | `{**x, k: v}` | IIFE copy + `set` |
-| `lookup(k)` | 1 | Map | value under `k` as `Opt[V]` | `x.get(k)` | `x.get(k)` |
-| `has(k)` | 1 | Map | key membership | `k in x` | `x.has(k)` |
-| `to_str()` | 0 | Int | decimal rendering, `-` for negatives | `str(x)` | `x.toString()` |
-| `to_char()` | 0 | Int | the one-code-point Str for a Unicode scalar value, `""` otherwise (issue #2285) | `_revl_to_char(x)` helper | range check + `String.fromCodePoint` |
-| `to_int()` | 0 | Str | ASCII-digit parse → `Opt[Int]` (FR-9); ALSO the Int32→Int widen (§ below) | lambda | `revlParseInt(x)` |
+The names follow one rule (issue #3494); nothing in the shipped surface is
+renamed:
+
+1. A builtin method that shares its name with a TypeScript `String` or `Array`
+   prototype method keeps the TypeScript spelling: `length`, `push`, `slice`,
+   `charAt`, `charCodeAt`, `indexOf`, `concat`, `split`, `join`, `repeat`,
+   `startsWith`, `endsWith`, `trim`. The name is TypeScript's, the meaning is
+   revl's: indices and lengths count code points, not UTF-16 units, and `push`
+   is the deliberate value-semantics exception: it returns a new list where
+   TypeScript mutates the receiver and returns a length (issue #3448).
+2. Every builtin method revl adds that TypeScript does not have is snake_case:
+   `to_str`, `to_int`, `to_int32`, `to_char`, `is_alnum` and the other
+   classifiers, `div_*`, `mod`, `checked_*`, and every future one.
+   `codepoint_at` is the one pinned exception: TypeScript spells it
+   `codePointAt`, and revl renamed it when it gave it a code-point index.
+3. Every stdlib free function is snake_case, prefixed with its module noun
+   where the bare word would collide or mislead (`list_contains`,
+   `str_newline`); `index_of` and `last_index_of` in stdlib/str.rvl keep
+   their names.
+
+`tests/test_3494_builtin_naming_rule.py` pins the rule against
+`_BUILTIN_METHODS`. A refused method that is a known near name says what to
+write in the refusal's first line. The "also written as" column below lists
+the spellings that point at a builtin row: `n.toString()` is refused with
+"use `.to_str()`". `count` points at `length()` only when called with no
+argument, and `find` at `indexOf(v)` only with one argument that is not an
+arrow; `s.count("a")` and `xs.find(pred)` mean something else and get the
+surface list.
+
+Other spellings point at a stdlib free function:
+
+- `lastIndexOf` at `last_index_of(s, x)`, `sliceFrom` at `slice_from(s, i)`;
+- `toUpperCase`/`toLowerCase` at `upper(s)`/`lower(s)`;
+- `trimEnd`/`trimStart` at `rstrip(s)`/`lstrip(s)`;
+- `includes` at `contains(s, part)` on a Str, at `list_contains(xs, x)` on a
+  `List[Str]`, and at `.indexOf(v) >= 0` on any other list, since
+  `list_contains` takes a `List[Str]`;
+- in a component body, where they are not sugar, `xs.map(f)`, `filter` and
+  `reduce` at `list_map(xs, f)`, `list_filter(xs, p)` and
+  `list_reduce(xs, init, f)`.
+
+A stdlib function is named only when the receiver fits its parameter type, and
+the test compiles every pointer the table can give. The table is `_NEAR_NAMES`
+in src/revl/lower.py.
+
+| method | arity | on | semantics | py lowering | ts lowering | also written as |
+|---|---|---|---|---|---|---|
+| `length()` | 0 | Str, List | element count | `len(x)` | `x.length` | `len`, `count` |
+| `push(v)` | 1 | List | **persistent** append: returns a new list | `x + [v]` | `[...x, v]` | `append`, `add` |
+| `slice(a, b)` | 2 | Str, List | half-open sub-range | `x[a:b]` | `x.slice(a, b)` | `substring`, `substr` |
+| `charAt(i)` | 1 | Str | 1-char string | `x[i]` | `x.charAt(i)` | `char_at` |
+| `charCodeAt(i)` | 1 | Str | code point at i | `ord(x[i])` | `x.charCodeAt(i)` | `char_code_at` |
+| `codepoint_at(i)` | 1 | Str | code point at i, returned directly (item 276) | `ord(x[i])` | `x.charCodeAt(i)` |  |
+| `indexOf(v)` / `indexOf(v, from)` | 1 or 2 | Str, List | first index at or after `from` (default 0), `-1` if absent | inline dispatch helper | `x.indexOf(v)` | `index_of`, `find` |
+| `concat(y)` | 1 | Str, List | joined copy | `x + y` | `x.concat(y)` |  |
+| `split(sep)` | 1 | Str | pieces between separators; `""` → 1-char strings; trailing empties kept | inline dispatch | `x.split(sep)` |  |
+| `join(sep)` | 1 | List[Str] | elements joined by sep | `sep.join(x)` | `x.join(sep)` |  |
+| `repeat(n)` | 1 | Str | n copies concatenated | `x * n` | `x.repeat(n)` |  |
+| `startsWith(p)` | 1 | Str | prefix probe: `p` is the receiver's first `p.length()` code points (FR-6) | `x.startswith(p)` | `x.startsWith(p)` | `starts_with` |
+| `endsWith(p)` | 1 | Str | suffix probe: `p` is the receiver's last `p.length()` code points (FR-6) | `x.endswith(p)` | `x.endsWith(p)` | `ends_with` |
+| `is_digit()` | 0 | Str | single-char ASCII digit `0`-`9` (item 233) | `"0" <= x <= "9"` | chained compare in an IIFE |  |
+| `is_alpha()` | 0 | Str | single-char ASCII letter `a`-`z`/`A`-`Z` (NOT `_`) | chained range compare | chained range compare |  |
+| `is_alnum()` | 0 | Str | single-char ASCII letter or digit | chained range compare | chained range compare |  |
+| `is_space()` | 0 | Str | single-char ASCII blank: space, tab, LF, CR | `x in (" ", "\t", "\n", "\r")` | equality set |  |
+| `trim()` | 0 | Str | drop the `is_space` set (space, tab, LF, CR) from both ends (issue #3361) | `x.strip(" \t\n\r")` | anchored regex replace | `strip` |
+| `text()` | 0 | Bytes | the bytes as UTF-8 text, each ill-formed sequence one U+FFFD (issue #3540) | `x.decode("utf-8", "replace")` | `new TextDecoder("utf-8", { ignoreBOM: true }).decode(x)` |  |
+| `bytes()` | 0 | Str | the text as UTF-8 bytes, a lone surrogate as U+FFFD (issue #3540) | through UTF-16, then `.encode("utf-8")` | `new TextEncoder().encode(x)` |  |
+| `div_trunc(b)` | 1 | Int | integer division rounding toward zero | built | `Math.trunc(a / b)` |  |
+| `div_floor(b)` | 1 | Int | integer division rounding toward −∞ | `a // b` | `Math.floor(a / b)` |  |
+| `div_euclid(b)` | 1 | Int | division whose remainder is ≥ 0 | built | built |  |
+| `mod(b)` | 1 | Int | Euclidean remainder, always in [0, \|b\|) | `a % abs(b)` | built |  |
+| `checked_add(b)` | 1 | Int | total `+`: `Result[Int, Str]`, `Err("revl: Int overflow")` at the i64 edge instead of a fault (docs/arithmetic.md) | `a + b` under `Ok` | `a + b` under `Ok` |  |
+| `checked_sub(b)` | 1 | Int | total `-`, same Result shape | `a - b` under `Ok` | `a - b` under `Ok` |  |
+| `checked_mul(b)` | 1 | Int | total `*`, same Result shape | `a * b` under `Ok` | `a * b` under `Ok` |  |
+| `checked_div_trunc(b)` | 1 | Int | total `div_trunc`: `Result[Int, Str]`, `Err(reason)` at a zero divisor instead of a fault (docs/arithmetic.md) | built | built |  |
+| `checked_div_floor(b)` | 1 | Int | total `div_floor`, same Result shape | native `//` under `Ok` | built |  |
+| `checked_div_euclid(b)` | 1 | Int | total `div_euclid`, same Result shape | built | built |  |
+| `checked_mod(b)` | 1 | Int | total `mod`, same Result shape | `a % abs(b)` under `Ok` | built |  |
+| `set(k, v)` | 2 | Map | **persistent** put: new map, receiver unchanged (§Map below) | `{**x, k: v}` | IIFE copy + `set` |  |
+| `lookup(k)` | 1 | Map | value under `k` as `Opt[V]` | `x.get(k)` | `x.get(k)` |  |
+| `has(k)` | 1 | Map | key membership | `k in x` | `x.has(k)` |  |
+| `to_str()` | 0 | Int | decimal rendering, `-` for negatives | `str(x)` | `x.toString()` | `toString` |
+| `to_char()` | 0 | Int | the one-code-point Str for a Unicode scalar value, `""` otherwise (issue #2285) | `_revl_to_char(x)` helper | range check + `String.fromCodePoint` |  |
+| `to_int()` | 0 | Str | ASCII-digit parse → `Opt[Int]` (FR-9); ALSO the Int32→Int widen (§ below) | lambda | `revlParseInt(x)` |  |
 
 - `push`/`concat` are **persistent** (value semantics): consistent with
   capture-by-value and G6: no revl value is ever mutated in place. Rebind:

@@ -3,8 +3,9 @@
 `xs.contains("a")` on a list is refused with "no builtin method `contains` on
 values" plus the whole 38-name surface list — the refusal is right, but the
 answer (membership is the function `list_contains(xs, x)` in stdlib/list.rvl)
-was not in it. The refusal now prepends a pointer to the refusal's hint when
-the method name maps to a stdlib free function: `list_<m>` from
+was not in it. The refusal now names the function in its first line (since
+#3494; the hint keeps the surface list) when the method name maps to a stdlib
+free function: `list_<m>` from
 stdlib/list.rvl for a List receiver, `<m>` (camelCase to snake_case) from
 stdlib/str.rvl for a Str receiver. Unknown names and record receivers keep the
 plain hint.
@@ -33,24 +34,34 @@ def _refusal(source: str) -> RevlError:
 def test_list_contains_points_at_list_contains():
     e = _refusal('test "t" { let xs = ["a", "b"] assert xs.contains("a") }\n')
     assert "no builtin method `contains`" in str(e)
-    assert "use `list_contains(xs, x)` from stdlib/list.rvl" in (e.hint or "")
+    assert "use `list_contains(xs, x)` from stdlib/list.rvl" in e.message
 
 
 def test_str_contains_points_at_str_contains():
     e = _refusal('test "t" { let s = "abc" assert s.contains("b") }\n')
-    assert "use `contains(s, part)` from stdlib/str.rvl" in (e.hint or "")
+    assert "use `contains(s, part)` from stdlib/str.rvl" in e.message
 
 
 def test_other_list_and_str_methods_point_at_their_function():
-    e = _refusal('test "t" { let xs = [1, 2] assert xs.sort() == [1, 2] }\n')
-    assert "use `list_sort(xs)` from stdlib/list.rvl" in (e.hint or "")
+    e = _refusal('test "t" { let xs = ["b", "a"] assert xs.sort() == ["a", "b"] }\n')
+    assert "use `list_sort(xs)` from stdlib/list.rvl" in e.message
+    # `list_sort` takes a `List[Str]`: an Int list gets no pointer it could
+    # not compile (issue #3494)
+    e = _refusal('test "t" { let xs = [2, 1] assert xs.sort() == [1, 2] }\n')
+    assert "from stdlib/" not in e.message
+    e = _refusal('test "t" { let xs = [2, 1] assert xs.contains(1) }\n')
+    assert e.message.endswith("; use `.indexOf(v) >= 0`"), e.message
     # `s.trim()` is a builtin method since issue #3361 (docs/stdlib-2.0.md
     # §Str.trim), so it compiles; `rstrip` is still a stdlib free function.
     e = _refusal('test "t" { let s = " abc " assert s.rstrip() == " abc" }\n')
-    assert "use `rstrip(s)` from stdlib/str.rvl" in (e.hint or "")
-    # camelCase method -> snake_case function
+    assert "use `rstrip(s)` from stdlib/str.rvl" in e.message
+    # camelCase method -> snake_case function (the near-name table, #3494,
+    # also names the second argument)
     e = _refusal('test "t" { let s = "a.b" assert s.lastIndexOf(".") == 1 }\n')
-    assert "use `last_index_of(s)` from stdlib/str.rvl" in (e.hint or "")
+    assert "use `last_index_of(s, x)` from stdlib/str.rvl" in e.message
+    # the fold itself, for a name the near-name table does not hold
+    e = _refusal('test "t" { let s = "abc" assert s.sliceFrom(1) == "bc" }\n')
+    assert "use `slice_from(s, i)` from stdlib/str.rvl" in e.message
 
 
 def test_an_unknown_method_keeps_the_plain_hint():
