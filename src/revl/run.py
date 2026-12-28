@@ -407,7 +407,8 @@ def _env_contract_problem(ir: dict, env: dict, config: dict,
 
 def _contract_violations(boot: dict, env: dict) -> list[str]:
     """Rules 2 and 4 over one name->value map: an undeclared key, a value of the
-    wrong declared type, and a value outside its declared bound.
+    wrong declared type, a value outside its declared bound, and an integer
+    outside the 64-bit range an `Int` field takes (`int_out_of_range`).
 
     Split out from :func:`_env_contract_problem` because rule 1 (one door) is a
     CLI-shaped rule — it separates `--env` from `--config` — while these three
@@ -415,6 +416,7 @@ def _contract_violations(boot: dict, env: dict) -> list[str]:
     MCP `revl_load` seam has a single config channel, so a boot component's entry
     there IS the environment injection and is checked with exactly these rules
     (`revl.mcp.session.Session._enforce_environment_contract`)."""
+    from .composition import INT64_RANGE_TEXT, int_out_of_range  # noqa: PLC0415
     fields = {f["name"]: f for f in (boot.get("config") or [])}
     problems: list[str] = []
     name = boot["name"]
@@ -426,7 +428,7 @@ def _contract_violations(boot: dict, env: dict) -> list[str]:
                 f" — {name} declares "
                 + (", ".join(sorted(fields)) if fields else "no fields")
             )
-    # rule 4 — declared bounds.
+    # rule 4 — declared bounds, and the range `Int` itself declares.
     for key in sorted(env):
         field = fields.get(key)
         if field is None:
@@ -438,6 +440,13 @@ def _contract_violations(boot: dict, env: dict) -> list[str]:
                          or (field.get("type") != "Bool" and isinstance(value, bool))):
             problems.append(
                 f'"{key}" is declared {field.get("type")} and the injected value is not'
+            )
+            continue
+        if int_out_of_range(value, field.get("type")):
+            # Never the value: a contract field may be a credential.
+            problems.append(
+                f'"{key}" is declared {field.get("type")} and the injected value is '
+                f"outside the 64-bit Int range {INT64_RANGE_TEXT}"
             )
             continue
         bound = field.get("bound")
