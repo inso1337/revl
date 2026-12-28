@@ -2175,6 +2175,9 @@ jobs:
           python-version: "3.12"
       - run: pip install -e ".[test]"
       - run: cd backends/typescript && npm ci
+      - run: cd editors/vscode && npm ci
+      - run: cd editors/vscode && npm test
+      - run: cd editors/vscode && npm run typecheck
       # issue #1081: the frontend's `package.json` and `package-lock.json` went
       # out of sync (a dependabot bump rewrote the lock under a newer npm and
       # dropped an optional peer's placement), so `npm ci` in `frontend-assets`

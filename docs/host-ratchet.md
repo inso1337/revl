@@ -3,7 +3,16 @@
 The compiler is being rewritten in revl. Host-language code that stays is the
 floor: the tier runtime libraries emitted programs import at run time and the
 engines behind stdlib extern bodies. Everything else is debt, and debt only
-goes down.
+goes down. The explicit editor-tooling exception below is reported separately
+and does not move debt or floor totals.
+
+VS Code loads JavaScript or TypeScript in its extension host, and the official
+`vscode-languageclient` package is distributed through npm. The handwritten
+extension seam under `editors/vscode/` therefore cannot be written in revl.
+Each of its host files must be listed by exact path under `editor` in
+`tools/host_floor.json`; the directory itself is not an allowance for future
+files. This class may grow without offsetting debt removal, and every addition
+remains a reviewed policy exception.
 
 Run the check from the repository root (`tools/pre_merge.sh` runs it too):
 
@@ -33,6 +42,7 @@ that matches, in this order:
 |---|---|---|
 | generated | goldens, emitted scenarios, the gate crate's generated module | not counted |
 | vendored | `forks/`, `node_modules/` | not counted |
+| editor | exact-path VS Code extension host files | reported; lines may grow under the exception above |
 | floor-test | tests of floor code | lines do not rise |
 | floor | runtime libraries and extern-body engines | lines plus extern-body lines do not rise, net of debt removed |
 | oracle | differential oracles and their tools | may grow; deleted with the reference |
@@ -41,8 +51,8 @@ that matches, in this order:
 
 New files and moves:
 
-- A new host file is refused unless it is a generated, floor or oracle file
-  listed in `tools/host_floor.json` by its exact path. A glob classes
+- A new host file is refused unless it is a generated, editor, floor or oracle
+  file listed in `tools/host_floor.json` by its exact path. A glob classes
   files that already exist; it does not admit new ones.
 - A rename that keeps a file's class is not a new file. A rename that moves a
   debt file into any other class is refused: debt leaves by being ported.
@@ -81,5 +91,6 @@ as the base ref itself has no floor file. Every later change is gated.
   the same change.
 - New host file: write it in revl. If it truly is floor (emitted programs
   import it at run time), list its exact path under `floor` and say why in the
-  PR body; that edit is reviewed as a design change.
+  PR body. A VS Code extension host file may instead use the exact-path
+  `editor` exception above. Either edit is reviewed as a design change.
 - Floor or extern bodies grew: pay for it with debt removed in the same change.
