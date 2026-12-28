@@ -665,6 +665,16 @@ fn scan_host_body(source: Str, k: Int, backend: Str) -> Scan {
   return { j: 0 - 1, out: "", nl: 0 }
 }
 
+// Issue #4091: the index just past the `@backend { ... }` host body whose `@`
+// is at `at`, as `lex_src` reads it (the `@` arm of `step`), `at + 1` when no
+// body follows (an `@` token), or -1 when the body is unterminated. The driver
+// checks a document's host bodies against this scan, so the two cannot drift.
+pub fn host_body_end(source: Str, at: Int) -> Int {
+  let s = step(source, at, 1)
+  if (s.tok.kind == "error") { return 0 - 1 }
+  return s.i
+}
+
 // One lexing step at (i, line): the next state and at most one token
 // (kind "" means this step produced no token).
 fn step(source: Str, i: Int, line: Int) -> Step {
