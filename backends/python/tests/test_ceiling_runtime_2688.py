@@ -31,10 +31,8 @@ that RAISES registers nothing, because the crossing was never confirmed (item
 ordering. A budget-free extern still emits byte-identically and traces nothing.
 
 The budget is per ACTIVATION (one component activation, not one provide call):
-`Frame` owns the counters, so a second activation starts fresh. That is the
-design's stated unit (`docs/design/260-emission-cardinality-bounds.md` §3: a
-per-activation max), and it is intended - a ceiling bounds what one activation
-may spend, and a re-activation is a new spend.
+`Frame` owns the counters, so a second activation starts fresh - the design's
+stated unit (`docs/design/260-emission-cardinality-bounds.md` §3), a ceiling on what one activation may spend.
 
 A wrapper must not launder the declaration. `emit go(x)` where
 `fn go(x) = call(x)` is still a `kind: "fn"` crossing, but the emit names `go`,
@@ -598,7 +596,7 @@ def test_an_empty_caps_crossing_with_declared_ceilings_fails_closed():
     runtime_mod._bind_frame(root, runtime_mod.Frame(root, "C"))
     with pytest.raises(runtime_mod.CeilingCapsMissing) as caught:
         runtime_mod.extern_emit(root, "call", module.call, ("a",))
-    assert "net(calls=1)" in str(caught.value)
+    assert "net(calls=1)" in str(caught.value) and "spec" in str(caught.value)
     with pytest.raises(runtime_mod.CeilingCapsMissing):
         runtime_mod.extern_emit(root, "go", module.go, ("a",))
     assert host.CALLS == [], "a fail-closed refusal never reaches the host body"
