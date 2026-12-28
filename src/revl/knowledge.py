@@ -55,9 +55,16 @@ class Block:
 
 def comment_blocks(text: str) -> list[Block]:
     """Every run of consecutive comment-only lines."""
+    return _comment_blocks(text.split("\n"))
+
+
+def _comment_blocks(lines: list[str]) -> list[Block]:
+    """Every run of consecutive comment-only lines, from the text's lines.
+    `index_text` splits the text once per rebuild and passes the lines down
+    (issue #4410), instead of every consumer splitting it again."""
     blocks: list[Block] = []
     current: list[tuple[int, str]] = []
-    for number, line in enumerate(text.split("\n"), 1):
+    for number, line in enumerate(lines, 1):
         stripped = line.strip()
         if stripped.startswith("//"):
             body = stripped[2:]
@@ -142,13 +149,15 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def reproduces(expected: list[str], report: dict | None) -> bool:
-    """Whether a compile's structured report says every expected line. A
-    `file:line:` prefix is dropped, since the report carries those as fields;
-    a `None` report means the file compiled clean, which reproduces nothing."""
-    if report is None:
-        return False
-    haystack = _norm(json.dumps(report, ensure_ascii=False)).replace('\\"', '"')
+def _haystack(report: dict) -> str:
+    """The report as one normalized string, serialized once per index rebuild
+    (issue #4410): every expected-error block of the file checks its lines
+    against this haystack instead of re-serializing the report per block."""
+    return _norm(json.dumps(report, ensure_ascii=False)).replace('\\"', '"')
+
+
+def _reproduces_in(expected: list[str], haystack: str) -> bool:
+    """Whether every expected line appears in the report haystack."""
     for line in expected:
         wanted = _norm(re.sub(r"^\S+\.rvl:\d+:\s*", "", line)).replace('\\"', '"')
         if wanted and wanted not in haystack:
@@ -156,10 +165,24 @@ def reproduces(expected: list[str], report: dict | None) -> bool:
     return True
 
 
-def recheck(entry: dict, report: dict | None) -> str:
-    """`live` or `refuted` for a derived entry, against the compile."""
+def reproduces(expected: list[str], report: dict | None) -> bool:
+    """Whether a compile's structured report says every expected line. A
+    `file:line:` prefix is dropped, since the report carries those as fields;
+    a `None` report means the file compiled clean, which reproduces nothing."""
+    if report is None:
+        return False
+    return _reproduces_in(expected, _haystack(report))
+
+
+def recheck(entry: dict, report: dict | None,
+            haystack: str | None = None) -> str:
+    """`live` or `refuted` for a derived entry, against the compile.
+    `haystack` is the report serialized once by the caller (issue #4410); when
+    it is None the report is serialized here, as `reproduces` does."""
     if entry["kind"] == "expected-error":
-        return "live" if reproduces(entry["_expected"], report) else "refuted"
+        if haystack is None:
+            return "live" if reproduces(entry["_expected"], report) else "refuted"
+        return "live" if _reproduces_in(entry["_expected"], haystack) else "refuted"
     if entry["kind"] == "verdict":
         refused = entry["ref"].get("verdict") in ("refused", "rejected")
         return "live" if (report is not None) == refused else "refuted"
@@ -196,8 +219,7 @@ def _tokens(text: str, name: str) -> list:
 
 # ---------------------------------------------------------------- anchor
 
-def _first_code_line(text: str, after: int) -> int | None:
-    lines = text.split("\n")
+def _first_code_line(lines: list[str], after: int) -> int | None:
     for number in range(after + 1, len(lines) + 1):
         stripped = lines[number - 1].strip()
         if stripped and not stripped.startswith("//"):
@@ -211,22 +233,27 @@ _TOKENS = "tokens"
 
 
 def anchor_of(text: str, name: str, block: Block, decls: list,
-              nodes: dict, program=None) -> tuple[str | None, int, int]:
+              nodes: dict, program=None,
+              lines: list[str] | None = None) -> tuple[str | None, int, int]:
     """(symbol path or None for the file, first line, last line) of what a
     block describes. `decls` are the file's top-level declarations, `nodes`
     a cache, for one text, of their parsed nodes and of the text's tokens once
     lexed (so the file is lexed once, not once per member comment, issue
     #2250; the tokens come from the shared parse of `program` when there is
     one, issue #2194), and `program` the file already parsed (so a declaration
-    is looked up in it rather than parsed again, issue #2191)."""
+    is looked up in it rather than parsed again, issue #2191). `lines` is the
+    text's lines, split once by the caller (issue #4410); when it is None
+    they are split here."""
     from . import nested  # noqa: PLC0415
 
-    line = _first_code_line(text, block.last)
+    if lines is None:
+        lines = text.split("\n")
+    line = _first_code_line(lines, block.last)
     if line is None:
-        return None, 1, len(text.split("\n"))
+        return None, 1, len(lines)
     containing = [d for d in decls if d.start <= line <= d.end]
     if not containing:
-        return None, 1, len(text.split("\n"))
+        return None, 1, len(lines)
     decl = containing[0]
     if decl.start == line:
         return decl.name, decl.start, decl.end
@@ -249,11 +276,16 @@ def anchor_of(text: str, name: str, block: Block, decls: list,
     return decl.name, decl.start, decl.end
 
 
-def fingerprint(text: str, name: str, first: int, last: int) -> str:
-    """sha256 of the span's canonical, comment-free code."""
+def fingerprint(text: str, name: str, first: int, last: int,
+                lines: list[str] | None = None) -> str:
+    """sha256 of the span's canonical, comment-free code. `lines` is the
+    text's lines, split once by the caller (issue #4410); when it is None
+    they are split here."""
     from .formatter import FormatError, format_source  # noqa: PLC0415
 
-    span = "\n".join(text.split("\n")[first - 1:last]) + "\n"
+    if lines is None:
+        lines = text.split("\n")
+    span = "\n".join(lines[first - 1:last]) + "\n"
     try:
         code = format_source(span, name, comments=False)
     except FormatError:
@@ -279,14 +311,20 @@ def index_text(path: str, text: str, report: dict | None, known_codes) -> list[d
     nodes: dict = {}
     prints: dict = {}
     entries = []
-    for block in comment_blocks(text):
+    # issue #4410: the text is split once and the lines passed down, and the
+    # report serialized once into one haystack, instead of per comment block
+    # and per fingerprinted span
+    lines = text.split("\n")
+    haystack = _haystack(report) if report is not None else None
+    for block in _comment_blocks(lines):
         block, _note = split_note(block)
         if block is None:
             continue  # all of it is a rendered note (issue #1754)
         record = classify(block, known_codes)
-        symbol, first, last = anchor_of(text, path, block, decls, nodes, program)
+        symbol, first, last = anchor_of(text, path, block, decls, nodes,
+                                       program, lines)
         if symbol is not None and (first, last) not in prints:
-            prints[(first, last)] = fingerprint(text, path, first, last)
+            prints[(first, last)] = fingerprint(text, path, first, last, lines)
         entry = {**record,
                  "id": hashlib.sha256(f"{path}\0{symbol}\0{block.text}"
                                       .encode("utf-8")).hexdigest()[:16],
@@ -297,7 +335,7 @@ def index_text(path: str, text: str, report: dict | None, known_codes) -> list[d
                                             if symbol is not None else None)},
                  "line": block.first, "status": "live"}
         if record["tier"] == "derived":
-            entry["status"] = recheck(entry, report)
+            entry["status"] = recheck(entry, report, haystack)
         entries.append(entry)
     return entries
 
