@@ -1177,20 +1177,25 @@ class _LivenessMonitor:
         except Exception:  # noqa: BLE001 — a fake/absent fiber reads as unknown
             return "?"
 
-    def _requirements_met(self, name: str) -> bool:
+    def _requirements_met(self, name: str, resolved: set | None = None) -> bool:
         """Whether `name`'s own required injections are all resolved. A provider
         still waiting on a peer is NOT silent on its own account — its silence is
         the peer's, and expiring it would misattribute a hang that belongs
         upstream. So a ceiling-bearing provider is expired only once its own
-        requirements are met (issue #622 — do not expire an unrelated owner)."""
+        requirements are met (issue #622 — do not expire an unrelated owner).
+
+        `resolved` is the pre-computed `driver.resolved_keys()` for this poll
+        pass; when omitted it is computed here. The resolved set cannot change
+        within a single poll pass, so `poll` computes it once and passes it in."""
         requires = set((self._by_name.get(name) or {}).get("requires") or {})
         if not requires:
             return True
-        try:
-            resolved = self._driver.resolved_keys()
-        except Exception:  # noqa: BLE001 — no runtime view: fail safe, don't expire
-            return False
-        return requires <= set(resolved)
+        if resolved is None:
+            try:
+                resolved = set(self._driver.resolved_keys())
+            except Exception:  # noqa: BLE001 — no runtime view: fail safe, don't expire
+                return False
+        return requires <= resolved
 
     # -- progress signal ---------------------------------------------------
 
@@ -1217,6 +1222,12 @@ class _LivenessMonitor:
         clock skew that under-shoots the ceiling still fabricates nothing."""
         now = self._clock()
         expired: list[str] = []
+        # The resolved key set cannot change within a single poll pass; compute
+        # it once instead of once per enrolled component (issue #4388).
+        try:
+            resolved = set(self._driver.resolved_keys())
+        except Exception:  # noqa: BLE001 — no runtime view: fail safe, don't expire
+            resolved = None
         for name, ceiling in list(self._ceilings.items()):
             if name in self._firing:
                 continue
@@ -1242,7 +1253,7 @@ class _LivenessMonitor:
                 self._ceilings.pop(name, None)
                 self._progress.pop(name, None)
                 continue
-            if not self._requirements_met(name):
+            if not self._requirements_met(name, resolved):
                 # waiting on a peer provider, not its own silence — leave it
                 # enrolled (its deps may yet resolve) but never charge it here.
                 continue
