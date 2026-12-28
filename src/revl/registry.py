@@ -1100,6 +1100,20 @@ def check_knowledge(source: str, records: list) -> None:
 
     vs = {"source": source, "modules": {}}
     for record in records:
+        # issue #4472 (P5-004): a record's `id` becomes its filename under
+        # knowledge/ (`_write_knowledge` writes `<id>.json`), so it must be one
+        # safe path segment. Validated here for EVERY record, before anything is
+        # written, so a non-`note` record cannot smuggle a traversal id past the
+        # anchor check below.
+        rid = record.get("id")
+        if (not isinstance(rid, str) or not rid.strip()
+                or "/" in rid or "\\" in rid or "\x00" in rid
+                or rid in (".", "..")):
+            raise RevlError(
+                "<registry>", 0,
+                f"registry: refusing to publish knowledge record {rid!r}: its"
+                " id becomes the record's filename under knowledge/, so it must"
+                " be one safe path segment (no separator, no '..')")
         if record.get("op", "note") != "note":
             continue
         symbol = (record.get("anchor") or {}).get("symbol")
@@ -1185,6 +1199,10 @@ def _unhoused_meta(registry_dir: Path, committed_index: dict) -> list[str]:
     for name, row in sorted((committed_index.get("components") or {}).items()):
         if not isinstance(row, dict):
             continue
+        # issue #4472 (P5-006): never derive a path from, or stat, an index key
+        # that is not one safe segment — that would probe outside the registry.
+        if _unsafe_name_reason(name):
+            continue
         entry_dir = comps / name
         if not entry_dir.is_dir() or (entry_dir / ENTRY_META_FILENAME).exists():
             continue
@@ -1225,6 +1243,13 @@ def migrate_meta(registry_dir: str | os.PathLike, *, write: bool = True) -> list
     for name, row in sorted((committed_index.get("components") or {}).items()):
         if not isinstance(row, dict):
             continue
+        # issue #4472 (P5-002): an index key becomes a directory name here too,
+        # and this path WRITES meta.json — validate before deriving any path.
+        unsafe = _unsafe_name_reason(name)
+        if unsafe:
+            raise RevlError(
+                str(index_path), 0,
+                f"registry: refusing to migrate {INDEX_FILENAME}: {unsafe}")
         entry_dir = comps / name
         if not entry_dir.is_dir() or (entry_dir / ENTRY_META_FILENAME).exists():
             continue
@@ -1497,13 +1522,18 @@ def release_facts(registry_dir: str | os.PathLike, name: str, source: str,
     it is compiled under the authoring profile, as author-written text is.
     """
     entry_dir = _components_dir(registry_dir) / name
+    # issue #4472 (P5-005): validate the name BEFORE any filesystem probe. The
+    # facts dict below used to call entry_dir.is_dir() first, which let a
+    # traversal name read whether a directory exists OUTSIDE the registry (an
+    # existence oracle) before the refusal was computed.
+    unsafe = _unsafe_name_reason(name)
     declared = (declared_version or "").strip()
     scheme = scheme or SCHEME_SEMVER
     refusals: list[str] = []
 
     facts: dict = {
         "name": name,
-        "isUpdate": entry_dir.is_dir(),
+        "isUpdate": entry_dir.is_dir() if not unsafe else False,
         "declaredVersion": declared,
         "scheme": scheme,
         "previousVersion": "",
@@ -1522,7 +1552,6 @@ def release_facts(registry_dir: str | os.PathLike, name: str, source: str,
         "refusals": refusals,
     }
 
-    unsafe = _unsafe_name_reason(name)
     if unsafe:
         refusals.append(unsafe)
         return facts
@@ -1912,6 +1941,18 @@ def release_changelog(registry_dir: str | os.PathLike, name: str,
                       version: str) -> dict | None:
     """The changelog attached to one published release, or None when that
     release carries none (a first release, or one published before phase 2)."""
+    # issue #4472 (P5-003): both `name` and `version` become path segments, so
+    # neither may carry a separator or a `..` before a path is derived from it.
+    unsafe = _unsafe_name_reason(name)
+    if unsafe:
+        raise RevlError(
+            str(_components_dir(registry_dir)), 0,
+            f"registry: refusing to read a release changelog: {unsafe}")
+    if not _VERSION_RE.match(version or ""):
+        raise RevlError(
+            str(_components_dir(registry_dir)), 0,
+            f"registry: refusing to read a release changelog: version "
+            f"{version!r} is not one token matching {_VERSION_RE.pattern}")
     entry_dir = _components_dir(registry_dir) / name
     return _read_json(entry_dir / RELEASES_DIRNAME / version /
                       RELEASE_CHANGELOG_FILENAME)
@@ -2229,6 +2270,16 @@ class Registry:
         comps = _components_dir(registry_dir)
         entries: list[RegistryEntry] = []
         for name, row in sorted(rows.items()):
+            # issue #4472 (P5-001): an index key becomes a directory name, so it
+            # must be one safe path segment BEFORE any path is derived from it.
+            # A key carrying a separator or a `..` segment would read
+            # `component.rvl` (and the manifest, dossier, evidence) from OUTSIDE
+            # the registry and load the bytes into the entry.
+            unsafe = _unsafe_name_reason(name)
+            if unsafe:
+                raise RevlError(
+                    str(index_path), 0,
+                    f"registry: refusing to load {INDEX_FILENAME}: {unsafe}")
             entry_dir = comps / name
             # the real file the entry is read from, stored ABSOLUTE: the
             # export rule asks the disk by this name at every read-back
