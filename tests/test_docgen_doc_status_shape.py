@@ -1,27 +1,21 @@
 """What the DOC-STATUS inventory is allowed to be a function of (issue #296).
 
 `tools/docgen.py --check` runs in the required `frontend` job, so a stale
-`doc-status` block reds every open PR at once and not only the branch that
-caused it. The block was already stale at #267's own merge commit, which is
-the cost being described: everyone pays for it, on every landing that moves
-it.
+`doc-status` block reds every open PR at once, not only the branch that
+caused it: everyone pays on every landing that moves it.
 
-That cost is worth paying for the claim the block exists to make. Which docs
-there are, and how many em-dashes each carries, is the AI-tell signal the docs
-style pass is for, and it is load-bearing: over the 40 most recent first-parent
-landings on main, 18 changed an em-dash count and 17 of those RAISED one, so
-the gate is firing on real style regressions rather than on noise.
+That cost buys the claim the block exists to make. Which docs there are, and
+how many em-dashes each carries, is the AI-tell signal the style pass is for:
+over the 40 most recent first-parent landings on main, 18 changed an em-dash
+count and 17 of those RAISED one, so the gate fires on real regressions.
 
-It is not worth paying for a per-doc number that moves whenever a doc is edited
-at all and shows nothing a diff does not already show: a line count, a byte
-count, a word count, a checksum. Issue #296 proposed dropping such a column.
-There is none to drop, and measuring the counterfactual says why not to add
-one: a line-count column would have rewritten the block on 23 of those same 40
-landings against 18 for em-dashes alone, for no detection at all.
+A per-doc number that moves whenever a doc is edited at all (line, byte, word
+count, checksum) shows nothing a diff does not show, so it is not worth paying
+for. #296 proposed dropping such a column; there is none to drop, and the
+counterfactual says why not to add one: a line-count column would have
+rewritten the block on 23 of those same 40 landings against 18 for em-dashes.
 
-These tests are what keeps that true. Both directions of #296's exit test are
-asserted below, against a stand-in docs tree so they pin the RULE rather than
-the repo's current inventory:
+These tests pin the RULE against a stand-in docs tree, in both directions of #296's exit test:
 
   * editing a doc's body without touching its prose style does NOT move the
     block, however much the body changes;
@@ -184,3 +178,8 @@ def test_the_roadmap_stays_excluded():
     whether it could rejoin once the churn source was gone. It is not: the
     roadmap IS a churn source in its own right."""
     assert "v2.0-roadmap.md" in docgen.DOC_STATUS_EXCLUDED
+
+
+def test_witnessed_fs_carries_no_em_dash():
+    """#2418 slice: docs/witnessed-fs.md has no U+2014 left."""
+    assert "\u2014" not in (REPO / "docs" / "witnessed-fs.md").read_text(encoding="utf-8")
