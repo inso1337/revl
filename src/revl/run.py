@@ -393,7 +393,8 @@ def _env_contract_problem(ir: dict, env: dict, config: dict,
         problems.append(
             f"{name} is the boot component: its values arrive through --env, not --config"
         )
-    problems.extend(_contract_violations(boot, env))
+    problems.extend(_contract_violations(boot, env, ir.get("types"),
+                                         name not in native))
     if not problems:
         return None
     rendered = "\n".join(f"  - {entry}" for entry in problems)
@@ -405,9 +406,11 @@ def _env_contract_problem(ir: dict, env: dict, config: dict,
     )
 
 
-def _contract_violations(boot: dict, env: dict) -> list[str]:
+def _contract_violations(boot: dict, env: dict, types: dict | None = None,
+                         tagged: bool = True) -> list[str]:
     """Rules 2 and 4 over one name->value map: an undeclared key, a value of the
-    wrong declared type, and a value outside its declared bound.
+    wrong declared type, a value outside its declared bound, and an `Int`
+    outside the 64-bit range (issue #4034).
 
     Split out from :func:`_env_contract_problem` because rule 1 (one door) is a
     CLI-shaped rule — it separates `--env` from `--config` — while these three
@@ -415,6 +418,9 @@ def _contract_violations(boot: dict, env: dict) -> list[str]:
     MCP `revl_load` seam has a single config channel, so a boot component's entry
     there IS the environment injection and is checked with exactly these rules
     (`revl.mcp.session.Session._enforce_environment_contract`)."""
+    from .composition import int_range_misfit  # noqa: PLC0415
+    from .typecheck import _INT64_MAX, _INT64_MIN  # noqa: PLC0415
+
     fields = {f["name"]: f for f in (boot.get("config") or [])}
     problems: list[str] = []
     name = boot["name"]
@@ -426,7 +432,7 @@ def _contract_violations(boot: dict, env: dict) -> list[str]:
                 f" — {name} declares "
                 + (", ".join(sorted(fields)) if fields else "no fields")
             )
-    # rule 4 — declared bounds.
+    # rule 4 — declared bounds, and the 64-bit `Int` range.
     for key in sorted(env):
         field = fields.get(key)
         if field is None:
@@ -441,19 +447,29 @@ def _contract_violations(boot: dict, env: dict) -> list[str]:
             )
             continue
         bound = field.get("bound")
-        if not bound:
-            continue
-        if bound.get("kind") == "under":
-            why = _under_violation(value, bound.get("prefix") or "")
-            if why is not None:
+        if bound:
+            if bound.get("kind") == "under":
+                why = _under_violation(value, bound.get("prefix") or "")
+                if why is not None:
+                    problems.append(
+                        f'"{key}" is declared `{_bound_render(bound)}` and the injected '
+                        f"value is outside it: {why}"
+                    )
+            elif value not in (bound.get("values") or []):
                 problems.append(
                     f'"{key}" is declared `{_bound_render(bound)}` and the injected '
-                    f"value is outside it: {why}"
+                    "value is not one of them"
                 )
-        elif value not in (bound.get("values") or []):
+        # issue #4034: the env file is data, not source, so the lexer's
+        # literal range check never saw this value. Like every contract
+        # diagnostic it names the field and the range, never the value.
+        located = int_range_misfit(value, field.get("type"), types, tagged)
+        if located is not None:
+            at = "" if not located else " at " + ", ".join(located)
             problems.append(
-                f'"{key}" is declared `{_bound_render(bound)}` and the injected '
-                "value is not one of them"
+                f'"{key}" is declared {field.get("type")} and the injected '
+                f"value is outside the 64-bit range{at} "
+                f"({_INT64_MIN} to {_INT64_MAX})"
             )
     return problems
 

@@ -52,7 +52,8 @@ from ._paths import relpath_or_abs, stdlib_root
 from .admit_profile import AdmissionProfile
 from .errors import RevlError
 from .lower import _config_default_type
-from .typecheck import _CONFIG_DATA_CONTAINERS, _CONFIG_DATA_SCALARS, substitute
+from .typecheck import (_CONFIG_DATA_CONTAINERS, _CONFIG_DATA_SCALARS,
+                        _INT64_MAX, _INT64_MIN, substitute)
 from .parser import (SLO_IR_KEYS, Address, CompositionDecl, ExprField, ExprVar,
                      GrantDecl, IsolateStmt, LayerDecl, PlaceDecl, Postfix,
                      Program, RowDecl, parse_file)
@@ -533,6 +534,82 @@ def config_misfit(value: object, declared: str | None,
     return None
 
 
+def int_range_misfit(value: object, declared: str | None,
+                     types: dict | None = None,
+                     tagged: bool = True) -> list[str] | None:
+    """Issue #4034: the spelled locations of an `Int` outside the 64-bit range
+    inside a host-supplied config value, or None when every `Int` fits.
+
+    The host doors (`--env`, the `--config` table, the MCP load seam) deliver
+    DATA, not source, so the lexer's literal range check never sees these
+    values, and a composition row cannot express an out-of-range literal at
+    all. The walk mirrors `config_misfit`'s shape — `Opt`/`Secret` unwrap,
+    `List` elements, `Map` values, record fields, a variant or `Result`
+    payload — and like it never carries a value or a map key: a config field
+    may be a credential. Locations are spelled from the declared type and
+    source names only (a `List[Int]` element, record field `cap`, case `Some`
+    payload), outermost first; an empty list means the value itself is the
+    out-of-range `Int`. A shape the declared type does not take is left to the
+    type checks, not reported here.
+    """
+    if not isinstance(declared, str):
+        return None
+    head, args = parse_type(declared)
+    if head in ("Opt", "Secret") and args:
+        if value is None:
+            return None
+        return int_range_misfit(value, args[0], types, tagged)
+    if head == "Int":
+        if isinstance(value, bool) or not isinstance(value, int):
+            return None
+        if _INT64_MIN <= value <= _INT64_MAX:
+            return None
+        return []
+    entry = (types or {}).get(head) or {}
+    bind = dict(zip(entry.get("params") or [], args))
+    if isinstance(value, list):
+        if head == "List" and args:
+            for item in value:
+                found = int_range_misfit(item, args[0], types, tagged)
+                if found is not None:
+                    return [f"a `List[{args[0]}]` element", *found]
+        return None
+    if not isinstance(value, dict):
+        return None
+    if head == "Map" and len(args) == 2:
+        for item in value.values():
+            found = int_range_misfit(item, args[1], types, tagged)
+            if found is not None:
+                return [f"a `Map[{args[0]}, {args[1]}]` value", *found]
+        return None
+    if entry.get("kind") == "record":
+        for name, ftype in (entry.get("fields") or {}).items():
+            if name not in value:
+                continue
+            found = int_range_misfit(value[name], substitute(ftype, bind),
+                                     types, tagged)
+            if found is not None:
+                return [f"record field `{name}`", *found]
+        return None
+    if entry.get("kind") == "variant" or (head == "Result" and len(args) == 2):
+        if not tagged:
+            return None
+        cases = entry.get("cases")
+        if not cases and head == "Result":
+            cases = [{"name": "Ok", "payload": args[0]},
+                     {"name": "Err", "payload": args[1]}]
+        case = next((c for c in cases or []
+                     if c["name"] == value.get("$kind")), None)
+        if case is None or not case.get("payload") or "$value" not in value:
+            return None
+        found = int_range_misfit(value["$value"],
+                                 substitute(case["payload"], bind),
+                                 types, tagged)
+        if found is not None:
+            return [f"case `{case['name']}` payload", *found]
+    return None
+
+
 def unfit_config(document: dict, config: dict | None,
                  where: str, native: set | tuple = ()) -> RevlError | None:
     """The refusal for the first `null` or table the host `config` supplies to
@@ -557,6 +634,24 @@ def unfit_config(document: dict, config: dict | None,
                         f"`{found}`",
                         hint="a config typo is a refusal here, not a runtime "
                              "surprise (426 §3.2)")
+                # issue #4034: the host table is data, so the lexer's literal
+                # range check never saw these values either
+                located = int_range_misfit(supplied[name], declared,
+                                           document.get("types"),
+                                           unit["name"] not in native)
+                if located is not None:
+                    at = "" if not located else " at " + ", ".join(located)
+                    return RevlError(
+                        where, 1,
+                        f"config field `{name}` of {kind} `{unit['name']}` is "
+                        f"declared `{declared}` but the host config supplies "
+                        f"an Int outside the 64-bit range{at} "
+                        f"({_INT64_MIN} to {_INT64_MAX})",
+                        hint="`Int` is 64-bit two's complement "
+                             "([-9223372036854775808, 9223372036854775807]); a "
+                             "value beyond the bound reads differently per "
+                             "tier, so it never reaches one "
+                             "(docs/arithmetic.md)")
     return None
 
 
@@ -650,6 +745,22 @@ def _check_config(row: RowDecl, header: _Header, doc: str,
                 f"`{actual}`",
                 hint="a config typo is a refusal here, not a runtime surprise "
                      "(426 §3.2)")
+        # issue #4034: a host table is data, so the lexer's literal range
+        # check never saw these values; a row cannot spell an out-of-range
+        # literal at all, so this fires only for host-supplied tables
+        located = int_range_misfit(value, cfg.type, types, tagged)
+        if located is not None:
+            at = "" if not located else " at " + ", ".join(located)
+            raise RevlError(
+                doc, line,
+                f"config field `{name}` of {owner} is declared `{cfg.type}` "
+                f"but the {'host config' if rowless else 'composition'} "
+                f"supplies an Int outside the 64-bit range{at} "
+                f"({_INT64_MIN} to {_INT64_MAX})",
+                hint="`Int` is 64-bit two's complement "
+                     "([-9223372036854775808, 9223372036854775807]); a value "
+                     "beyond the bound reads differently per tier, so it "
+                     "never reaches one (docs/arithmetic.md)")
         given[name] = value
     if rowless:
         missing = [cfg for name, cfg in header.config.items()
