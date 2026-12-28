@@ -3151,14 +3151,19 @@ class _Driver:
 
     # -- watch -------------------------------------------------------------
 
-    async def watch(self, files: list[str]) -> int:
+    async def watch(self, files: list[str], baseline: dict | None = None) -> int:
+        paths = [Path(f).resolve() for f in files]
+        # issue #4254: the baseline predates the compile when run_command
+        # supplies one; otherwise it is taken here, before the first load.
+        # Either way it is read before the banner below, so an edit made as
+        # soon as it is printed is seen — and an edit saved while the compile
+        # or the first load runs is reloaded as soon as the load finishes,
+        # instead of silently joining the baseline.
+        seen = baseline if baseline is not None else {
+            p: p.stat().st_mtime_ns for p in paths if p.exists()}
         module = self._emit_module(self.ir)
         print("== load composition ==")
         await self._load(self.ir, module)
-        paths = [Path(f).resolve() for f in files]
-        # read before the line below says the watch is on, so an edit made as
-        # soon as it is printed is seen
-        seen = {p: p.stat().st_mtime_ns for p in paths if p.exists()}
         print(f"\n== watching {', '.join(p.name for p in paths)} — edit a source; Ctrl-C to quit ==")
         loop = asyncio.get_running_loop()
         stop = asyncio.Event()
@@ -3655,6 +3660,14 @@ def run_command(args, hold_once: bool = False) -> int:
               file=sys.stderr)
         return 2
 
+    # issue #4254: with --watch the baseline is taken BEFORE the compile reads
+    # the sources, so an edit saved while the compile or the first load runs
+    # is seen by the first poll instead of silently joining the baseline.
+    watch_baseline = None
+    if getattr(args, "watch", False):
+        watch_baseline = {p: p.stat().st_mtime_ns
+                          for p in (Path(f).resolve() for f in args.files)
+                          if p.exists()}
     try:
         ir = compile_files(args.files)
     except RevlError as exc:
@@ -3907,7 +3920,7 @@ def run_command(args, hold_once: bool = False) -> int:
         if withdraw is not None:
             return asyncio.run(driver.withdraw_once())
         if getattr(args, "watch", False):
-            return asyncio.run(driver.watch(args.files))
+            return asyncio.run(driver.watch(args.files, watch_baseline))
         # #3435: the command line's `--once` reaches the py path like every
         # other tier, so a script or a supervisor whose stdin stays open does
         # not wait on the prompt. `revl dev` still passes `hold_once` itself.
