@@ -295,10 +295,24 @@ class _ClientExporter:
         lines = [f"  async {op_name}({sig}): Promise<{ret_ts}> {{"]
 
         # 1. the path: substitute each `{name}` with its encoded scalar argument.
-        path_js = "`" + re.sub(
-            r"\{([^{}]+)\}",
-            lambda m: "${encodeURIComponent(String(" + m.group(1) + "))}",
-            template) + "`"
+        # Issue #4347: the route path comes from .rvl source and is interpolated
+        # into a JS template literal. A backtick or `${` in the literal parts
+        # would break out of the literal and inject arbitrary JS. Split on the
+        # `{name}` placeholders, escape the literal parts (backslash, backtick,
+        # `${`), then substitute the placeholders — which produce the `${...}`
+        # substitutions that MUST stay unescaped.
+        path_parts = re.split(r"(\{[^{}]+\})", template)
+        path_js_parts: list[str] = []
+        for part in path_parts:
+            if part.startswith("{") and part.endswith("}") and len(part) > 2:
+                name = part[1:-1]
+                path_js_parts.append(
+                    "${encodeURIComponent(String(" + name + "))}")
+            else:
+                path_js_parts.append(
+                    part.replace("\\", "\\\\").replace("`", "\\`")
+                    .replace("${", "\\${"))
+        path_js = "`" + "".join(path_js_parts) + "`"
         lines.append(f"    let __path = {path_js};")
 
         # 2. the query string, from the query-bound arguments (Opt -> omit null).

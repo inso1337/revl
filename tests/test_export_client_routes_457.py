@@ -201,3 +201,28 @@ component W provides inv: Inventory {
                 f"method reads `this.{name}`: that is `error TS6138` under a "
                 "consumer's noUnusedLocals (gap G4)."
             )
+
+
+def test_a_route_path_with_backtick_is_escaped(tmp_path):
+    """Issue #4347: the route path from .rvl source was interpolated verbatim
+    into a JS template literal. A backtick in the path broke out of the
+    literal and injected arbitrary JS into the emitted client. The literal
+    parts are now escaped (backslash, backtick, `${`) while `{name}`
+    placeholders still become `${encodeURIComponent(...)}` substitutions."""
+    evil = APP.replace(
+        'route get "/notes/{id}"',
+        'route get "/x`+globalThis.PWNED=1+`y/{id}"')
+    ts = _client(tmp_path, source=evil)
+
+    path_line = next(l for l in ts.splitlines() if "let __path" in l)
+    # The backtick from the source must be escaped (\`), not emitted raw.
+    assert "\\`" in path_line, path_line
+    # The {id} placeholder still becomes a real ${...} substitution.
+    assert "${encodeURIComponent(String(id))}" in path_line, path_line
+    # The injected code must not appear as executable JS — strip the escaped
+    # sequences and the delimiters; what remains must not contain the payload
+    # as bare code.
+    stripped = path_line.replace("\\`", "").replace("\\${", "")
+    # After removing escapes, the backtick payload should be gone (it was
+    # inside the escaped literal, not executable).
+    assert "globalThis.PWNED=1+`y" not in stripped
