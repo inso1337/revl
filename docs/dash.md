@@ -56,8 +56,13 @@ The tests pin this two ways: nothing the model is handed is changed
 attribute other than `ir` and `live_state()` is driven through a full snapshot
 without tripping (`test_dashboard_from_session_is_read_only`).
 
-Because the model is a cheap pure read, `--watch` is just a rebuild-and-reprint
-loop on an interval. A refresh is a re-read, never a re-run.
+`--watch` re-reads its file inputs (`--trace`, `--timeline`, `--live-state`,
+`--against`, `--policy`) when their (mtime, size) moves, rebuilds the model
+only when an input actually changed, and reprints only when the frame changed
+(issue #4398). An idle tick costs one `stat` per input, not an O(IR) rebuild
+and a byte-identical repaint; a file caught mid-write keeps its previous value
+and is retried on the next tick. The composition sources themselves are
+compiled once: a refresh is a re-read of the data inputs, never a re-run.
 
 ## 3. Two ways to feed it
 
@@ -157,7 +162,7 @@ revl dash <sources.rvl...> [options]
   --policy POLICY      a boundary policy; its violations are the exception queue
   --rejected           add the rejected-candidates section (read-only; reads --policy)
   --mcp-scope NAME     a component under the policy's mcp sandbox (repeatable; * = all)
-  --watch              periodic-refresh loop (read-only; Ctrl-C to stop)
+  --watch              periodic-refresh loop: re-read changed sources, reprint changed frames (read-only; Ctrl-C to stop)
   --interval SECONDS   refresh interval for --watch (default 2.0)
   --no-color           plain output, no ANSI
   --json               print the structured model instead of the text view

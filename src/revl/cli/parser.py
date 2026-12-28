@@ -3074,8 +3074,9 @@ def build_parser() -> argparse.ArgumentParser:
                       help="treat COMPONENT as MCP/agent-admitted for the policy's "
                            "`mcp` sandbox (repeatable); `*` = every component")
     dash.add_argument("--watch", action="store_true",
-                      help="periodic-refresh loop: re-read the sources and reprint "
-                           "on an interval (read-only; Ctrl-C to stop)")
+                      help="periodic-refresh loop: re-read changed sources and "
+                           "reprint changed frames on an interval (read-only; "
+                           "Ctrl-C to stop)")
     dash.add_argument("--interval", type=float, default=2.0, metavar="SECONDS",
                       help="refresh interval for --watch (default: 2.0)")
     dash.add_argument("--no-color", action="store_true",

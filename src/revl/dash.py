@@ -36,8 +36,9 @@ Two ways to feed it, so it works with or without a runtime:
 
 Machine first, human second (docs/queries.md §1): `build_model` returns the
 structured view; `render_model` is the courtesy text rendering. A `--watch`
-loop just rebuilds and reprints on an interval — the model is cheap and pure,
-so a refresh is a re-read, never a re-run.
+loop re-reads its file inputs on an interval and calls `Dashboard.render()`;
+the dashboard rebuilds the model and repaints only when an input actually
+changed, and the loop reprints only when the frame changed (issue #4398).
 """
 
 from __future__ import annotations
@@ -705,9 +706,13 @@ def _render_rejected(rejected: dict, p: _Palette) -> list:
 
 class Dashboard:
     """A bound view: it holds its read-only sources and rebuilds the model on
-    demand. `snapshot()` returns a fresh model; `render()` the text of one. A
-    `--watch` loop just calls `render()` on an interval — the sources are read
-    the same way each time, and nothing is written back.
+    demand. `snapshot()` returns the model; `render()` the text of one. Both
+    are cached against the current sources (issue #4398, PERF-49):
+    a rebuild happens only when an input changed, and a repaint only when the
+    model changed, so a `--watch` tick over unchanged inputs costs a key
+    comparison, not an O(IR) rebuild and a full repaint of a byte-identical
+    frame. Sources are treated as immutable, the same contract `build_model`
+    already keeps; a `--watch` refresh replaces them through `update()`.
 
     The session, when given, is only ever *read*: `ir` (a property) and
     `live_state()` (which inspects fiber states). No mutator is called, so a
@@ -730,6 +735,9 @@ class Dashboard:
         self._mcp_scope = mcp_scope
         self._rejected = rejected
         self._profile = profile
+        self._model_key: tuple | None = None
+        self._model: dict | None = None
+        self._frames: dict = {}
 
     @classmethod
     def from_session(cls, session, **kwargs) -> "Dashboard":
@@ -737,6 +745,19 @@ class Dashboard:
         current IR and live state now; a later `snapshot()` re-reads the live
         state so the view tracks the running composition."""
         return cls(session.ir, session=session, **kwargs)
+
+    def update(self, **sources) -> None:
+        """Replace named sources with re-read values (a `--watch` refresh).
+
+        The caches key on the current sources, so the next `snapshot()` or
+        `render()` rebuilds only when a value actually changed; pushing an
+        equal value costs nothing.
+        """
+        for name, value in sources.items():
+            attr = f"_{name}"
+            if not hasattr(self, attr):
+                raise TypeError(f"unknown dash source: {name!r}")
+            setattr(self, attr, value)
 
     def _current_live_state(self) -> dict | None:
         if self._session is not None:
@@ -749,9 +770,31 @@ class Dashboard:
             return self._session.ir or {}
         return self._ir or {}
 
-    def snapshot(self) -> dict:
-        """A fresh read-only model from the current state of the sources."""
-        return build_model(
+    def _inputs_key(self) -> tuple:
+        """The current sources as a comparison key.
+
+        Compared with `_same_key` (identity first, value second), so an
+        unchanged input costs O(1) per tick (a plain `==` on the key would
+        re-compare a whole IR dict by value every tick). A re-read input
+        compares by value once. A session's `ir` is replaced (not mutated) on
+        a swap and `live_state()` answers a fresh dict, so both are picked up
+        here.
+        """
+        return (self._current_ir(), self._current_live_state(), self._trace,
+                self._timeline, self._prev_audit, self._accepted,
+                self._accept_all, self._policy, self._mcp_scope,
+                self._rejected, self._profile)
+
+    @staticmethod
+    def _same_key(a: tuple, b: tuple) -> bool:
+        """Whether two input keys name the same sources: identity first, so
+        an unchanged container is never re-compared by value."""
+        return all(x is y or x == y for x, y in zip(a, b))
+
+    def _snapshot(self, key: tuple) -> dict:
+        if self._model is not None and self._same_key(key, self._model_key):
+            return self._model
+        model = build_model(
             self._current_ir(),
             live_state=self._current_live_state(),
             trace=self._trace, timeline=self._timeline,
@@ -759,6 +802,23 @@ class Dashboard:
             accept_all=self._accept_all, policy=self._policy,
             mcp_scope=self._mcp_scope, rejected=self._rejected,
             profile=self._profile)
+        self._model_key = key
+        self._model = model
+        return model
+
+    def snapshot(self) -> dict:
+        """The read-only model for the current sources, rebuilt only when an
+        input changed since the last call. The returned dict is shared
+        between calls while the inputs are unchanged: treat it as read-only."""
+        return self._snapshot(self._inputs_key())
 
     def render(self, *, color: bool = False) -> str:
-        return render_model(self.snapshot(), color=color)
+        """The text of the current model, repainted only when the model
+        changed; an unchanged model answers the cached frame."""
+        key = self._inputs_key()
+        cached = self._frames.get(color)
+        if cached is not None and self._same_key(key, cached[0]):
+            return cached[1]
+        text = render_model(self._snapshot(key), color=color)
+        self._frames[color] = (key, text)
+        return text
