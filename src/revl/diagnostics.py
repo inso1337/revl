@@ -192,6 +192,21 @@ OTHER_CODES = {
                "host's receipt-signing key",
     },
 
+    # ---- the compiler's verdicts about a statement
+    "DROPPED_VALUE": {
+        "category": "purity",
+        "guarantee": "every statement has an effect: a line that only computes "
+                     "a value and drops it is refused, not compiled as a no-op",
+        "meaning": "an expression statement calls a builtin method (`push`, "
+                   "`set`, `remove`, `trim`, `slice`, `to_str`...) and drops "
+                   "its result. Builtin methods return a new value and never "
+                   "change their receiver, so the line does nothing: "
+                   "`xs.push(x)` leaves `xs` as it was (issue #3448)",
+        "fix": "keep the result: `xs = xs.push(x)` on a `var`, "
+               "`m = m.set(k, v)` on a `var` map, or `let ys = xs.push(x)`; "
+               "or remove the line",
+    },
+
     # ---- the gate's verdicts about a run
     "COMPILER_FAULT": {
         "category": "gate",

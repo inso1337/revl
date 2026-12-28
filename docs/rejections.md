@@ -547,6 +547,35 @@ Fix: outside an effect form every statement is pure. Bind the value with
 refuses under the same code (`cannot reassign `n` — it is `let`
 (single-assignment)`, v2_let_reassignment.rvl).
 
+## DROPPED_VALUE: a statement that drops a builtin result
+
+A builtin method (`push`, `set`, `remove`, `trim`, `slice`, `to_str`...)
+returns a new value and never changes its receiver (docs/stdlib-2.0.md). A
+statement that calls one and drops the result does nothing, so it is refused
+(issue #3448), in a `fn` or `test` body and in a component's effect-block
+setup. A `match` or conditional expression used as a statement drops every
+arm's value the same way, a block arm's tail included (`Some(v) => {
+xs.push(v) }`), and the refusal names the arm's line. Category `purity`.
+
+```revl reject DROPPED_VALUE
+fn build() -> Int {
+  var xs: List[Int] = []
+  xs.push(1)
+  return xs.length()
+}
+```
+
+```
+`xs.push(…)` builds a new list and this line drops it: `push` does not change `xs`
+  lists are values; keep the result: `xs = xs.push(1)` (docs/stdlib-2.0.md §push)
+```
+
+Fix: keep the result. On a `var`, rebind it (`xs = xs.push(1)`, `m =
+m.set(k, v)`); otherwise bind it (`let ys = xs.push(1)`), or remove the line.
+A host handle is exempt: `m.remove(k)` on `let m = effect Map.new() undo
+m.drop()` is an effect, not a dropped value. A bare call of a user `fn` is not
+refused by this rule.
+
 ## G7: derived LIFO teardown
 
 Teardown order is compiler-derived, so it cannot be written incorrectly:
