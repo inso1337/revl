@@ -182,17 +182,17 @@ def _git(repo: Path, *args: str) -> str:
     return proc.stdout
 
 
-def _git_ok(repo: Path, *args: str) -> bool:
-    """True when git accepts the query. A presence probe, not a read."""
-    return subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True).returncode == 0
+def _git_archive(repo: Path, sha: str, side: str = "base",
+                 paths: list[str] | None = None) -> bytes:
+    """A commit's tree as a tar archive, read without touching the repository.
 
-
-def _git_archive(repo: Path, sha: str, side: str = "base") -> bytes:
-    """A commit's tree as a tar archive, read without touching the repository."""
-    proc = subprocess.run(
-        ["git", "-C", str(repo), "archive", "--format=tar", sha],
-        capture_output=True)
+    With ``paths``, the archive carries only those paths (one subprocess for
+    the whole overlay, issue #4454) instead of the whole tree.
+    """
+    cmd = ["git", "-C", str(repo), "archive", "--format=tar", sha]
+    if paths:
+        cmd += ["--", *paths]
+    proc = subprocess.run(cmd, capture_output=True)
     if proc.returncode != 0:
         detail = proc.stderr.decode("utf-8", "replace").strip().splitlines()
         raise Refused(
@@ -254,6 +254,9 @@ def _overlay_paths(repo: Path, base: str, head: str,
     Every changed test path, the node's own file, and any explicit
     ``--overlay``. Implementation files are deliberately NOT included: the
     red side must run the implementation the base ref has.
+
+    Existence in head is read with ONE `git ls-tree` over all the candidates
+    (issue #4454), not one probe subprocess per path.
     """
     changed = _git(repo, "diff", "--name-only", f"{base}...{head}").splitlines()
     changed_tests = {
@@ -261,9 +264,14 @@ def _overlay_paths(repo: Path, base: str, head: str,
     explicit = set(extra)
     for node in nodes:
         explicit.add(node.split("::", 1)[0])
+    candidates = sorted(changed_tests | explicit)
+    if not candidates:
+        return []
+    in_head = set(_git(repo, "ls-tree", "-r", "--name-only", head,
+                       "--", *candidates).splitlines())
     present = []
-    for path in sorted(changed_tests | explicit):
-        if not _git_ok(repo, "cat-file", "-e", f"{head}:{path}"):
+    for path in candidates:
+        if path not in in_head:
             if path in explicit:
                 raise Refused(
                     f"{path} is not in {head[:12]}; commit it before asking "
@@ -288,15 +296,20 @@ def _export(repo: Path, sha: str, dest: Path, side: str) -> None:
 
 
 def _overlay(repo: Path, head: str, dest: Path, paths: list[str]) -> None:
-    for path in paths:
-        blob = subprocess.run(
-            ["git", "-C", str(repo), "show", f"{head}:{path}"],
-            capture_output=True)
-        if blob.returncode != 0:
-            raise Refused(f"cannot read {path} at {head[:12]} from git")
-        target = dest / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(blob.stdout)
+    """Copy the head side of ``paths`` onto the export with ONE git archive
+    streamed into the same extraction `_export` uses (issue #4454), not one
+    `git show` subprocess per path."""
+    if not paths:
+        return
+    data = _git_archive(repo, head, "head overlay", paths)
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            if hasattr(tarfile, "data_filter"):
+                archive.extractall(dest, filter="data")
+            else:
+                archive.extractall(dest)
+    except (tarfile.TarError, OSError) as exc:
+        raise Refused(f"the head overlay cannot be unpacked: {exc}") from None
 
 
 def _stop(proc: subprocess.Popen) -> None:
