@@ -14,8 +14,9 @@ The IR is kept pickled, under a SHA-256 key over every input of the build
     `@backend file "..."` bodies and `asset "..."` files. Each target is tried
     where the compiler may resolve it: beside the naming file, under each
     `REVL_IMPORT_PATH` entry, and under the stdlib's parent;
-  * every file of the stdlib directory, read on every call, since the
-    compiler reads those from disk when it compiles;
+  * every file of the stdlib directory, since the compiler reads those from
+    disk when it compiles — re-stat'ed and re-listed on repeat calls, re-read
+    and re-hashed only when the tree changed (see `RACY_NS` below);
   * the `revl` package the process actually imports (not the tree's
     `src/revl` by name: a test process can import another one), hashed ONCE
     per process (`pin_package` runs in tests/conftest.py's pytest_configure).
@@ -37,6 +38,16 @@ covered either, and must call `compile_files` itself.
 Every call returns `pickle.loads` of the stored bytes, so a caller that
 mutates its IR changes nobody else's (about 0.1 s, against 6 s to compile).
 
+Repeat `cache_key` calls short-circuit on a stat signature (`_key_pin`): the
+inputs are re-stat'ed and the listings re-taken, not re-read and re-hashed,
+so an unchanged tree costs stats rather than reads — the walk of a large
+document's import closure is the dominant cost of a key today. The signature
+is mtime+size, so an edit that preserves both is seen only inside the racy
+window (`RACY_NS`, git's "racy clean" rule, the same defense
+`revl.mcp.live_profile` applies to the operator profile); outside it, the
+memo trusts the stat signature, the same exposure `package_drifted` already
+accepts for the package directory.
+
 The in-process copy is always on. When pytest's cache provider is enabled,
 tests/conftest.py also points `configure()` at a directory under the pytest
 cache dir, and the pickles are written there too, so the next session, or
@@ -54,11 +65,19 @@ import pickle
 import re
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 FORMAT = 1
+
+# git's "racy clean" rule: two writes inside one timestamp tick can leave
+# mtime and size unchanged, so a stat signature alone cannot see the second
+# one. A memoized key is trusted only once every input file's mtime is older
+# than RACY_NS before the read that built it — the same defense
+# `revl.mcp.live_profile` applies to the operator profile.
+RACY_NS = 2_000_000_000
 
 # The file a document names: `use "./lexer.rvl" { ... }`,
 # `ref SYM from "./host.py"`, `= @py file "./body.py"`, `asset "./a.tpl"`.
@@ -70,6 +89,9 @@ _memory: dict[str, bytes] = {}
 _cache_dir: Path | None = None
 # package dir -> {"signature": stat signature at pin, "digest": its hash}.
 _package_pin: dict[Path, dict] = {}
+# (root spelling, inputs) -> {"key", "closure", "probes", "stdlib",
+# "signature", "read_at_ns"}: the memoized key and what it was built from.
+_key_pin: dict[tuple, dict] = {}
 
 
 @dataclass(frozen=True)
@@ -99,8 +121,14 @@ def configure(cache_dir: Path | None) -> None:
     _cache_dir = Path(cache_dir) if cache_dir is not None else None
 
 
-def _import_closure(root: Path, inputs: Inputs) -> list[Path]:
-    """`root` and every file it names, transitively, sorted."""
+def _import_closure(root: Path, inputs: Inputs,
+                    probes: list[Path] | None = None) -> list[Path]:
+    """`root` and every file it names, transitively, sorted.
+
+    When `probes` is given, every base candidate the walk tested with
+    is_file() is appended to it — existing or not — so a caller can re-probe
+    them: a file that appears at a previously missing candidate joins the
+    closure and changes the key."""
     bases = [Path(e) for e in inputs.import_path] + [inputs.stdlib_dir.parent]
     seen: set[Path] = set()
     pending = [root.resolve()]
@@ -115,8 +143,12 @@ def _import_closure(root: Path, inputs: Inputs) -> list[Path]:
             continue  # stays in the key as missing
         for target in _NAMES_FILE.findall(text):
             pending.append((path.parent / target).resolve())
-            pending.extend((base / target).resolve() for base in bases
-                           if (base / target).is_file())
+            for base in bases:
+                candidate = base / target
+                if probes is not None:
+                    probes.append(candidate.resolve())
+                if candidate.is_file():
+                    pending.append(candidate.resolve())
     return sorted(seen)
 
 
@@ -180,20 +212,74 @@ def _feed(digest, label: str, path: Path) -> None:
     digest.update(b"\0")
 
 
+def _memo_hold(memo: dict, inputs: Inputs) -> bool:
+    """Whether a memoized key is still the key a fresh read would build.
+
+    The inputs are re-stat'ed and the listings re-taken, not re-read: the
+    stat signature of every file the key was built from, the stdlib tree
+    re-listed (a file added or removed changes the tuple), the backends names
+    re-globbed and the package digest. A file whose mtime sits inside the
+    racy window before the read that built the memo vetoes it — two writes in
+    one timestamp tick can leave the signature unchanged."""
+    stats = _stat_signature([*memo["closure"], *memo["probes"], *memo["stdlib"]])
+    if any(mtime is not None and mtime >= memo["read_at_ns"] - RACY_NS
+           for _, mtime, _ in stats):
+        return False
+    signature = (
+        stats,
+        tuple(_tree_files(inputs.stdlib_dir)),
+        tuple(sorted(p.stem for p in inputs.backends_python.glob("*.py"))),
+        package_digest(inputs.package_dir),
+    )
+    return signature == memo["signature"]
+
+
 def cache_key(root: str | Path, inputs: Inputs | None = None) -> str:
-    """The SHA-256 over every input that decides what `root` compiles to."""
+    """The SHA-256 over every input that decides what `root` compiles to.
+
+    Repeat calls short-circuit on a stat signature (`_key_pin`): the inputs
+    are re-stat'ed and the listings re-taken, not re-read and re-hashed, so
+    an unchanged tree costs stats rather than reads. The signature is
+    mtime+size, so an edit that preserves both is seen only inside the racy
+    window (the memo is not trusted until every input's mtime is `RACY_NS`
+    older than the read that built it); outside the window the memo trusts
+    the stat signature — the same exposure `package_drifted` accepts for the
+    package directory."""
     inputs = inputs or live_inputs()
+    memo_key = (str(root), inputs)
+    memo = _key_pin.get(memo_key)
+    if memo is not None and _memo_hold(memo, inputs):
+        return memo["key"]
+    probes: list[Path] = []
+    closure = _import_closure(Path(root), inputs, probes)
+    probes = sorted(set(probes))
+    stdlib = _tree_files(inputs.stdlib_dir)
     digest = hashlib.sha256()
     digest.update(f"format {FORMAT}\0python {sys.version}\0root {root}\0".encode())
     digest.update(f"import path {inputs.import_path!r}\0".encode())
-    for path in _import_closure(Path(root), inputs):
+    for path in closure:
         _feed(digest, "doc", path)
-    for path in _tree_files(inputs.stdlib_dir):
+    for path in stdlib:
         _feed(digest, "stdlib", path)
     digest.update(f"revl {package_digest(inputs.package_dir)}\0".encode())
     names = sorted(p.stem for p in inputs.backends_python.glob("*.py"))
     digest.update(f"backends/python {names!r}\0".encode())
-    return digest.hexdigest()
+    key = digest.hexdigest()
+    stats = _stat_signature([*closure, *probes, *stdlib])
+    _key_pin[memo_key] = {
+        "key": key,
+        "closure": closure,
+        "probes": probes,
+        "stdlib": stdlib,
+        "signature": (
+            stats,
+            tuple(stdlib),
+            tuple(names),
+            package_digest(inputs.package_dir),
+        ),
+        "read_at_ns": time.time_ns(),
+    }
+    return key
 
 
 def _read(path: Path, key: str) -> tuple[bytes, dict] | None:
