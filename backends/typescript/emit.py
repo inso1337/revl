@@ -1929,6 +1929,26 @@ def _asi_safe(rendered: str) -> str:
     return rendered
 
 
+def _coalescable_bracket(step: dict) -> bool:
+    """Whether a provide-method `effect`'s `undo` is an ABSOLUTE table inverse on
+    a literal or named key (issue #3304, `Frame.adoptBracket`): `remove` after
+    `insert`, or the #1980 `match prev` restore. Both set the key to a value
+    fixed when the bracket registered, so a frame's older record for the key
+    does the newer one's work. The #2640 computed list-append inverse is `table`
+    too but drops one item from the list it reads at undo time, so it is
+    relative and never coalesced; so is a key the undo would evaluate again (a
+    call). Mirrors backends/python/emit.py `_coalescable_bracket`."""
+    if step.get("inverse") != "table":
+        return False
+    acquire, undo = step.get("acquire") or {}, step.get("undo") or {}
+    key = (acquire.get("args") or [None])[0]
+    if not (isinstance(key, dict) and key.get("kind") in ("lit", "name")):
+        return False
+    if undo.get("kind") == "call":
+        return undo.get("method") == "remove"
+    return undo.get("kind") == "match"
+
+
 def _balanced(text: str) -> bool:
     depth = 0
     for ch in text:
@@ -2005,7 +2025,16 @@ def _method_body(steps: list, ctx: "_Ctx", indent: str,
                 lines.append(f"{indent}let {bind}: any")
             acquire = _expr(step["acquire"], ctx)
             undo = _expr(step["undo"], ctx)
-            lines.append(f"{indent}ctx.effect(() => {{")
+            # issue #3304: the record is registered through the frame, which
+            # coalesces an absolute table inverse with the frame's older record
+            # for the same key (`Frame.adoptBracket`, py's `adopt_bracket`) and
+            # ends that run at any other record (`Frame.adopt`)
+            adopt = None
+            if frame_var is not None:
+                adopt = ("adoptBracket" if kind == "effect" and _coalescable_bracket(step)
+                         else "adopt")
+            opener = f"{frame_var}.{adopt}(ctx.effect(" if adopt else "ctx.effect("
+            lines.append(f"{indent}{opener}() => {{")
             # issue #2009: arm the host-map write journal immediately before the
             # bracket's forward write — the method-body analog of py's
             # `_revl_frame._journal_begin()` at backends/python/emit.py:3103.
@@ -2030,7 +2059,7 @@ def _method_body(steps: list, ctx: "_Ctx", indent: str,
                 lines.append(f"{indent}  return {bind} ? {inverse} : () => {{}}")
             else:
                 lines.append(f"{indent}  return {inverse}")
-            lines.append(f"{indent}}})")
+            lines.append(f"{indent}}}{'))' if adopt else ')'}")
         elif kind == "emit":
             # item 247 (method-body compensate remainder): a method-body
             # compensation is a first-class COMPENSATION on the component's

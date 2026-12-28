@@ -32,11 +32,11 @@ export const Cache = {
           return m.get(k)
         },
         put(k: string, v: string) {
-          ctx.effect(() => {
+          $revl_frame.adoptBracket(ctx.effect(() => {
             $revl_frame.journalBegin()
             m.insert(k, v)
             return $revl_frame.guard(() => m.remove(k))
-          })
+          }))
         },
         version() {
           return 1n
@@ -63,11 +63,11 @@ export const CacheV2 = {
           return m.get(k)
         },
         put(k: string, v: string) {
-          ctx.effect(() => {
+          $revl_frame.adoptBracket(ctx.effect(() => {
             $revl_frame.journalBegin()
             m.insert(k, v)
             return $revl_frame.guard(() => m.remove(k))
-          })
+          }))
         },
         version() {
           return 2n

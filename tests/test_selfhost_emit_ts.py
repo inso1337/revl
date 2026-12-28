@@ -224,6 +224,7 @@ CORPUS = [
     "cas_runtime.rvl",
     "../emit_go_corpus/variants.rvl",
     "../emit_py_corpus/services_method_effects.rvl",
+    "../emit_py_corpus/method_effect_coalesce.rvl",  # issue #3304: `adoptBracket` for an absolute table inverse, `adopt` for a computed key
     # GHSA-mrqv-535q-jw3x A4 — a `config` field whose name is a JS reserved word
     # (`static`, `delete`) keys the spec, the `<Comp>Config` interface, and the
     # `config.<field>` read through the SAME raw key (quoted / bracket form), so

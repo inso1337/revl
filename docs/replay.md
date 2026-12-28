@@ -212,6 +212,31 @@ afterwards, and the session says so rather than pretending
 
 With recording off, nothing in this document is in the path at all.
 
+### 4.6 How many undo records a long-running component holds
+
+A provide method that writes a host `Map` through `effect m.insert(k, v) undo
+...` registers one undo record per call, held until its frame is disposed
+(commit, abort, unload or swap). A component called every frame would
+therefore grow without bound. The python and typescript tiers keep **one record
+per distinct key per frame** for the writes that can be coalesced: a bracket
+whose `undo` is an absolute table inverse on a literal or named key
+(`insert -> remove`, or the restore `match prev { Some(v) => m.insert(k, v),
+None => m.remove(k) }`), when the frame already holds such a record for that
+key. Inverses replay last-in-first-out, so the oldest record alone puts the key
+back to the value it held before the frame's first write, which is also the
+value the `NotReversed` check compares against. The newer record is released
+without running.
+
+Not coalesced, and so still one record per call: a computed key, a computed
+inverse (the list-append form), an `asserted` or declared inverse, a method
+`let-effect` (which is also how `insert_if_absent` is written), a forward write
+that touches more than one key, and any record registered between two
+coalescible ones. A recorded timeline (section 5) keeps its own per-step list
+and is not bounded by this; on the python tier no record is coalesced while a
+timeline is recorded. Releasing a record means one undo runs where several
+would have, so a map closed before its frame is disposed logs one failure per
+key instead of one per call; the world and the residue are the same.
+
 ## 5. How the recording is obtained
 
 **Emitted output is not changed.** The golden files and the cross-tier emit

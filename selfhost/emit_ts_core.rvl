@@ -2226,6 +2226,20 @@ fn pinned_arrow(step: Any, slot: Str, arrow: Str, module: Map[Str, Str]) -> Str 
   return `((${bound.join(", ")}) => ${arrow})(${args.join(", ")})`
 }
 
+// issue #3304: whether a provide-method `effect`'s `undo` is an ABSOLUTE table
+// inverse on a literal or named key (`remove`, or the #1980 `match` restore),
+// which `Frame.adoptBracket` may coalesce. The #2640 computed append (`if`) is
+// relative and never is. Mirrors the reference's `_coalescable_bracket`.
+fn ts_coalescable_bracket(step: Any) -> Bool {
+  if (value_str(value_field(step, "inverse")) != "table") { return false }
+  // a `table` step is a host write, so its acquire always carries the key
+  let key = node_kind(value_list(value_field(value_field(step, "acquire"), "args"))[0])
+  if (key != "lit" && key != "name") { return false }
+  let inv = value_field(step, "undo")
+  if (node_kind(inv) == "call") { return value_str(value_field(inv, "method")) == "remove" }
+  return node_kind(inv) == "match"
+}
+
 // `_method_body`: steps inside a provide-method body. An `async` provide method
 // (services 2.0 §5) renders its body with `in_async` set (via `acx`), so the
 // item-141 await-seed fires on a req-keyed async-op call, and an explicit
@@ -2282,7 +2296,15 @@ pub fn method_body(steps: List[Any], level: Int, counter: Int, acx: ACx, frame_v
             let ar = ts_expr(value_field(step, "acquire"), c, acx)
             let ur = ts_expr(value_field(step, "undo"), ar.counter, acx)
             c = ur.counter
-            out = out.push(`${pad}ctx.effect(() => {`)
+            // issue #3304: registered through the frame, which coalesces an
+            // absolute table inverse with its older record for the same key
+            // (`adoptBracket`) and ends that run at any other record (`adopt`)
+            var adopt = ""
+            if (frame_var != "") {
+              adopt = (kind == "effect" && ts_coalescable_bracket(step)) ? "adoptBracket" : "adopt"
+            }
+            let opener = adopt == "" ? "ctx.effect(" : `${frame_var}.${adopt}(ctx.effect(`
+            out = out.push(`${pad}${opener}() => {`)
             // issue #2009: arm the host-map write journal immediately before
             // the bracket's forward write — the method-body analog of py's
             // `_revl_frame._journal_begin()`. The journal closes where the
@@ -2301,7 +2323,7 @@ pub fn method_body(steps: List[Any], level: Int, counter: Int, acx: ACx, frame_v
               inverse = `${bind} ? ${inverse} : () => {}`
             }
             out = out.push(`${pad}  return ${inverse}`)
-            out = out.push(`${pad}})`)
+            out = out.push(adopt == "" ? `${pad}})` : `${pad}}))`)
           } else {
             if (kind == "emit") {
               let er = emit_compensated(step, level, c, acx, `${provide_name}.${method_name}`, provide_name, `${frame_var}.compensationMethod`, in_method)
