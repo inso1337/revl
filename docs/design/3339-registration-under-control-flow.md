@@ -7,7 +7,7 @@ which the issue #548 control-flow slice left "to its own note") · **Issue:**
 (`docs/design/379-break-continue.md`, the frame-neutrality theorem),
 `docs/design/teardown-contract.md` (the one LIFO stack), 243 (Ok-conditional
 registration), 397 (result-guarded undo), #3304 (per-call record growth),
-#3340 (the looped `emit` rule, open, not decided here).
+#3340 (the looped `emit` rule, decided: §4 Slice 3).
 
 ## The problem, as the compiler states it
 
@@ -350,15 +350,20 @@ interaction with #3340 below.
 (`src/revl/lower.py:15718-15728`, "a CONDITIONAL one needs the teardown
 contract amended") and any `emit` in a method loop (`:15708-15716`). #3340
 shows the loop refusal follows the statement spelling only: `let r = emit ext(i)`
-in a `while` compiles and registers one compensation per iteration. The owner
-asked #3340 to state which way the rule goes before any code. This note states
-only how the two meet, and decides neither:
+in a `while` compiles and registers one compensation per iteration. #3340
+decided it: a bare crossing may be looped in both spellings, and a registering
+crossing (a site `compensate`, or a callee extern that declares one) is refused
+in both spellings, until slice 3 lands. The reason is that a loop changes nothing about what a
+bare crossing leaves on the frame, while a registering one would register once
+per iteration, which is exactly what Decisions 1.1 to 1.3 have not yet been
+written into the contract for. A module fn loop that calls such an extern is
+refused at the fn (it has no frame, so the compensation would be dropped once
+per iteration). Slice 3 lifts that refusal together with the `if` one.
+The two options this note left open were:
 
-- If #3340 lands "every looped `emit` is refused", slice 2 admits brackets in
-  loops and keeps every `emit` kind out of them, in both spellings; a
-  compensation under `if` (not a loop) is still open and is this slice's whole
-  content.
-- If #3340 lands "a bare crossing may be looped in both forms", a compensated
+- (Not taken.) "Every looped `emit` is refused": slice 2 would admit brackets
+  in loops and keep every `emit` kind out of them, in both spellings.
+- (Taken.) "A bare crossing may be looped in both forms": a compensated
   crossing in a loop is exactly a registration per iteration and falls under
   Decisions 1.1 to 1.3 here: one compensation entry per executed iteration,
   Phase 2 LIFO on abort, discharged on commit, no iteration scope. Slice 3
