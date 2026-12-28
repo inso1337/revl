@@ -245,3 +245,90 @@ def test_unsigned_offer_is_never_matched():
     record["signature"] = "deadbeef"
     eligible, reason = offer_eligible(record, slot(), KEY)
     assert not eligible and "signature" in reason
+
+
+# ------------------------------------------------- admissible set over a roster
+
+ROSTER_KEYS = {"far": b"far-key", "low": b"low-key", "good": b"good-key",
+               "narrow": b"narrow-key", "short": b"short-key"}
+ROSTER = ("far", "low", "good", "narrow", "short")
+
+
+def roster_slot():
+    return slot(trust_floor="attested", regions=["us-east"],
+                need=ResourceNeed(max_time_s=60.0))
+
+
+def roster_offers():
+    """Five members, each failing exactly one filter but `good`."""
+    def signed(peer_id, **facets):
+        facets.setdefault("trust", "attested")
+        return sign_offer(make_offer(peer_id=peer_id, **facets),
+                          ROSTER_KEYS[peer_id])
+    return {
+        "far": signed("far", region="eu-west"),
+        "low": signed("low", trust="verified"),
+        "good": signed("good"),
+        "narrow": signed("narrow", ceiling=("net.fetch",)),
+        "short": signed("short", max_time_s=10.0),
+    }
+
+
+def test_admissible_set_keeps_exactly_the_member_every_filter_admits():
+    from revl.peer_offer import admissible_set
+    verdicts = admissible_set(ROSTER, roster_offers(), roster_slot(), ROSTER_KEYS)
+    assert [v.peer_id for v in verdicts] == list(ROSTER)
+    kept = [v.peer_id for v in verdicts if v.admissible]
+    assert kept == ["good"]
+    reasons = {v.peer_id: v.reason for v in verdicts}
+    assert "region" in reasons["far"]
+    assert "below the slot floor" in reasons["low"]
+    assert "ceiling" in reasons["narrow"]
+    assert "resource offer" in reasons["short"]
+    assert reasons["good"].startswith("eligible")
+
+
+def test_admissible_set_is_deterministic():
+    from revl.peer_offer import admissible_set
+    first = admissible_set(ROSTER, roster_offers(), roster_slot(), ROSTER_KEYS)
+    again = admissible_set(ROSTER, roster_offers(), roster_slot(), ROSTER_KEYS)
+    assert first == again
+
+
+def test_admissible_set_never_admits_an_offer_from_outside_the_roster():
+    from revl.peer_offer import admissible_set
+    offers = roster_offers()
+    keys = dict(ROSTER_KEYS, stranger=b"stranger-key")
+    offers["stranger"] = sign_offer(
+        make_offer(peer_id="stranger", trust="attested"), keys["stranger"])
+    verdicts = admissible_set(ROSTER, offers, roster_slot(), keys)
+    stranger = [v for v in verdicts if v.peer_id == "stranger"]
+    assert len(stranger) == 1 and not stranger[0].admissible
+    assert "not a roster member" in stranger[0].reason
+    assert [v.peer_id for v in verdicts if v.admissible] == ["good"]
+
+
+def test_admissible_set_drops_a_member_with_no_offer_or_a_borrowed_one():
+    from revl.peer_offer import admissible_set
+    offers = roster_offers()
+    del offers["good"]
+    offers["far"] = sign_offer(make_offer(peer_id="other", trust="attested"),
+                               ROSTER_KEYS["far"])
+    verdicts = {v.peer_id: v for v in
+                admissible_set(ROSTER, offers, roster_slot(), ROSTER_KEYS)}
+    assert not verdicts["good"].admissible
+    assert "no signed offer" in verdicts["good"].reason
+    assert not verdicts["far"].admissible
+    assert "names peer" in verdicts["far"].reason
+
+
+def test_a_ranker_cannot_pick_a_member_that_is_not_admissible():
+    from revl.peer_offer import confirm_ranked
+    for pick in ("far", "low", "narrow", "short", "stranger"):
+        chosen, reason = confirm_ranked(pick, ROSTER, roster_offers(),
+                                        roster_slot(), ROSTER_KEYS)
+        assert chosen is None, pick
+        assert "refused" in reason
+    chosen, reason = confirm_ranked("good", ROSTER, roster_offers(),
+                                    roster_slot(), ROSTER_KEYS)
+    assert chosen == "good", reason

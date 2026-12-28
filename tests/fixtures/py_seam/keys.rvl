@@ -1,0 +1,147 @@
+// Redaction covers typed map keys: a key of a declared `Secret` Map is hidden in
+// every text, for each key type, in a nested Map and in a record field, whether
+// it came as an argument or in a reply. A `//!` line is a text that no output and
+// no log of the run holds. Run by tests/test_placement_async_forward.py.
+//=py ops.send_int(3) => ERROR RuntimeError: LookupError: no row in {<redacted:secret>: 'v'} {'rows': {1: 'v', <redacted:secret>: 'v'}, 'deep': {'<redacted:secret>': {<redacted:secret>: 'v'}}}
+//=py ops.fetch_int(3) => ERROR LookupError: no row in {'rows': {1: 'v', <redacted:secret>: 'v'}, 'deep': {'<redacted:secret>': {<redacted:secret>: 'v'}}}
+//! 4111111112|4111111113|4111111114
+//=py ops.send_int32(3) => ERROR RuntimeError: LookupError: no row in {<redacted:secret>: 'v'} {'rows': {<redacted:secret>: 'v'}, 'deep': {'<redacted:secret>': {<redacted:secret>: 'v'}}}
+//=py ops.fetch_int32(3) => ERROR LookupError: no row in {'rows': {<redacted:secret>: 'v'}, 'deep': {'<redacted:secret>': {<redacted:secret>: 'v'}}}
+//! 1987654321|1987654322|1987654323
+//=py ops.send_float(3) => ERROR RuntimeError: LookupError: no row in {<redacted:secret>: 'v'} {'rows': {<redacted:secret>: 'v'}, 'deep': {'<redacted:secret>': {<redacted:secret>: 'v'}}}
+//=py ops.fetch_float(3) => ERROR LookupError: no row in {'rows': {<redacted:secret>: 'v'}, 'deep': {'<redacted:secret>': {<redacted:secret>: 'v'}}}
+//! 4.5e[+]30|41111.625|1987650.0
+//=py ops.send_bool(3) => ERROR RuntimeError: LookupError: no row in {True: 'v'} {'rows': {False: 'v'}, 'deep': {'<redacted:secret>': {True: 'v'}}}
+//=py ops.fetch_bool(3) => ERROR LookupError: no row in {'rows': {False: 'v'}, 'deep': {'<redacted:secret>': {True: 'v'}}}
+type Row_int = { rows: Map[Int, Str], deep: Map[Str, Map[Int, Str]] }
+extern emission[vault.mint] fn keys_int() -> Secret[Map[Int, Str]] = @py { return {4111111112: "v"} }
+extern emission[vault.mint] fn row_int() -> Secret[Row_int] = @py {
+  return {"rows": {1: "v", 4111111113: "v"}, "deep": {"outer": {4111111114: "v"}}}
+}
+extern emission[open.read] fn read_int() -> Row_int = @py {
+  return {"rows": {1: "v", 4111111113: "v"}, "deep": {"outer": {4111111114: "v"}}}
+}
+extern emission[db.write] fn find_int(m: Secret[Map[Int, Str]], r: Secret[Row_int]) -> Int = @py {
+  raise LookupError(f"no row in {m} {r}")
+}
+extern emission[open.show] fn look_int(r: Row_int) -> Int = @py { raise LookupError(f"no row in {r}") }
+type Row_int32 = { rows: Map[Int32, Str], deep: Map[Str, Map[Int32, Str]] }
+extern emission[vault.mint] fn keys_int32() -> Secret[Map[Int32, Str]] = @py { return {1987654321: "v"} }
+extern emission[vault.mint] fn row_int32() -> Secret[Row_int32] = @py {
+  return {"rows": {1987654322: "v"}, "deep": {"outer": {1987654323: "v"}}}
+}
+extern emission[open.read] fn read_int32() -> Row_int32 = @py {
+  return {"rows": {1987654322: "v"}, "deep": {"outer": {1987654323: "v"}}}
+}
+extern emission[db.write] fn find_int32(m: Secret[Map[Int32, Str]], r: Secret[Row_int32]) -> Int = @py {
+  raise LookupError(f"no row in {m} {r}")
+}
+extern emission[open.show] fn look_int32(r: Row_int32) -> Int = @py { raise LookupError(f"no row in {r}") }
+type Row_float = { rows: Map[Float, Str], deep: Map[Str, Map[Float, Str]] }
+extern emission[vault.mint] fn keys_float() -> Secret[Map[Float, Str]] = @py { return {4.5e+30: "v"} }
+extern emission[vault.mint] fn row_float() -> Secret[Row_float] = @py {
+  return {"rows": {41111.625: "v"}, "deep": {"outer": {1987650.0: "v"}}}
+}
+extern emission[open.read] fn read_float() -> Row_float = @py {
+  return {"rows": {41111.625: "v"}, "deep": {"outer": {1987650.0: "v"}}}
+}
+extern emission[db.write] fn find_float(m: Secret[Map[Float, Str]], r: Secret[Row_float]) -> Int = @py {
+  raise LookupError(f"no row in {m} {r}")
+}
+extern emission[open.show] fn look_float(r: Row_float) -> Int = @py { raise LookupError(f"no row in {r}") }
+type Row_bool = { rows: Map[Bool, Str], deep: Map[Str, Map[Bool, Str]] }
+extern emission[vault.mint] fn keys_bool() -> Secret[Map[Bool, Str]] = @py { return {True: "v"} }
+extern emission[vault.mint] fn row_bool() -> Secret[Row_bool] = @py {
+  return {"rows": {False: "v"}, "deep": {"outer": {True: "v"}}}
+}
+extern emission[open.read] fn read_bool() -> Row_bool = @py {
+  return {"rows": {False: "v"}, "deep": {"outer": {True: "v"}}}
+}
+extern emission[db.write] fn find_bool(m: Secret[Map[Bool, Str]], r: Secret[Row_bool]) -> Int = @py {
+  raise LookupError(f"no row in {m} {r}")
+}
+extern emission[open.show] fn look_bool(r: Row_bool) -> Int = @py { raise LookupError(f"no row in {r}") }
+service S {
+  emission[db.write, open.read] fn put_int(m: Secret[Map[Int, Str]], r: Secret[Row_int]) -> Int
+  emission[db.write, open.read] fn get_int(k: Int) -> Row_int
+  emission[db.write, open.read] fn put_int32(m: Secret[Map[Int32, Str]], r: Secret[Row_int32]) -> Int
+  emission[db.write, open.read] fn get_int32(k: Int) -> Row_int32
+  emission[db.write, open.read] fn put_float(m: Secret[Map[Float, Str]], r: Secret[Row_float]) -> Int
+  emission[db.write, open.read] fn get_float(k: Int) -> Row_float
+  emission[db.write, open.read] fn put_bool(m: Secret[Map[Bool, Str]], r: Secret[Row_bool]) -> Int
+  emission[db.write, open.read] fn get_bool(k: Int) -> Row_bool
+}
+service Ops {
+  emission[s, vault.mint, open.show] fn send_int(k: Int) -> Int
+  emission[s, vault.mint, open.show] fn fetch_int(k: Int) -> Int
+  emission[s, vault.mint, open.show] fn send_int32(k: Int) -> Int
+  emission[s, vault.mint, open.show] fn fetch_int32(k: Int) -> Int
+  emission[s, vault.mint, open.show] fn send_float(k: Int) -> Int
+  emission[s, vault.mint, open.show] fn fetch_float(k: Int) -> Int
+  emission[s, vault.mint, open.show] fn send_bool(k: Int) -> Int
+  emission[s, vault.mint, open.show] fn fetch_bool(k: Int) -> Int
+}
+component P provides s: S {
+  provide s {
+    fn put_int(m, r) { emit find_int(m, r) return 1 }
+    fn get_int(k) { let got = emit read_int() return got }
+    fn put_int32(m, r) { emit find_int32(m, r) return 1 }
+    fn get_int32(k) { let got = emit read_int32() return got }
+    fn put_float(m, r) { emit find_float(m, r) return 1 }
+    fn get_float(k) { let got = emit read_float() return got }
+    fn put_bool(m, r) { emit find_bool(m, r) return 1 }
+    fn get_bool(k) { let got = emit read_bool() return got }
+  }
+}
+component C requires s: S provides ops: Ops {
+  provide ops {
+    fn send_int(k) {
+      let m = emit keys_int()
+      let r = emit row_int()
+      emit s.put_int(m, r)
+      return 1
+    }
+    fn fetch_int(k) {
+      let own = emit row_int()
+      let got = emit s.get_int(k)
+      emit look_int(got)
+      return 1
+    }
+    fn send_int32(k) {
+      let m = emit keys_int32()
+      let r = emit row_int32()
+      emit s.put_int32(m, r)
+      return 1
+    }
+    fn fetch_int32(k) {
+      let own = emit row_int32()
+      let got = emit s.get_int32(k)
+      emit look_int32(got)
+      return 1
+    }
+    fn send_float(k) {
+      let m = emit keys_float()
+      let r = emit row_float()
+      emit s.put_float(m, r)
+      return 1
+    }
+    fn fetch_float(k) {
+      let own = emit row_float()
+      let got = emit s.get_float(k)
+      emit look_float(got)
+      return 1
+    }
+    fn send_bool(k) {
+      let m = emit keys_bool()
+      let r = emit row_bool()
+      emit s.put_bool(m, r)
+      return 1
+    }
+    fn fetch_bool(k) {
+      let own = emit row_bool()
+      let got = emit s.get_bool(k)
+      emit look_bool(got)
+      return 1
+    }
+  }
+}

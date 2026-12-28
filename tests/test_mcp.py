@@ -317,7 +317,7 @@ def test_check_returns_a_structured_diagnostic():
 service D { fn q(sql: Str) -> Int }
 component P requires db: D {
   let r = effect db.q(42) undo db.q("x")
-}"""})
+}""", "profile": "full"})
     assert payload["ok"] is False
     diagnostic = payload["diagnostics"][0]
     assert diagnostic["code"] == "T1"

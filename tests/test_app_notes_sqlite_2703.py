@@ -59,7 +59,7 @@ PRIVATE_DRIVERS = [(PRIVATE, "OwnedMemoryStore"), (PRIVATE_SQLITE, "OwnedSqliteS
 
 PUBLIC_SHARED = ("type Note    =", "type NewNote =", "service NoteStore {",
                  "fn take(", "service NotesApi {", "component NotesHttp ")
-PRIVATE_SHARED = ("type OwnedNote =", "extern pure fn subject_of(",
+PRIVATE_SHARED = ("type OwnedNote =",
                   "service OwnedNoteStore {", "fn visible(", "fn owned_by(",
                   "service PrivateNotesApi {", "component PrivateNotesHttp ")
 
@@ -171,7 +171,7 @@ def test_the_writes_revl_admits_as_acquire_are_declared_acquire():
             # stdlib/http.rvl's empty Bytes, six-tier and pure (#3540)
             "empty_body": "pure"},
         PRIVATE_SQLITE: {
-            "subject_of": "pure", "sq_open": "acquire", "sq_close": "acquire",
+            "host_subject": "pure", "sq_open": "acquire", "sq_close": "acquire",
             "settled": "pure", "sq_get": "pure", "sq_owned_by": "pure",
             "sq_insert": "acquire", "sq_remove": "acquire",
             "host_validate": "pure", "empty_body": "pure"},
@@ -212,8 +212,10 @@ lifecycle test "an aborted create leaves no row in the file" {
 '''),
     "private": (PRIVATE_SQLITE, "owned_notes", '''
 lifecycle test "the seeded rows leave the file on teardown" {
+  load AuthProvider
   load OwnedSqliteStore
   unload OwnedSqliteStore
+  unload AuthProvider
   assert no_residue
 }
 '''),
@@ -472,8 +474,10 @@ def _revl_test(roots: list) -> subprocess.CompletedProcess:
         "get of an absent id is a typed 404 ApiError",
         "list returns created rows and a reloaded store is empty",
         "an aborted create reverts residue-free on the sqlite driver"]),
-    (PRIVATE_SQLITE, ["the seeded sqlite store reverts residue-free"]),
-], ids=["public", "private"])
+    # private_notes_sqlite.rvl carries no in-file lifecycle test: its store
+    # requires `auth`, whose provider lives in stdlib/auth.rvl, so its seeded
+    # teardown is asserted by test_the_undo_deletes_the_rows_the_driver_wrote.
+], ids=["public"])
 def test_the_sqlite_lifecycle_tests_pass(app, passes):
     result = _revl_test(_roots(app))
     assert result.returncode == 0, result.stdout + result.stderr

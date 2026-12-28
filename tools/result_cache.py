@@ -33,6 +33,12 @@ checkout with a pytest config or conftest above --root is not cacheable at all:
 pytest can load that file and it is outside the checkout's key, so the tool
 reruns rather than guess.
 
+REPORTING. Every run ends with a counts line (`reused= executed= uncacheable=
+wrote=`) and a timing line, `wall=<seconds>s saved=<seconds>s`: this run's own
+wall time and the summed recorded duration of the green entries it reused (the
+pytest run that wrote each entry), so `wall` plus `saved` estimates what the
+same selection costs without the cache.
+
 SCOPE. This slice is a standalone tool. `tools/pre_merge.sh --affected` still
 calls pytest directly; wiring the cache into that gate would also have to carry
 its receipt and shard behaviour, so it is left alone here. To drive this tool
@@ -331,6 +337,19 @@ def load_green(cache_dir: Path, key: CacheKey) -> bool:
             and data.get("key") == key.material)
 
 
+def green_seconds(cache_dir: Path, key: CacheKey) -> float:
+    """The recorded duration of a green entry, or 0.0 when it has none."""
+    try:
+        data = json.loads(
+            _entry_path(cache_dir, key.digest).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0.0
+    seconds = data.get("duration_seconds") if isinstance(data, dict) else None
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        return 0.0
+    return max(float(seconds), 0.0)
+
+
 def write_green(cache_dir: Path, key: CacheKey, seconds: float) -> None:
     cache_dir.mkdir(parents=True, exist_ok=True)
     data = {
@@ -464,12 +483,23 @@ def _junit_outcomes(xml_path: Path, root: Path) -> dict[str, dict[str, int]]:
     return outcomes
 
 
-def _summary(reused: int, executed: int, uncacheable: int, wrote: int) -> None:
+def _summary(timing: tuple[float, float], reused: int, executed: int,
+             uncacheable: int, wrote: int) -> None:
+    """The counts line, then this run's wall time and what reuse saved.
+
+    `timing` is (the monotonic start of the run, the summed recorded duration
+    of the reused green entries). `saved` is what those entries cost when they
+    last ran, so `wall` plus `saved` estimates the uncached run's wall time.
+    """
+    started, saved = timing
+    wall = time.monotonic() - started
     print(f"{EMPTY} reused={reused} executed={executed} "
           f"uncacheable={uncacheable} wrote={wrote}")
+    print(f"{EMPTY} wall={wall:.3f}s saved={saved:.3f}s")
 
 
 def run(selection: list[str], root: Path, cache_dir: Path) -> int:
+    run_started = time.monotonic()
     tokens = expand_selection(selection)
     if not tokens:
         print(f"{EMPTY} FAIL no test targets in the selection")
@@ -498,6 +528,8 @@ def run(selection: list[str], root: Path, cache_dir: Path) -> int:
         else:
             execute.append(plan)
     uncacheable = [plan for plan in execute if plan.key is None]
+    timing = (run_started,
+              sum(green_seconds(cache_dir, plan.key) for plan in reused))
 
     print(f"{EMPTY} root={root} cache={cache_dir}")
     for plan in reused:
@@ -509,7 +541,7 @@ def run(selection: list[str], root: Path, cache_dir: Path) -> int:
             print(f"{EMPTY} execute {plan.raw} ({plan.note})")
 
     if not execute:
-        _summary(len(reused), 0, 0, 0)
+        _summary(timing, len(reused), 0, 0, 0)
         print(f"{EMPTY} executed nothing; {len(reused)} green entr"
               f"{'y' if len(reused) == 1 else 'ies'} reused")
         return 0
@@ -541,14 +573,14 @@ def run(selection: list[str], root: Path, cache_dir: Path) -> int:
         for plan in execute:
             if plan.key is not None:
                 remove_entry(cache_dir, plan.key)
-        _summary(len(reused), len(execute), len(uncacheable), 0)
+        _summary(timing, len(reused), len(execute), len(uncacheable), 0)
         return proc.returncode or 1
 
     passed = sum(counts["passed"] for counts in outcomes.values())
     if passed == 0:
         print(f"{EMPTY} FAIL no test passed; a green entry needs an executed, "
               "passing test")
-        _summary(len(reused), len(execute), len(uncacheable), 0)
+        _summary(timing, len(reused), len(execute), len(uncacheable), 0)
         return 1
 
     wrote = 0
@@ -567,7 +599,7 @@ def run(selection: list[str], root: Path, cache_dir: Path) -> int:
         write_green(cache_dir, plan.key, elapsed)
         wrote += 1
 
-    _summary(len(reused), len(execute), len(uncacheable), wrote)
+    _summary(timing, len(reused), len(execute), len(uncacheable), wrote)
     return 0
 
 

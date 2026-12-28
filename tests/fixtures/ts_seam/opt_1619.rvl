@@ -1,0 +1,48 @@
+// A None crosses into the ts tier as None: in a reply, an argument and a record
+// field (issue #1619). The wire carries it as `null`; a ts component read that as
+// `Some(null)`. Run by tests/test_ts_seam_variant_args_4200.py.
+//=py,ts ops.look('a') => some:A
+//=py,ts ops.look('z') => none
+//=py,ts ops.lookbox('a') => some:A
+//=py,ts ops.lookbox('z') => none
+//=py,ts ops.sendnone('z') => none
+//=py,ts ops.sendbox('z') => none
+//=py ops.look('a') => some:A
+//=py ops.look('z') => none
+//=py ops.lookbox('a') => some:A
+//=py ops.lookbox('z') => none
+//=py ops.sendnone('z') => none
+//=py ops.sendbox('z') => none
+type Box = { name: Opt[Str] }
+service S {
+  fn find(k: Str) -> Opt[Str]
+  fn echo(o: Opt[Str]) -> Str
+  fn box(k: Str) -> Box
+  fn boxname(b: Box) -> Str
+}
+component P provides s: S {
+  provide s {
+    fn find(k) {
+      if (k == "a") { return Some("A") } else { return None }
+    }
+    fn echo(o) { return match o { Some(v) => "some:" + v, None => "none" } }
+    fn box(k) {
+      if (k == "a") { return { name: Some("A") } } else { return { name: None } }
+    }
+    fn boxname(b) { return match b.name { Some(v) => "some:" + v, None => "none" } }
+  }
+}
+service Ops {
+  fn look(k: Str) -> Str
+  fn lookbox(k: Str) -> Str
+  fn sendnone(k: Str) -> Str
+  fn sendbox(k: Str) -> Str
+}
+component C requires s: S provides ops: Ops {
+  provide ops {
+    fn look(k) { return match s.find(k) { Some(v) => "some:" + v, None => "none" } }
+    fn lookbox(k) { return match s.box(k).name { Some(v) => "some:" + v, None => "none" } }
+    fn sendnone(k) { return s.echo(None) }
+    fn sendbox(k) { return s.boxname({ name: None }) }
+  }
+}

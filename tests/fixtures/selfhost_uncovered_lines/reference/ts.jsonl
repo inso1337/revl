@@ -2,6 +2,24 @@
 
 ["function", "activation-dispatcher-residuals-component-step-enters-witnes", "_component_step", 13, 13]
 
+["reason", "async-parallel-fan-out-item-259-ts", "Async parallel fan-out on the ts tier (item 259 slice 3), the ts twin of the py ledger's async-parallel-planner-boundary entry: `_ts_parallel_step_groups` reads the revl.parallel plan (its fail-soft import and plan-failure arms included), `_ts_parallel_leaders` keeps only contiguous multi-member groups, `_ts_call_idempotent` and `_ts_group_eligible` admit only awaited, idempotent req/extern emissions whose compensation is idempotent-or-absent and that carry no approval, `_emit_parallel_group` renders the revlParallel fire-then-join, `_component_body` dispatches a group leader to it, and `_uses_parallel` / `_parallel_imports` add the fan-out runtime imports. selfhost/emit_ts.rvl emits every group sequentially, as selfhost/emit_py.rvl does, so no corpus document can agree byte for byte with a fanned-out module; a corpus document whose group does not pass the gate already runs the sequential path. The input family is backends/typescript/test_parallel_259_ts.py, which asserts the emitted shape and runs it under node."]
+
+["function", "async-parallel-fan-out-item-259-ts", "_component_body", 2, 2]
+
+["function", "async-parallel-fan-out-item-259-ts", "_emit_parallel_group", 18, 18]
+
+["function", "async-parallel-fan-out-item-259-ts", "_parallel_imports", 2, 2]
+
+["function", "async-parallel-fan-out-item-259-ts", "_ts_call_idempotent", 17, 17]
+
+["function", "async-parallel-fan-out-item-259-ts", "_ts_group_eligible", 14, 14]
+
+["function", "async-parallel-fan-out-item-259-ts", "_ts_parallel_leaders", 8, 8]
+
+["function", "async-parallel-fan-out-item-259-ts", "_ts_parallel_step_groups", 4, 4]
+
+["function", "async-parallel-fan-out-item-259-ts", "_uses_parallel", 1, 1]
+
 ["reason", "backends-typescript-emit-py-reject-service-key-refuses", "backends/typescript/emit.py::_reject_service_key: refuses a provide/require key that would collide with a cordis Context member, an inherited JS prototype member, or the reserved _-prefixed namespace (a loud host-safety error over a silent wrong resolution). tests/fixtures/emit_ts_refusals/reserved_service_key.rvl (issue #2390) reaches the refusal through its first refused key, `then`; the reference stops there, so the other per-case message arms stay unrun."]
 
 ["function", "backends-typescript-emit-py-reject-service-key-refuses", "_reject_service_key", 3, 3]
@@ -91,6 +109,10 @@
 ["reason", "issue-2009-the-frontend-refuses-a-bracketed-effect-inside-a-provide-method-if-while-for-body", "Issue #2009: the `if`/`while`/`for` arms of `_method_body_has_bracket`. They recurse into a provide method's control-flow bodies looking for a `bracket`, and the frontend admits a bracket only in an `if` arm (issue #3339, docs/design/3339-registration-under-control-flow.md); `src/revl/lower.py` still refuses a teardown-registering step inside a provide-method `while`/`for` body, so the loop arms cannot be reached. The `if` arm is reachable now (tests/test_3339_effect_under_if.py holds it) but no corpus document carries a registering `if` arm. So the loop arm's `return True` body can only ever see a document the frontend rejects, which never reaches the emitter at all. The arms are kept so the walk mirrors `_has_bracket`'s recursion shape, exactly as that function's own `bracket`-outside-`provide` arms are kept (this file already budgets them). The bare `provide`-method arm IS reached: tests/fixtures/emit_ts_corpus/host_map_journal.rvl carries a component whose only bracket is inside `provide kv2 { fn set ... }`."]
 
 ["function", "issue-2009-the-frontend-refuses-a-bracketed-effect-inside-a-provide-method-if-while-for-body", "_method_body_has_bracket", 2, 2]
+
+["reason", "issue-3449-skip-tier-guard-reference-only", "issue #3449 fail-closed guard (PR #4241): `_refuse_skip_tests` in backends/typescript/emit.py refuses a document whose test carries the `skip` modifier by name (EmitError, reported as TIER_REFUSED) instead of emitting it with the modifier dropped, which docs/design/dx/1-test-and-assert.md #3449 forbids (\"a skipped unit is never counted as passed on any tier\"). The 2 recorded statements are the refusal arm (the `named = ...` message assembly and the `raise EmitError`); the guard is entered on every corpus document and returns early on skip-free IR, so only that arm is unexecuted. No corpus document can reach it: a skip-carrying document on this tier is REFUSED by the reference, so there are no reference bytes to agree with. No refusal fixture stands in yet: the selfhost port carries neither the modifier nor the guard (selfhost/parser.rvl, lower.rvl and emit_ts.rvl have no skip-modifier handling, and a pure self-host emitter fn cannot fail, it answers refusals with `<<UNSUPPORTED ...>>` markers, none of which exists for skip), so a fixture would have no port-side answer to assert. The arm is pinned by tests/test_3449_skip_tier_guard.py, which drives the emitter modules and the gate directly, outside the oracle corpus this tool measures. The py tier implements the modifier (backends/python/emit.py `_emit_tests`) and carries no guard; its emission side is recorded in reference/py.jsonl under issue-3449-test-skip-modifier-reference-only. The doc-specified ts mechanism (`it.skip` for an unconditional skip, a `ctx.skip()` wrapper for `skip when`) is the cross-tier port follow-up; porting it removes this record."]
+
+["function", "issue-3449-skip-tier-guard-reference-only", "_refuse_skip_tests", 2, 2]
 
 ["reason", "item-130-4-5-replay-backends-typescript-emit-py-replay-count", "Item 130 §4.5 replay: backends/typescript/emit.py::_replay_count reads a last-n `replay(<n>)` declaration or request, which this tier now lowers, and refuses the durable `replay(from: …)` cursor, which it does not. Both arms are reached only by a component that holds a stream, and no ts corpus document can hold one because selfhost/emit_ts.rvl ports no stream lowering; a cursor REFUSAL document cannot stand in either, because every `.rvl` under tests/fixtures is a gate/reference census case and the native gate (selfhost/lower.rvl) false-rejects any document carrying `replay(…)`. Replaces `_refuse_unlowered_replay` (1), and `_expr` (in the expression-residuals group) rises by 2 for the `host.Stream.source({ replay: n })` and `replay: k` arms. Pinned by tests/test_stream_reactive.py and run under plain node by backends/typescript/test_stream_ts.py."]
 

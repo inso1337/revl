@@ -955,11 +955,37 @@ def to_json(report: Report) -> dict:
 # ------------------------------------------------------------------- verb
 
 
+def check_packages(ir: dict) -> list[Check]:
+    """One check per host package an extern declares (`packages [...]`),
+    resolved against the interpreter running revl: OK with the installed
+    version, or MISSING naming the package and the extern that needs it."""
+    from .run import package_statuses  # noqa: PLC0415
+    checks: list[Check] = []
+    for extern, wanted, installed, miss in package_statuses(ir):
+        label = f"package {wanted} (extern {extern})"
+        if miss is not None:
+            checks.append(Check(label, MISSING, version=installed, detail=miss))
+        else:
+            checks.append(Check(label, OK, version=installed,
+                                detail="installed for this interpreter"))
+    return checks
+
+
 def doctor_command(args) -> int:
     """`revl doctor` — diagnose every tier and dependency, then smoke-test the
     available ones. Always exits 0: reporting the gaps is the job, so a missing
-    or failing tier is a line in the report, never a nonzero exit."""
+    or failing tier is a line in the report, never a nonzero exit. Given
+    program files, it also checks the host packages their externs declare."""
     report = diagnose()
+    files = getattr(args, "files", None) or []
+    if files:
+        from . import compile_files  # noqa: PLC0415
+        from .errors import RevlError  # noqa: PLC0415
+        try:
+            report.checks.extend(check_packages(compile_files(files)))
+        except RevlError as exc:
+            report.checks.append(Check("declared packages", WARN,
+                                       detail=f"cannot compile: {exc}"))
     if not getattr(args, "no_smoke", False):
         timeout = getattr(args, "smoke_timeout", None) or SMOKE_TIMEOUT
         report.smoke = run_smoke(report, timeout=timeout)
