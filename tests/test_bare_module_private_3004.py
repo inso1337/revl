@@ -171,8 +171,8 @@ def test_a_default_resolves_in_the_callees_namespace(tmp_path):
 
 def test_imported_pub_symbols_stay_callable_by_bare_name(tmp_path):
     """Control: a `pub` extern and a `pub` fn named in the `use` list are
-    callable bare from a fn, a test and a component, and the imported module's
-    own test still reaches that module's private `raw` and `helper`."""
+    callable bare from a fn, a test and a component, and the module's own test
+    still reaches its private `raw` and `helper` in a run that names it."""
     ir = _compile(tmp_path, (
         'use "m.rvl" { E, shown, wrap }\n'
         'pub fn f() -> Str { return shown(1).concat(wrap(1)) }\n'
@@ -189,5 +189,9 @@ def test_imported_pub_symbols_stay_callable_by_bare_name(tmp_path):
         "  }\n"
         "}\n"
     ))
-    tests = {t["name"] for t in ir["tests"]}
+    # the importer collects only its own test; the module's test runs in its
+    # own run (or with both files named) and still reaches its privates there
+    assert [t["name"] for t in ir["tests"]] == ["t"]
+    both = compile_files([str(tmp_path / "main.rvl"), str(tmp_path / "m.rvl")])
+    tests = {t["name"] for t in both["tests"]}
     assert {"t", "the module reaches its own privates"} <= tests, tests
