@@ -665,9 +665,19 @@ def apply_response(
 
 
 def _generation(path: str) -> int:
+    """The WAL's generation, read from the header line only.
+
+    The header is the first line of the file; reading only that line avoids
+    parsing the entire WAL (which grows with every recorded pass) just to
+    read one integer."""
     try:
-        header = wal.read_wal(path)["header"]
+        with open(path, "rb") as handle:
+            first_line = handle.readline()
     except FileNotFoundError:
+        return 1
+    try:
+        header = json.loads(first_line.decode("utf-8").strip())
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return 1
     generation = header.get("generation") if isinstance(header, dict) else 1
     return generation if isinstance(generation, int) and generation >= 1 else 1
