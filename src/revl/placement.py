@@ -2654,9 +2654,15 @@ def _plan_time_residency(files, processes: dict,
         return {}, None
     from . import model_schedule  # noqa: PLC0415 - loaded only at plan time
     from . import providers as _p  # noqa: PLC0415
-    if not model_schedule.residency_wanted(files, processes):
-        return {}, None
+    # issue #4401 (PERF-52): compute the candidates ONCE. `residency_wanted` is
+    # bool(residency_candidates(...)), so the guard below used to run the whole
+    # composition parse and scheduling walk twice back-to-back — and then
+    # compile_files parsed the files yet again. The candidates the guard
+    # computed are exactly what the plan-time read asks about, so the single
+    # computation serves both the gate and the read.
     wanted = model_schedule.residency_candidates(files, processes)
+    if not wanted:
+        return {}, None
     try:
         if ir is None:
             ir = compile_files(files)
