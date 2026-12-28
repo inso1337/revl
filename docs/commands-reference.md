@@ -203,15 +203,17 @@ fails that file until it is explained.
 The one exception is the codes the evolution curriculum reserves as tasks an
 agent must solve from the refusal itself; `emitted_codes.reserved_codes()`
 derives them by the same rule the curriculum uses, and `revl explain` refuses
-them on purpose (`HOST-ARITY` is one).
+them on purpose (`HOST-ARITY` is one). A reserved code is one with no row in
+either table: adding the row explains the code and drops its task.
 
 A code that enforces no named guarantee - a verdict about the *run* rather
 than about the source - says so: `classify()` reports
 `"guarantee": "unclassified"` rather than leaving the field out, so a consumer
 has something to branch on. The reserved codes are the deliberate exception
-here too: `classify()` adds no machine field of its own for them, and a parse
-error still projects the site-specific `fix` the parser attached to the exact
-token, which is more use than a canned one.
+here too: `classify()` adds no machine field of its own for them. A parse
+error (`SYNTAX`, whose row names no guarantee and no fix) projects only the
+site-specific `fix` the parser attached to the exact token, which is more use
+than a canned one.
 
 The text renderer re-spells the same envelope field by field, and
 `tests/fixtures/vocabulary_mirror_ledger.json` records the pair, so

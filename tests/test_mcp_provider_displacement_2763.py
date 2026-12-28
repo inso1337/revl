@@ -166,7 +166,7 @@ def test_a_nul_byte_in_a_module_key_is_a_named_admission_refusal():
         _compile({"bad\0module.rvl": HIJACK})
 
     record = classify(refused.value)
-    assert record["code"] == "REVL", record
+    assert record["code"] == "G2", record
     assert record["category"] == "admission", record
     assert "NUL" in record["message"], record
 

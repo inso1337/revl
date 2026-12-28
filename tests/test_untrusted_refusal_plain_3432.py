@@ -14,7 +14,11 @@ Issue #3498 widens the same reader to every refusal an untrusted author can
 meet outside the profile: `AUTHOR_FACING` lists the (module, function) pairs
 that raise them, and their sentences live in `revl.plain.PLAIN`. Each raise
 there passes a literal `code=` and `plain=_plain(<code>, <kind>, ...)`, and
-the sentence table obeys the same term check (5).
+the sentence table obeys the same term check (5). The code may be a new one:
+a literal code with a row in the guarantee catalogue or in
+`diagnostics.OTHER_CODES` is explained, not a reserved curriculum code
+(#3498), so a new refusal writes its code as a literal here and
+adds the row, rather than naming the code through a module constant.
 """
 
 from __future__ import annotations
@@ -66,6 +70,7 @@ AUTHOR_FACING = [
     (taint, "_refuse_retention"),            # a kept value stored past its date
     (taint, "_check_model_ceiling"),         # private data to a far model
     (taint, "_check_model_reach"),           # a model the action does not list
+    (server, "_refuse_provider_displacement"),  # a module key a provider holds
     (lower, "_codec_refusal"),               # `decode`/`encode` of a type JSON cannot hold
     (lower, "_refuse_codec_word"),           # `encode (x)`: the form read as a name
 ]
@@ -172,13 +177,15 @@ def test_the_author_facing_roster_reads_real_raise_sites():
     # fails above, an emptied one here
     for module, function in AUTHOR_FACING:
         assert _function_raise_sites(module, function), (module, function)
-    assert len(_author_facing_sites()) >= 20
+    assert len(_author_facing_sites()) >= 23
 
 
 def _code_of(call: ast.Call) -> str | None:
     """The code a raise names: a literal, or `<module>.CODE` of a module in
     `_CODE_CONSTANTS` whose code is a guarantee (a guarantee is never hidden
-    from the curriculum, which counts literal codes only). Else None."""
+    from the curriculum, which counts literal codes only). Else None. A
+    literal is the shape to write: whether its code has a row is checked once,
+    for the table, below."""
     code = _keyword(call, "code")
     if isinstance(code, ast.Constant) and isinstance(code.value, str):
         return code.value
@@ -251,15 +258,15 @@ def test_every_shared_sentence_is_one_a_refusal_gives():
 
 
 def test_every_shared_code_is_one_revl_explain_answers_for():
-    """A product that shows the sentence can also offer the explanation. Every
-    code the table holds today is an existing guarantee; a refusal that needs
-    a new code is an open question (see `revl.plain`'s docstring)."""
+    """A product that shows the sentence can also offer the explanation. A
+    code the table holds is a guarantee or has an `OTHER_CODES` row; a new
+    code adds its row in the same change (#3498)."""
     assert SHARED, "revl.plain.PLAIN is missing or empty"
     unanswered = sorted(code for code in SHARED
                         if not diagnostics.explain(code)["ok"])
     assert unanswered == [], (
-        f"`revl explain` has no answer for {unanswered}; see the open "
-        "question in revl.plain's docstring before adding a new code")
+        f"`revl explain` has no answer for {unanswered}: give each code a row "
+        "in diagnostics.OTHER_CODES or use an existing guarantee")
 
 
 # ------------------------------------------------------ (2) no internal terms

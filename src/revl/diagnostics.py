@@ -157,7 +157,9 @@ UNCLASSIFIED = "unclassified"
 #
 # This table plus `GUARANTEES` is the roster `revl explain` answers for, and it
 # is closed over the emitters *except* for the reserved codes (see `ALL_CODES`
-# below), which the evolution curriculum keeps a task per code for. Neither the
+# below), which the evolution curriculum keeps a task per code for. A code with
+# an OTHER_CODES or catalogue row is explained, not reserved (#3498), so a new
+# refusal writes its code as a literal `code="X"` and adds its row. Neither the
 # closure nor the reservation is a hand-list: `revl.emitted_codes` derives both
 # from the reference's own raise sites, and
 # `tests/test_explain_coverage_2028.py` asserts the two sets close over each
@@ -385,6 +387,30 @@ OTHER_CODES = {
                "the recorded change) or the candidate reaches further than it "
                "should",
     },
+    "REPEATED_REFUSAL": {
+        "category": "session",
+        "guarantee": "a call refused once and sent again unchanged is refused "
+                     "again for the same reason",
+        "meaning": "the same call, with the same arguments, has now been "
+                   "refused several times in a row (issue #1694); the "
+                   "diagnostics after this one restate the reason beside "
+                   "what the session holds now (issue #3498)",
+        "fix": "stop resending it: change the arguments or the session state "
+               "the refusal names, send the refusal's `next` call if it has "
+               "one, or wait for the operator step it names",
+    },
+    "SYNTAX": {
+        "category": "parse",
+        # a parse refusal enforces no guarantee, and no single rewrite fixes
+        # every one: the parser attaches the token to write at each site as
+        # the refusal's own `fix`, so a record gains no field from this row
+        "guarantee": None,
+        "meaning": "the source is not well-formed revl: the lexer or the "
+                   "parser met a token it cannot accept where it stands (the "
+                   "message names what it expected and what it found), so "
+                   "nothing after it was checked (issue #3498)",
+        "fix": None,
+    },
     "SERVED_SURFACE_CHANGED": {
         "category": "session",
         "guarantee": "a served composition is swapped only into a successor "
@@ -510,18 +536,22 @@ OTHER_CODES = {
 # Deliberately NOT every code the compiler can stamp. The evolution curriculum
 # (roadmap item 533, docs/design/533-evolution-curriculum.md) keeps one task per
 # *reserved* code — a refusal an agent receives and cannot look up — and the
-# easy rung of that curriculum IS the proof that the code is unanswerable. A row
-# here would not close that gap, it would delete the task, so the reserved set
-# is absent from both tables above by construction.
+# easy rung of that curriculum IS the proof that the code is unanswerable. A
+# reserved code is one with no row: adding a row in either table above answers
+# the task, and the code leaves the curriculum in the same commit (#3498), so
+# the reserved set is absent from both tables by construction.
 #
 # The reserved set is derived, not listed here: `revl.emitted_codes` scans the
 # reference's own raise sites (`reserved_codes()` = the codes it *refuses* with,
-# minus `GUARANTEES`), which is the same rule the curriculum generator runs, and
+# minus `GUARANTEES` and `OTHER_CODES`), which is the same rule the curriculum
+# generator runs, and
 # `tests/test_explain_coverage_2028.py` asserts the two derivations agree and
-# that this roster is exactly the emitters' complement. So a `code="X"` raise
-# site added tomorrow fails that file until `X` has an entry or the curriculum
-# has a task — the roster and the curriculum cannot drift into disagreeing about
-# what `revl explain` answers for.
+# that this roster is exactly the emitters' complement. The reserved set is
+# also pinned there by name, so a literal `code="X"` raise site added tomorrow
+# with no row fails that file until `X` has an entry here: a new code with no
+# row is a missing row, not a new curriculum task, and the roster and the
+# curriculum cannot drift into disagreeing about what `revl explain` answers
+# for.
 #
 # That scan is not run here: parsing this package's 200-odd modules costs ~2s,
 # and `import revl.diagnostics` + `explain()` is 0.10s without it (measured), so

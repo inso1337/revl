@@ -75,7 +75,10 @@ def _reshaped(payload: dict, attempt: int, state: dict) -> dict:
     else:
         diagnostics = [_diagnostic("REVL", restated)]
     if attempt >= BOUND:
-        diagnostics.insert(0, _diagnostic(CODE, _stop_message(attempt, payload)))
+        # `code=` by keyword: `revl.emitted_codes` reads the keyword, so the
+        # code is on the roster `revl explain` answers for (issue #3498)
+        diagnostics.insert(0, _diagnostic(
+            code=CODE, message=_stop_message(attempt, payload)))
     return {**payload, "diagnostics": diagnostics,
             "repeat": {"attempt": attempt, "bound": BOUND}}
 
