@@ -16490,6 +16490,35 @@ fn tk_compatible(expected: Str, actual: Str) -> Bool {
   if (es || as_) {
     if (tk_nominal_name(es ? actual : expected)) { return true }
   }
+  // A function type meets a function type by the reference's rule (the
+  // function-type arm of typecheck.py's `compatible`): parameters
+  // contravariant, result covariant. An async-returning actual therefore
+  // flows into a sync-returning expected (`Async[T]` eliminates to `T`)
+  // and not the other way, which is what lets a generic call's unifier
+  // take the async actual where the reference's `join` takes it (issue
+  // #2978: the blanket silence below kept the sync prior, so the
+  // instantiated parameter never looked async and the A1 async-slot
+  // refusal had nothing to fire on). A ONE-SIDED pair stays silent: this
+  // walk does not carry the declared-type table the reference's mixed
+  // cases resolve through, and a function value meeting a scalar is the
+  // gradual unknown, not a proven disagreement.
+  if (tk_is_fn_ty(expected) && tk_is_fn_ty(actual)) {
+    let ep = ty_parse(expected)
+    let ap = ty_parse(actual)
+    if (ep.head == "->" && ap.head == "->") {
+      let ea = ep.args
+      let aa = ap.args
+      if (ea.length() != aa.length()) { return false }
+      let last = ea.length() - 1
+      var i = 0
+      while (i < last) {
+        if (!tk_compatible(aa[i], ea[i])) { return false }
+        i += 1
+      }
+      return tk_compatible(ea[last], aa[last])
+    }
+    return true
+  }
   if (tk_is_fn_ty(expected) || tk_is_fn_ty(actual)) { return true }
   let eh = parse_head(expected)
   let ah = parse_head(actual)
@@ -18602,11 +18631,21 @@ fn tk_named(c: CallN, env: List[Bind], argTys: List[Str]) -> TCall {
         .concat(" given")))
   }
   if (tenv_get(env, sig_key("sigg", n)) != "1") {
+    // issue #2978: the A1 async-slot refusal runs ahead of the T1 compat
+    // loop, where typecheck.py's monomorphic call site runs
+    // `_check_arrow_args` on the declared parameter types. The reference
+    // runs that check at check time over module-fn bodies only, so the
+    // component stratum is left to its own lowering-time rule.
+    if (!ir_stratum(env)) {
+      let a1 = tk_async_slot_args(c.args, ps, ps.length(), 0,
+                                  "`".concat(n).concat("(...)`"))
+      if (a1.v != "") { return tk_hit(a1) }
+    }
     let m = tk_mono_args(ps, argTys, 0, n, env)
     if (m.v != "") { return tk_hit(m) }
     return tk_hit(tk_ok(tk_call_result(ret)))
   }
-  return tk_hit(tk_generic_args(ps, argTys, 0, [], n, ret, env))
+  return tk_hit(tk_generic_args(ps, argTys, 0, [], n, ret, env, c.args))
 }
 
 fn tk_mono_args(ps: List[Str], argTys: List[Str], i: Int, n: Str,
@@ -18623,20 +18662,70 @@ fn tk_arg_where(i: Int, n: Str) -> Str {
     .concat("(...)`")
 }
 
+// issue #2978: the A1 async-slot refusal, ported from the refusal arm of
+// typecheck.py's `_check_arrow_args`. An argument that is NOT an arrow
+// literal may not flow into a parameter whose type is an async function
+// type: a bare callable value would need an `as_async` wrapper the
+// blocking backends do not erase. Only the arrow spelling is judged,
+// exactly as the reference names FN_HEAD ("->") and not the `Fn[…]`
+// spelling. `what` is the reference's own callee spelling ("`name(...)`"
+// for a module fn, "`name`" for a function value) and `ps` the parameter
+// types the reference judges at that site: the declared ones at a
+// monomorphic call, the instantiated ones at a generic one. `nps` bounds
+// the parameter count when `ps` carries a return type behind the
+// parameters (the function-value site). The reference runs this check at
+// CHECK time over module-`fn` bodies only, so the caller gates on the
+// stratum; a component body's own async-slot rule is the lowering-time
+// `_coerce_async_args`, a separate site this port does not move.
+fn tk_async_slot_args(args: List[Expr], ps: List[Str], nps: Int, i: Int,
+                      what: Str) -> TInf {
+  if (i >= nps || i >= args.length() || i >= ps.length()) { return tk_ok("") }
+  let p = ty_parse(ps[i])
+  let cnt = p.args.length()
+  var slot = false
+  if (p.head == "->" && cnt > 0) {
+    slot = parse_head(p.args[cnt - 1]) == "Async"
+  }
+  if (slot && !is_arrow(args[i])) {
+    return tk_no("A1", "argument ".concat((i + 1).to_str()).concat(" of ")
+      .concat(what).concat(" is declared `").concat(tk_render(ps[i]))
+      .concat("` (async), but only an arrow may be passed into an async parameter in v1"))
+  }
+  return tk_async_slot_args(args, ps, nps, i + 1, what)
+}
+
+// The instantiated parameter list of a generic call: each declared
+// parameter with the call's substitution applied, the list the reference's
+// `_check_arrow_args` judges at typecheck.py's generic call site.
+fn tk_inst_params(ps: List[Str], sub: List[Bind], i: Int, acc: List[Str]) -> List[Str] {
+  if (i >= ps.length()) { return acc }
+  return tk_inst_params(ps, sub, i + 1, acc.push(tk_subst(ps[i], sub)))
+}
+
 // The GENERIC half: instantiate the signature against this call's arguments
 // rather than letting every `T` position pass. The refusal names the parameter
 // with the substitution learned SO FAR applied, which is the reference's own
 // `substitute(p, subst)`.
 fn tk_generic_args(ps: List[Str], argTys: List[Str], i: Int, sub: List[Bind],
-                   n: Str, ret: Str, env: List[Bind]) -> TInf {
+                   n: Str, ret: Str, env: List[Bind], args: List[Expr]) -> TInf {
   if (i >= ps.length() || i >= argTys.length()) {
+    // issue #2978: with the whole substitution learned, the A1 async-slot
+    // refusal judges the INSTANTIATED parameter types, where
+    // typecheck.py's generic call site runs `_check_arrow_args` on `inst`
+    // after the unify loop. Module-fn stratum only, as at the monomorphic
+    // site above.
+    if (!ir_stratum(env)) {
+      let a1 = tk_async_slot_args(args, tk_inst_params(ps, sub, 0, []),
+                                  ps.length(), 0, "`".concat(n).concat("(...)`"))
+      if (a1.v != "") { return a1 }
+    }
     return tk_ok(tk_call_result(tk_subst(ret, sub)))
   }
   let r = tk_unify(ps[i], argTys[i], sub, env)
   if (!r.ok) {
     return tk_mismatch(tk_arg_where(i, n), tk_subst(ps[i], r.sub), argTys[i])
   }
-  return tk_generic_args(ps, argTys, i + 1, r.sub, n, ret, env)
+  return tk_generic_args(ps, argTys, i + 1, r.sub, n, ret, env, args)
 }
 
 // A METHOD callee: the host constructor form, `Map.empty()`, and every receiver
@@ -18971,6 +19060,15 @@ fn tk_fn_call(fnTy: Str, what: Str, args: List[Expr],
     return tk_no("T1", what.concat(" is a `").concat(tk_render(fnTy))
       .concat("` and takes ").concat(nps.to_str()).concat(" argument(s), ")
       .concat(args.length().to_str()).concat(" given"))
+  }
+  // issue #2978: the A1 async-slot refusal at the function-value call
+  // site, ahead of the compat loop, where typecheck.py's
+  // `call_function_value` runs `_check_arrow_args` on the function
+  // type's own parameter list. Module-fn stratum only, as at the
+  // signature-table sites.
+  if (!ir_stratum(env)) {
+    let a1 = tk_async_slot_args(args, parts, nps, 0, what)
+    if (a1.v != "") { return a1 }
   }
   let m = tk_fn_args(parts, argTys, 0, nps, what, env)
   if (m.v != "") { return m }
