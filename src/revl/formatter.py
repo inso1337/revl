@@ -104,6 +104,27 @@ class FormatError(RevlError):
 # Trivia scanner
 # --------------------------------------------------------------------------
 
+class _LineMap:
+    """The line number at a source offset, counted INCREMENTALLY (issue
+    #4365). The scan walks left to right, so each newline is counted once
+    instead of once per literal: `source.count("\\n", 0, start) + 1` at every
+    string, template and number was O(k·n) — quadratic on literal-dense
+    files, paid on every `revl fmt`. Offsets arrive in non-decreasing order
+    from `_scan`; an offset behind the counted position counts nothing, so a
+    repeated query is stable."""
+
+    def __init__(self, source: str) -> None:
+        self._source = source
+        self._pos = 0
+        self._line = 1
+
+    def at(self, offset: int) -> int:
+        if offset > self._pos:
+            self._line += self._source.count("\n", self._pos, offset)
+            self._pos = offset
+        return self._line
+
+
 def _scan(source: str, filename: str) -> list[_Piece]:
     """Scan *source* into a flat list of pieces, preserving comments, newlines
     and blank lines, and capturing strings/templates/host-blocks verbatim.
@@ -116,13 +137,15 @@ def _scan(source: str, filename: str) -> list[_Piece]:
     one, `<<` before `<`) resolves the same way in both.
     """
     pieces: list[_Piece] = []
+    lines = _LineMap(source)
     i, n = 0, len(source)
     while i < n:
-        i = _scan_one(source, filename, i, n, pieces)
+        i = _scan_one(source, filename, i, n, pieces, lines)
     return pieces
 
 
-def _scan_one(source: str, filename: str, i: int, n: int, pieces: list) -> int:
+def _scan_one(source: str, filename: str, i: int, n: int, pieces: list,
+              lines: _LineMap) -> int:
     """Scan the one piece (or skipped whitespace) at `i` onto `pieces`, with
     its source span, and return where scanning resumes."""
     start, count = i, len(pieces)
@@ -146,11 +169,11 @@ def _scan_one(source: str, filename: str, i: int, n: int, pieces: list) -> int:
                     i += len(op)
                     break
         elif c in _QUOTES:
-            j = _scan_string(source, i, filename)
+            j = _scan_string(source, i, filename, lines)
             pieces.append(_Piece(_VERBATIM, source[i:j]))
             i = j
         elif c == "`":
-            j = _scan_template(source, i, filename)
+            j = _scan_template(source, i, filename, lines)
             pieces.append(_Piece(_VERBATIM, source[i:j]))
             i = j
         elif c in _lexer._IDENT_START:
@@ -161,11 +184,11 @@ def _scan_one(source: str, filename: str, i: int, n: int, pieces: list) -> int:
             pieces.append(_Piece(_KW if word in _KEYWORDS else _WORD, word))
             i = j
         elif c in _lexer._ASCII_DIGIT:
-            j = _scan_number(source, i, filename)
+            j = _scan_number(source, i, filename, lines)
             pieces.append(_Piece(_WORD, source[i:j]))
             i = j
         elif c == "@" and i + 1 < n and source[i + 1] in _lexer._IDENT_START:
-            j = _scan_hostblock(source, i, filename)
+            j = _scan_hostblock(source, i, filename, lines)
             if j is None:
                 pieces.append(_Piece(_OP, "@"))
                 i += 1
@@ -179,8 +202,8 @@ def _scan_one(source: str, filename: str, i: int, n: int, pieces: list) -> int:
             pieces.append(_Piece(_OP, c))
             i += 1
         else:
-            line = source.count("\n", 0, i) + 1
-            raise FormatError(filename, line, f"unexpected character {c!r}")
+            raise FormatError(filename, lines.at(i),
+                              f"unexpected character {c!r}")
     if len(pieces) > count:
         pieces[-1].start, pieces[-1].end = start, i
     return i
@@ -201,7 +224,8 @@ def _as_format_error(filename: str, line: int, error: RevlError) -> FormatError:
 _QUOTES = ('"', "'")
 
 
-def _scan_string(source: str, start: int, filename: str) -> int:
+def _scan_string(source: str, start: int, filename: str,
+                 lines: _LineMap) -> int:
     """Return the index just past a string literal starting at *start*.
 
     Delegates the actual boundary to the lexer's own `_lex_triple_string` /
@@ -209,7 +233,7 @@ def _scan_string(source: str, start: int, filename: str) -> int:
     triple-quote form.  Only the END OFFSET is used -- the span is reproduced
     byte-for-byte, so the lexer's value decoding is irrelevant here.
     """
-    line = source.count("\n", 0, start) + 1
+    line = lines.at(start)
     try:
         if source.startswith('"""', start):
             end, _text, _line = _lexer._lex_triple_string(
@@ -222,14 +246,15 @@ def _scan_string(source: str, start: int, filename: str) -> int:
         raise _as_format_error(filename, line, error) from None
 
 
-def _scan_template(source: str, start: int, filename: str) -> int:
+def _scan_template(source: str, start: int, filename: str,
+                   lines: _LineMap) -> int:
     """Return the index just past a backtick template starting at *start*.
 
     `${ ... }` interpolations are balanced by the lexer's own `_match_brace`,
     so a `}` inside an interpolated string (`` `${m.get("}")}` ``) or after a
     `//` does not close the template early.
     """
-    line = source.count("\n", 0, start) + 1
+    line = lines.at(start)
     try:
         end, _parts, _line, _suspect, _interp_lines, _interp_toks = _lexer._lex_template(
             source, start + 1, line, filename)
@@ -238,7 +263,8 @@ def _scan_template(source: str, start: int, filename: str) -> int:
         raise _as_format_error(filename, line, error) from None
 
 
-def _scan_hostblock(source: str, start: int, filename: str) -> int | None:
+def _scan_hostblock(source: str, start: int, filename: str,
+                    lines: _LineMap) -> int | None:
     """Return the index just past an `@backend { ... }` host block, or None if
     what follows the `@name` is not a `{` (i.e. it is a bare `@` operator).
 
@@ -260,12 +286,13 @@ def _scan_hostblock(source: str, start: int, filename: str) -> int | None:
     trivia = _lexer._HOST_TRIVIA.get(backend, _lexer._C_FAMILY)
     close = _lexer._match_brace(source, k, trivia)
     if close is None:
-        line = source.count("\n", 0, start) + 1
-        raise FormatError(filename, line, f"unterminated @{backend} host body")
+        raise FormatError(filename, lines.at(start),
+                          f"unterminated @{backend} host body")
     return close + 1
 
 
-def _scan_number(source: str, start: int, filename: str) -> int:
+def _scan_number(source: str, start: int, filename: str,
+                 lines: _LineMap) -> int:
     """Return the index just past a numeric literal.
 
     Delegates to the lexer's `_lex_number`, which owns the `0x`/`0b`/`0o`
@@ -274,7 +301,7 @@ def _scan_number(source: str, start: int, filename: str) -> int:
     replaced knew none of the three, so it split `1_000` into `1` and `_000`
     and `0xFF` into `0` and `xFF` -- both silent meaning changes (issue 309).
     """
-    line = source.count("\n", 0, start) + 1
+    line = lines.at(start)
     try:
         end, _token = _lexer._lex_number(source, start, line, filename)
         return end
