@@ -201,6 +201,13 @@ The honest remedy for those is a reload — `revl_swap` with the fixed source,
 which is a full generation transition the session already supports and which
 *does* re-run activation from the top.
 
+The same honesty applies to a **call whose recorded arguments carry a
+redacted `Secret[T]` placeholder**: re-invoking it would hand the service the
+placeholder in place of the value, so the step is reported as not replayable,
+with the reason, and nothing is called — the same check `revl recover` makes
+before re-issuing a call from a durable descriptor
+(`recovery._has_redacted_arg`, issue #4296).
+
 ### 4.5 Recording is not free, and it is not retroactive
 
 Recording is opt-in and must be switched on **at load**: it works by handing
