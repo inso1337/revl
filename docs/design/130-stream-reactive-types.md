@@ -778,6 +778,106 @@ before the refusal they rendered the requirement's type as the literal text
 `Stream[T]`, which none of their compilers has, so the failure landed in the host
 toolchain instead of in revl.
 
+### 6d. PROPOSED: a component publishes a stream (issue #3356)
+
+Status: a proposal, not implemented. §6c left the provider side out; this
+section records what it would take, so the two decisions it left open can be
+settled before code is written. It supersedes §6c's last paragraph only if
+accepted.
+
+**What exists.** Everything on the delivery path is already built and already
+fans out. A `StreamSource` keeps a list of subscriptions
+(`backends/python/runtime.py`, `StreamSource._subs`), each with its own buffer,
+policy and terminal, and `emit` offers every item to each of them. That is why
+two components that `requires feed: Stream[Told]` are both told every item when
+the host wires one source. What is missing is only the surface: nothing in a
+component can say "this source is what I provide as `feed`", and nothing can put
+an item into a source, because `emit` is a keyword and `Stream.emit`/`fault` were
+kept out of `_HOST_ARG_SIG` on purpose (the disjointness pin in
+`tests/test_map_value_type.py`).
+
+**Surface.**
+
+```revl sketch
+event Told(key: id) { id: Int, what: Str }
+service Say { emission fn say(what: Str) }
+
+component Room provides feed: Stream[Told], say: Say {
+  let src = effect Stream.source() undo src.close()
+  provide feed from src                       // new: offer the source under `feed`
+  provide say {
+    fn say(what) { effect src.publish(Told { id: 1, what: what }) }   // new verb
+  }
+}
+component Flat requires feed: Stream[Told], log: Log {
+  on Told as e { emit log.write("flat:" + e.what) }     // unchanged
+}
+```
+
+Two additions, each the smallest one that fits an existing shape.
+
+1. **`provide <k> from <src>`**, a body statement beside `provide <k> { ... }`.
+   It is admitted only when the header declares `provides <k>: Stream[T]`, `src`
+   is a local `Stream.source()` acquisition whose inverse closes it (rule 3.6,
+   so the provider cannot vanish silently), and `<k>` is provided once. Its
+   element type is `T`. Lowering: a `provide-stream` body step; py emits
+   `yield ctx.provide('<k>')` then `ctx.set('<k>', src)`, the same two lines a
+   service provision emits. The header's `provides feed: Stream[T]` is then
+   accepted by the parser instead of refused (the refusal keeps its text for
+   every other position).
+2. **`effect <src>.publish(<item>)`**, one new host verb, `Stream.publish`. Not
+   `emit`: that word is reserved and means "cross a scope". Publishing into a
+   source this component owns is not a crossing, so it is an `effect`, not an
+   `emit`, and needs no capability. It is refused unless `src` was offered by a
+   `provide <k> from src` (an unbound source has no element type to check
+   against) or when the item is not of type `T`. `fault` stays out; provider
+   teardown (`close`) is the only terminal a revl provider produces.
+
+**Decision 1 (publishing): as above.** Rejected: naming the source in the header
+(`provides feed: Stream[T] = src` cannot name a body local), and treating every
+`Stream.source()` as offerable (the offer would then be implicit, and the
+"a stream is a capability, not a value" rule of §6c would lose the one position
+that names where a stream leaves the component).
+
+**Decision 2 (several consumers): each is told every item.** One provision,
+many `requires`, each component holding its own subscription with its own
+buffer, policy and `replay` view. This is what the Python runtime does today and
+what a plugin set needs. Rule 3.1 is unchanged and still means one subscription
+per component per requirement; §4.1's "single consumer" is restated as "one
+consumer per subscription", and the bridge of §4.8 stays the answer across
+realms. A slow consumer on the default `error` policy faults its own
+subscription and never the publisher or its siblings; a `block` consumer pauses
+the publisher, so the doc states that `block` on a published stream is the
+consumer asking the publisher to wait for it.
+
+**Admission of a late consumer.** A consumer admitted while the publisher runs
+subscribes at the live position: it is told items published after its
+`subscribe`, and nothing earlier unless the source declared `replay(n)` on its
+acquisition (§4.5, which already gives the provider that claim). This is the
+answer to the issue's "nothing says what happens when it is admitted". An
+unloaded consumer already closes its subscription through its bracket (§4.2).
+When the publisher unloads, its `src.close()` delivers `Closed` to every
+subscription, which ends each handler loop. Whether cordis then demotes the
+consumers to PENDING (the provision is gone) is to be pinned by a test, not
+assumed.
+
+**Tiers.** py only. go, rust, java, ts and wasm already refuse a declared
+required stream at the declaration; they refuse a declared provided stream the
+same way, by name.
+
+**Tests it would add.** The issue's `two.rvl` with a revl `Room`, run through
+`revl.mcp.session.Session`: both consumers told every item in order; a consumer
+admitted after two items is told only the later ones (and the backlog with
+`replay(2)`); a consumer unloaded mid-run stops being told and the publisher
+keeps going; the publisher unloaded closes both; `publish` of the wrong type,
+`publish` on an unbound source, `provide from` without the header, and a second
+`provide` of one key are each refused with the rule named.
+
+**Open points a reviewer should confirm.** The spellings `provide <k> from <src>`
+and `publish`; whether a provision may also be subscribed locally by its owner
+(the proposal says yes, the owner is one more subscriber); and the `block`
+sentence above.
+
 ## 7. Slices
 
 The blast radius is parser + typecheck + lower + all six backends +
