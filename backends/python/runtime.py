@@ -102,6 +102,8 @@ __all__ = [
     "read_only_latch_path",
     # issue #1932: the built-in `Result` cases, defined ONCE for every module
     "Ok", "Err",
+    # issue #3449: the skip sentinel, defined ONCE for every module
+    "_RevlSkip",
 ]
 
 
@@ -161,6 +163,30 @@ class Err:
 
     def __hash__(self):
         return hash(("Err", self.value))
+
+
+# ---------------------------------------------------------------------------
+# The skip sentinel (issue #3449)
+# ---------------------------------------------------------------------------
+#
+# Defined HERE, once, for the same reason `Ok`/`Err` are (see the comment
+# above them): every emitted module is its own `types.ModuleType`, so a
+# `class _RevlSkip` written into each module that carries a skipped test
+# would be a DIFFERENT class object per module, and the runner could not
+# catch it by isinstance: it would have to recognise the raise by a marker
+# attribute instead, and ANY exception carrying that attribute would then
+# read as a skip, masking a real failure as one (the review concern on
+# PR #4241). Importing the class from this module gives the runner and every
+# emitted module the one definition the whole process shares, exactly like
+# the `Result` cases. The emitter imports it only when a test carries a
+# `skip` modifier, so a skip-free document's output is byte-identical.
+class _RevlSkip(Exception):
+    """Raised by a test carrying a `skip "reason"` modifier, before its body
+    runs (docs/design/dx/1-test-and-assert.md, issue #3449).
+
+    The single argument is the reason string; `str(error)` is the reason the
+    runner reports. The runner catches this class by isinstance: only the
+    genuine sentinel skips, never an arbitrary exception."""
 
 
 # ---------------------------------------------------------------------------
@@ -955,7 +981,13 @@ def validate_retry(make_call, budget: int, schema, where: str = "",
             # outside the constraint it claimed (a byte-level grammar check it
             # can run and `validate_response` cannot). That is the same
             # response fault, so it is retried under the same budget.
-            value = make_call()
+            # item 250 Slice 3b: a crossing recorded inside `make_call` is this
+            # completion's own, which is the scope exact replay answers in.
+            in_call = _revl_in_model_call.set(True)
+            try:
+                value = make_call()
+            finally:
+                _revl_in_model_call.reset(in_call)
             validated = validate_response(value, schema, where, constructors,
                                           grammar)
         except ResponseValidationError as fault:  # noqa: PERF203 - retry is the point
@@ -1029,9 +1061,16 @@ async def validate_retry_async(make_call, budget: int, schema, where: str = "",
         try:
             # issue #1462: see `validate_retry`; a provider-reported response
             # fault is retried like one found here
-            result = make_call()
-            if inspect.isawaitable(result):
-                result = await result
+            # item 250 Slice 3b: the same in-call scope as the sync colour; the
+            # crossing is recorded while the coroutine runs, so the await is
+            # inside it too.
+            in_call = _revl_in_model_call.set(True)
+            try:
+                result = make_call()
+                if inspect.isawaitable(result):
+                    result = await result
+            finally:
+                _revl_in_model_call.reset(in_call)
             validated = validate_response(result, schema, where, constructors,
                                           grammar)
         except ResponseValidationError as fault:  # noqa: PERF203 - retry is the point
@@ -1489,6 +1528,61 @@ def _revl_serve_shadow(crossing, value):
         return None
     finally:
         _revl_in_shadow.reset(token)
+
+
+# ---------------------------------------------------------------------------
+# item 250 Slice 3b, the live half: exact replay serves a recorded answer.
+#
+# `revl.replay_branch` re-runs a recorded branch with every model crossing
+# answered from its `model-decision` record instead of the model. The answer
+# source is a CALLABLE for the same reason the WAL sink and the evidence sealer
+# are: this module is stdlib-only, holds no WAL and verifies no seal. The
+# source takes the `(component, stepIndex)` crossing and returns the recorded
+# raw host return, or raises its own named refusal when the record holds no
+# answer for that crossing. It never falls through to a live model call.
+#
+# Only a crossing recorded INSIDE `validate_retry`'s `make_call` is a model
+# crossing (the rule Slice 3a writes its record by), so the recorder asks
+# `revl_replay_serve` right after it records a crossing and this answers only
+# while `_revl_in_model_call` is set. Every other crossing runs as recorded.
+# ---------------------------------------------------------------------------
+
+#: The engaged answer source, or None. Absent is the default and then
+#: `revl_replay_serve` answers None for every crossing, so a run that never
+#: engages one behaves exactly as before.
+_revl_replay_answers: "contextvars.ContextVar[Optional[Callable]]" = \
+    contextvars.ContextVar("_revl_replay_answers", default=None)
+
+#: True while `validate_retry` is inside `make_call`, the scope in which a
+#: recorded crossing is the model completion's own.
+_revl_in_model_call: "contextvars.ContextVar[bool]" = \
+    contextvars.ContextVar("_revl_in_model_call", default=False)
+
+
+def revl_engage_replay_answers(source: "Optional[Callable]") -> None:
+    """Engage (or, with None, disengage) exact replay for this fiber.
+
+    `source(crossing)` returns the recorded raw host return for one model
+    crossing, or raises. It is `revl.replay_branch.AnswerBook` in this tree."""
+    _revl_replay_answers.set(source)
+
+
+def revl_replay_answers_engaged() -> bool:
+    """Whether this fiber serves model crossings from a record."""
+    return _revl_replay_answers.get() is not None
+
+
+def revl_replay_serve(component, index) -> "Optional[tuple]":
+    """The recorded answer for the crossing the recorder just made, as
+    `(answer,)`, or None when the crossing runs live.
+
+    None when no source is engaged or the crossing is not a model completion's
+    (recorded outside `make_call`). Otherwise the source answers or raises:
+    a model crossing under exact replay is never handed to the host."""
+    source = _revl_replay_answers.get()
+    if source is None or not _revl_in_model_call.get():
+        return None
+    return (source((component, index)),)
 
 
 def _revl_record_model_call(started: float, attempts: int, attempt_ceiling: int,
