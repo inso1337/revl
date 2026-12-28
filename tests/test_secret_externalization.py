@@ -115,6 +115,23 @@ def _fresh_session():
 
 
 @pytest.fixture
+def grant_all_operator():
+    """issue #4826: `revl_fork` (with `revl_fork_confirm`/`revl_restore`) is
+    fail-closed with no operator bound, so the fork-report test drives it
+    through the dispatch gate with an operator holding every grant. That
+    reproduces the pre-change effective behavior (ungated) for the other
+    verbs the test calls (load, call)."""
+    from revl.mcp import server as server_mod  # noqa: PLC0415
+    from revl.mcp.operator import Grant, Operator  # noqa: PLC0415
+
+    saved = server_mod.SESSION.operator
+    server_mod.SESSION.operator = Operator(
+        "test", (Grant(("*",), ("*",), True),))
+    yield
+    server_mod.SESSION.operator = saved
+
+
+@pytest.fixture
 def run_once(tmp_path):
     """`revl run --once --wal` over `LEAKY`, exactly as the audit reproduced it.
 
@@ -275,7 +292,8 @@ def test_revl_timeline_does_not_hand_the_secret_to_the_model(deployed):
 
 
 @needs_runtime
-def test_revl_fork_report_does_not_hand_the_secret_to_the_model(deployed):
+def test_revl_fork_report_does_not_hand_the_secret_to_the_model(
+        deployed, grant_all_operator):
     """LEAK 5. `revl_fork` enumerates the emissions that already crossed, each
     with its recorded arguments — the same record, a second reader."""
     _load(deployed)
