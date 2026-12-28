@@ -229,15 +229,35 @@ def component_config(ir: dict, config: dict, name: str) -> dict:
     return {**seeded, **supplied}
 
 
+def _has_wire_tag(value) -> bool:
+    """Whether a config value carries a variant wire tag at ANY depth (#4262):
+    a tag nested inside a record or a list decodes exactly as a top-level one.
+    A config with no tag anywhere is returned unchanged (byte-identical path),
+    so the gate walks the whole value rather than only its top level."""
+    if isinstance(value, dict):
+        return "$kind" in value or any(_has_wire_tag(v)
+                                       for v in value.values())
+    if isinstance(value, list):
+        return any(_has_wire_tag(v) for v in value)
+    return False
+
+
 def _decode_wire_config(config: dict, module) -> dict:
     """Issue #3595: a variant config value arrives from the host config in the
     wire form `{"$kind": "<case>"}` and is rebuilt into the emitted module's
     case instance here, at load, so `config.c == Green` compares like with
     like. A config with no wire tags is returned unchanged (byte-identical
-    path); an unknown `$kind` refuses fail-closed (bridge.SeamTagError)."""
-    if not any(isinstance(v, dict) and "$kind" in v for v in config.values()):
+    path); an unknown `$kind` refuses fail-closed (bridge.SeamTagError).
+
+    Issue #4262: the tag may sit at any depth (inside a record or a list), and
+    the bridge import must not depend on the backend loader path still being
+    on `sys.path` — `run` removes it before any generated module executes, so
+    the bridge is preloaded while the path exists (run_command, next to
+    `preload_stdlib_host_modules`) and this import then resolves from
+    `sys.modules`."""
+    if not any(_has_wire_tag(v) for v in config.values()):
         return config
-    import bridge  # noqa: PLC0415 — the backend dir is on sys.path at load
+    import bridge  # noqa: PLC0415 — preloaded before the loader path is dropped
     return {key: bridge._decode_value(value, module)
             for key, value in config.items()}
 
@@ -3857,6 +3877,12 @@ def run_command(args, hold_once: bool = False) -> int:
     # (src/revl/stdlib_hosts.py).
     from .stdlib_hosts import preload_stdlib_host_modules  # noqa: PLC0415
     preload_stdlib_host_modules()
+    # issue #4262: the bridge rebuilds variant config wire tags at load
+    # (`_decode_wire_config`), which runs after the path is removed below, so
+    # import it HERE, while the loader path still exists — the same trick as
+    # the stdlib support modules just above: the later `import bridge`
+    # resolves from sys.modules. The path itself still comes off.
+    import bridge  # noqa: PLC0415,F401 — preloaded for _decode_wire_config
     # The backend directory is a trusted loader path, not an import capability
     # for generated user bodies. Keep the already-loaded runtime modules alive,
     # but remove the ambient path before any generated module is executed.
