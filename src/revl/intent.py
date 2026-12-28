@@ -823,8 +823,9 @@ def _ceiling_violation(intent: Intent, action: Action) -> Refusal | None:
                     "the spend or widen the declared ceiling (roadmap item 470)"
                 ),
             )
+    ceilings = intent.ceiling_map()
     for name in sorted(spent):
-        if name not in intent.ceiling_map():
+        if name not in ceilings:
             return Refusal(
                 violation=Violation.CEILING,
                 dimension="ceilings",
