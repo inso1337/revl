@@ -389,6 +389,7 @@ class _ModuleLoader:
         self._operator = (None if operator_sources is None else
                           {os.path.abspath(k): v for k, v in operator_sources.items()})
         self._trusted: dict[str, tuple] = {}
+        self._operator_uses_cache: dict[str, frozenset[str]] = {}
         self._stack: list[str] = []
         # Keys are normalised to abspath ONCE here. Every lookup below is by
         # abspath (`has_source`, `load`), so a relative key would never match
@@ -586,9 +587,14 @@ class _ModuleLoader:
         `use` path: then it is the operator's layout, not an author's probe."""
         if self._operator is None:
             return False
-        operator = self._operator.get(os.path.abspath(importer_path))
-        return operator is not None and use.path in _operator_text.operator_uses(
-            operator, os.path.abspath(importer_path))
+        abs_path = os.path.abspath(importer_path)
+        operator = self._operator.get(abs_path)
+        if operator is None:
+            return False
+        if abs_path not in self._operator_uses_cache:
+            self._operator_uses_cache[abs_path] = _operator_text.operator_uses(
+                operator, abs_path)
+        return use.path in self._operator_uses_cache[abs_path]
 
     def _exists(self, path: str) -> bool:
         if self._closed_world:
