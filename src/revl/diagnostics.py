@@ -503,6 +503,21 @@ OTHER_CODES = {
         "fix": "bind an approval policy to the session (`revl approve`), or "
                "give the emission a `compensate`",
     },
+
+    # ---- the lexer's refusals of a literal that would read wrong
+    "FALSE_ESCAPE": {
+        "category": "lex",
+        "guarantee": None,
+        "meaning": "a plain `\"...\"` or `'...'` string holds `\\n`, `\\t` or "
+                   "`\\r`. A plain string has two escapes, `\\\"` and `\\\\`, so "
+                   "the sequence would be a backslash and a letter, not a line "
+                   "break, a tab or a carriage return (issue #3434)",
+        "fix": "for the control character write `str_newline()`, `str_tab()` "
+               "or `str_char(13)` from stdlib/str.rvl, a backtick template "
+               "spanning two lines, or a `\"\"\"...\"\"\"` block; for a "
+               "backslash and a letter write `\\\\n`, `\\\\t` or `\\\\r` "
+               "(docs/strings.md)",
+    },
 }
 
 # The whole roster, for a miss: the catalogue plus the emitter codes above.

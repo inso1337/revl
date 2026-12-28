@@ -36,6 +36,9 @@ pub fn tok_reline(t: Token, line: Int) -> Token {
            before: t.before, raw: t.raw, file: t.file }
 }
 type Scan = { j: Int, out: Str, nl: Int }
+// A plain string's scan: `bad` is the index of the first `\n`, `\t` or `\r`
+// in its body (issue #3434), or -1.
+type QScan = { j: Int, out: Str, bad: Int }
 
 service TokenStream {
   fn lex(source: Str) -> List[Token]
@@ -225,13 +228,16 @@ fn radix_value(digits: Str, base: Int) -> Int {
 // code point (34 `"` or 39 `'`; item 382 adds the single-quote spelling, which
 // lexes to the same `string` token kind). The escape set is exactly the
 // reference `_lex_string`'s: `\<q>` yields a literal quote and `\\` a literal
-// backslash; every other backslash is preserved verbatim (so `\n` stays a
-// backslash and an `n`). `out` is the text, `j` the index AFTER the closing
-// quote. Unterminated / an embedded newline -> j = -1.
-fn scan_quoted(source: Str, i: Int, q: Int) -> Scan {
+// backslash; every other backslash is preserved verbatim (so `\d` stays a
+// backslash and a `d`). `out` is the text, `j` the index AFTER the closing
+// quote. Unterminated / an embedded newline -> j = -1. `bad` is where the
+// first backslash before `n`, `t` or `r` sits, which the caller refuses once
+// the string has closed (issue #3434), or -1.
+fn scan_quoted(source: Str, i: Int, q: Int) -> QScan {
   var j = i
   let n = source.length()
   var out = ""
+  var bad = 0 - 1
   while (j < n) {
     let cc = source.codepoint_at(j)
     if (cc == 92 && j + 1 < n) {
@@ -240,6 +246,8 @@ fn scan_quoted(source: Str, i: Int, q: Int) -> Scan {
         out = out.concat(source.charAt(j + 1))
         j += 2
       } else {
+        // 110 `n`, 116 `t`, 114 `r`
+        if (bad == 0 - 1 && (ncc == 110 || ncc == 116 || ncc == 114)) { bad = j }
         out = out.concat(source.charAt(j))
         j += 1
       }
@@ -247,14 +255,36 @@ fn scan_quoted(source: Str, i: Int, q: Int) -> Scan {
       if (cc == q) {
         let jj = j
         let text = out
-        return { j: jj + 1, out: text, nl: 0 }
+        let at = bad
+        return { j: jj + 1, out: text, bad: at }
       }
-      if (cc == 10) { return { j: 0 - 1, out: "", nl: 0 } }
+      if (cc == 10) { return { j: 0 - 1, out: "", bad: 0 - 1 } }
       out = out.concat(source.charAt(j))
       j += 1
     }
   }
-  return { j: 0 - 1, out: "", nl: 0 }
+  return { j: 0 - 1, out: "", bad: 0 - 1 }
+}
+
+// The reference's sentence for a plain string's `\n`, `\t` or `\r` whose
+// backslash is at `at` (issue #3434, `_reject_false_escape` in
+// src/revl/lexer.py): the letter, the 1-based column on its line, and what the
+// author meant. A plain string cannot span lines, so the line starts after the
+// last line break before `at`.
+fn false_escape_msg(source: Str, at: Int) -> Str {
+  var k = at - 1
+  while (k >= 0 && source.codepoint_at(k) != 10) { k -= 1 }
+  let letter = source.charAt(at + 1)
+  var meant = "a line break"
+  var article = "an"
+  if (letter == "t") {
+    meant = "a tab"
+    article = "a"
+  }
+  if (letter == "r") { meant = "a carriage return" }
+  return "a plain string holds `\\".concat(letter).concat("` at column ")
+    .concat((at - k).to_str()).concat(", which is a backslash and ")
+    .concat(article).concat(" `").concat(letter).concat("`, not ").concat(meant)
 }
 
 // Three consecutive `"` (code point 34) at j. The `"""` delimiter cannot be
@@ -716,6 +746,10 @@ fn step(source: Str, i: Int, line: Int) -> Step {
       return { i: source.length(), line: line,
                tok: { kind: "error", text: "plain string does not interpolate", line: line } }
     }
+    if (ss.bad != 0 - 1) {
+      return { i: source.length(), line: line,
+               tok: { kind: "error", text: false_escape_msg(source, ss.bad), line: line } }
+    }
     return { i: ss.j, line: line, tok: { kind: "string", text: ss.out, line: line } }
   }
   if (cc == 96) {
@@ -749,6 +783,10 @@ fn step(source: Str, i: Int, line: Int) -> Step {
     if (dollar_interp(sq.out)) {
       return { i: source.length(), line: line,
                tok: { kind: "error", text: "plain string does not interpolate", line: line } }
+    }
+    if (sq.bad != 0 - 1) {
+      return { i: source.length(), line: line,
+               tok: { kind: "error", text: false_escape_msg(source, sq.bad), line: line } }
     }
     return { i: sq.j, line: line, tok: { kind: "string", text: sq.out, line: line } }
   }
@@ -947,8 +985,11 @@ test "a `\"` escape does not close the string (item 183)" {
 test "a `\\\\` escape yields one backslash, and no other escape is processed" {
   let toks = lex_src("let a = \"a\\\\b\"")
   assert toks[3].text == "a\\b"
-  let raw = lex_src("let a = \"tab\\there\"")
-  assert raw[3].text == "tab\\there"
+  let raw = lex_src("let a = \"dig\\dit\"")
+  assert raw[3].text == "dig\\dit"
+  // issue #3434: `\t`, `\n` and `\r` are refused, not kept verbatim
+  let tab = lex_src("let a = \"tab\\there\"")
+  assert tab[3].kind == "error"
 }
 
 test "a host body's braces are balanced past a \"...\" string" {

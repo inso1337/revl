@@ -3,9 +3,12 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from revl.errors import RevlError  # noqa: E402
 from revl.lexer import lex  # noqa: E402
 
 
@@ -102,13 +105,20 @@ def test_trailing_escaped_backslash_before_close():
     assert _one_string(r'"path\\"') == "path\\"
 
 
-def test_backslash_n_is_still_two_literal_characters():
-    # additive: existing no-escape behaviour for `\n` is unchanged
-    assert _one_string(r'"a\nb"') == "a\\nb"
+def test_backslash_n_is_written_with_an_escaped_backslash():
+    # issue #3434: a bare `\n` is refused; `\\n` is the backslash and the `n`
+    assert _one_string(r'"a\\nb"') == "a\\nb"
+
+
+def test_a_bare_backslash_n_or_t_is_refused():
+    for src in (r'"a\nb"', r'"a\tb"', r'"a\rb"'):
+        with pytest.raises(RevlError) as excinfo:
+            lex(src, "t.rvl")
+        assert excinfo.value.code == "FALSE_ESCAPE"
 
 
 def test_lone_backslash_before_other_char_stays_literal():
-    assert _one_string(r'"a\tb"') == "a\\tb"
+    assert _one_string(r'"a\db"') == "a\\db"
 
 
 # --- item 203: a bare `$` in a plain string is ordinary literal text ---------

@@ -743,9 +743,14 @@ def _lex_string(source: str, i: int, line: int, filename: str, quote: str = '"')
 
     The escape set is deliberately minimal: `\\"` yields a literal `"` and
     `\\\\` a literal `\\`, so a string may contain either (item 183). Every
-    other backslash sequence is preserved verbatim — `\\n` is a literal
-    backslash and an `n`, not a newline — matching the no-escape semantics of
-    the triple-quoted form (docs/strings.md).
+    other backslash sequence is preserved verbatim (`\\d` is a backslash and a
+    `d`), matching the no-escape semantics of the triple-quoted form
+    (docs/strings.md), except the three refused below.
+
+    Issue #3434: `\\n`, `\\t` and `\\r` are refused (`FALSE_ESCAPE`), since
+    their author meant a line break, a tab or a carriage return and would get a
+    backslash and a letter. `\\\\n` is the spelling for the two characters. Any
+    other backslash sequence (`\\d` in a regex, say) is still verbatim.
 
     `$` is an ordinary literal character — including the shapes `$identifier`
     and `$$` (item 203). In 2.0 interpolation lives ONLY in backtick templates
@@ -762,15 +767,20 @@ def _lex_string(source: str, i: int, line: int, filename: str, quote: str = '"')
     """
     buf: list[str] = []
     n = len(source)
+    false_escape: tuple[int, str] | None = None
     while i < n:
         c = source[i]
         if c == "\\" and i + 1 < n and source[i + 1] in (quote, "\\"):
             # `\<quote>` and `\\` are the only escapes: emit the escaped
             # character and consume both. A `\` before anything else is a literal
-            # backslash (so `\n` stays two characters — no escape processing).
+            # backslash (so `\d` stays two characters: no escape processing).
             buf.append(source[i + 1])
             i += 2
             continue
+        if c == "\\" and false_escape is None and i + 1 < n and source[i + 1] in "ntr":
+            # issue #3434: noted here, refused once the string has closed, so
+            # an unterminated string still reports as unterminated.
+            false_escape = (i - source.rfind("\n", 0, i), source[i + 1])
         if c == quote:
             text = "".join(buf)
             # Both plain spellings, not just `"`: item 382 made `'...'` an equal
@@ -780,6 +790,8 @@ def _lex_string(source: str, i: int, line: int, filename: str, quote: str = '"')
             # spelling used to carry template and shell source as DATA, which is
             # the same false positive the backtick carve-out below covers.
             _reject_dollar_interpolation(text, line, filename)
+            if false_escape is not None:
+                _reject_false_escape(*false_escape, line, filename)
             return i + 1, text
         if c == "\n":
             raise RevlError(filename, line, "unterminated string literal")
@@ -812,6 +824,57 @@ def _reject_dollar_interpolation(text: str, line: int, filename: str) -> None:
              "`` `hi ${name}` ``; for literal `${...}` text (shell, JS, another "
              "template) use a triple-quoted string `\"\"\"echo ${HOME}\"\"\"` "
              "(docs/strings.md)",
+    )
+
+
+# issue #3434: the code a plain string's `\n`, `\t` or `\r` is refused under.
+FALSE_ESCAPE_CODE = "FALSE_ESCAPE"
+
+# What each refused letter was meant to be, the spellings that produce it, and
+# the sentence for the person who wrote it.
+_FALSE_ESCAPES = {
+    "n": ("a line break",
+          "write the line break itself inside a backtick template spanning two "
+          "lines, or `str_newline()` from stdlib/str.rvl, or a `\"\"\"...\"\"\"` "
+          "block"),
+    "t": ("a tab",
+          "write the tab itself inside a backtick template or a "
+          "`\"\"\"...\"\"\"` block, or `str_tab()` from stdlib/str.rvl"),
+    "r": ("a carriage return",
+          "use `str_char(13)` from stdlib/str.rvl, or `str_crlf()` for a CR LF "
+          "pair"),
+}
+
+_FALSE_ESCAPE_PLAIN = {
+    "n": "`\\n` in a plain string is two characters, a backslash and an `n`. "
+         "For a real line break use a backtick template over two lines or "
+         "`str_newline()`; for a real backslash write `\\\\n`.",
+    "t": "`\\t` in a plain string is two characters, a backslash and a `t`. "
+         "For a real tab use `str_tab()`; for a real backslash write `\\\\t`.",
+    "r": "`\\r` in a plain string is two characters, a backslash and an `r`. "
+         "For a real carriage return use `str_char(13)`; for a real backslash "
+         "write `\\\\r`.",
+}
+
+
+def _reject_false_escape(column: int, letter: str, line: int, filename: str) -> None:
+    """Issue #3434: a plain `"..."`/`'...'` string holding `\\n`, `\\t` or `\\r`.
+
+    The string has two escapes (`\\<quote>` and `\\\\`), so `"a\\nb"` is the four
+    characters `a`, `\\`, `n`, `b`, and nothing said so: the text went live with
+    a backslash and a letter where a line break was meant. `RevlError` has no
+    column field, so the column (of the backslash, 1-based) rides in the
+    message."""
+    meant, spellings = _FALSE_ESCAPES[letter]
+    article = "an" if letter in "nr" else "a"
+    raise RevlError(
+        filename, line,
+        f"a plain string holds `\\{letter}` at column {column}, which is a "
+        f"backslash and {article} `{letter}`, not {meant}",
+        hint=f"{spellings}; for a literal backslash and `{letter}` write "
+             f"`\\\\{letter}` (docs/strings.md)",
+        code=FALSE_ESCAPE_CODE, category="lex",
+        plain=_FALSE_ESCAPE_PLAIN[letter],
     )
 
 

@@ -20734,7 +20734,7 @@ fn tb_gen(t: Str, prop: Str, env: List[Bind], al: Map[Str, Str],
           .concat(head).concat("` contains itself (").concat(rstack.push(head).join(" -> "))
           .concat(") and cannot be generated"))
       }
-      return tb_gen_each(rf.split("\n"), 0, prop, env, al, rstack.push(head), vseen)
+      return tb_gen_each(rf.split(sc_nl()), 0, prop, env, al, rstack.push(head), vseen)
     }
     let cs = tenv_get(env, "cases ".concat(head))
     if (cs != "") {
@@ -20768,7 +20768,7 @@ fn tb_gen_fields(h: Str, env: List[Bind]) -> Str {
     }
     k += 1
   }
-  return out.join("\n")
+  return out.join(sc_nl())
 }
 
 fn tb_gen_each(fs: List[Str], k: Int, prop: Str, env: List[Bind], al: Map[Str, Str],
@@ -25643,6 +25643,12 @@ fn lex_dollar_scan(ts: List[Token]) -> Verd {
         .concat("— a complete `$")
         .concat("{...}` in it is refused, not emitted literally (issue #3502)")), t.line)
     }
+    // issue #3434: the lexer's `error` token already carries the reference's
+    // sentence for a plain string's `\n`, `\t` or `\r`; the tag is the
+    // reference's code.
+    if (t.kind == "error" && t.text.indexOf("a plain string holds `") == 0) {
+      return mk_verd(tagged("FALSE_ESCAPE", t.text), t.line)
+    }
     i += 1
   }
   return no_verd()
@@ -25708,10 +25714,10 @@ pub fn admit_src(src: Str) -> Str {
 // `RevlErrors` carrier — and NOT part of the gate crate's surface (the crate
 // splits `admit_src`'s single wire at the first `|`). A parse/foreign refusal
 // aborts before collection, so it rides alone with line 0. The row separator is
-// the two characters `\n`: a revl PLAIN string preserves `\n` verbatim (the
-// lexer's only escapes are `\"` and `\\`), so this is a literal backslash-n, not
-// a newline — no refusal message carries that sequence, so the test splits on
-// it unambiguously.
+// the two characters `\n`, spelled `"\\n"` (a plain string's `\\` is one
+// backslash, and a bare `\n` there is refused, issue #3434), so this is a
+// literal backslash-n, not a newline. No refusal message carries that
+// sequence, so the test splits on it unambiguously.
 pub fn admit_all(src: Str) -> Str {
   let ts = lex_src(src)
   let lxd = lex_dollar_scan(ts)
@@ -25749,7 +25755,7 @@ fn fmt_all(rs: List[Verd]) -> Str {
   var out = ""
   var i = 0
   while (i < rs.length()) {
-    if (i > 0) { out = out.concat("\n") }
+    if (i > 0) { out = out.concat("\\n") }
     out = out.concat(rs[i].line.to_str()).concat("|").concat(rs[i].v)
     i += 1
   }
@@ -28393,8 +28399,8 @@ fn jv_members(s: Str) -> List[ScMem] {
   return out
 }
 
-// A real newline. revl plain strings and template literals carry no escapes at
-// all (`"\n"` and `` `\n` `` are both a literal backslash-n), so the grammar's
+// A real newline. A plain string refuses `\n` and a template keeps it as a
+// literal backslash-n (neither has a newline escape), so the grammar's
 // line SEPARATOR is sourced here — the one place a genuine U+000A is needed.
 fn sc_nl() -> Str {
   return `
