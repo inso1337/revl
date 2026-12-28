@@ -469,3 +469,43 @@ def test_an_ambient_pythonpath_outside_the_repository_is_kept(
     assert code == 0
     assert "base result: FAILED" in text
     assert "head result: PASSED" in text
+
+
+def test_tar_export_always_uses_the_data_filter(tmp_path):
+    """Issue #4461: the export used `tarfile.extractall` with no `filter` on
+    Python < 3.11.4 (where `tarfile.data_filter` does not exist), which allows
+    path traversal, absolute paths and unsafe links from a malicious commit.
+    The fix requires Python >= 3.11.4 and always passes `filter="data"`."""
+    import io
+    import tarfile
+
+    # The interpreter must be new enough to have the data filter at all.
+    assert hasattr(tarfile, "data_filter"), (
+        "Python < 3.11.4 has no tarfile.data_filter; requires-python must "
+        "prevent this interpreter from running the tool")
+
+    # pyproject.toml must require the Python that has the filter.
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'requires-python = ">=3.11.4"' in pyproject, (
+        "requires-python must be >=3.11.4 so tarfile.data_filter exists")
+
+    # The export must not carry a no-filter fallback for older Pythons.
+    source = (ROOT / "tools" / "evidence_receipt.py").read_text(encoding="utf-8")
+    assert 'hasattr(tarfile, "data_filter")' not in source, (
+        "the hasattr fallback would extract without a filter on old Python")
+    assert 'filter="data"' in source
+
+    # Behavioural proof: the data filter refuses a path traversal entry.
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as archive:
+        info = tarfile.TarInfo("../evil.py")
+        payload = b"malicious"
+        info.size = len(payload)
+        archive.addfile(info, io.BytesIO(payload))
+    buf.seek(0)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    with tarfile.open(fileobj=buf) as archive:
+        with pytest.raises(tarfile.FilterError):
+            archive.extractall(dest, filter="data")
+    assert not (tmp_path / "evil.py").exists()
