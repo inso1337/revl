@@ -5991,6 +5991,16 @@ fn test_block_end(ts: &[Token], i: i64) -> i64 {
     return (0i64).checked_sub(1i64).expect("revl: Int overflow");
 }
 
+fn use_decl_end(ts: &[Token], i: i64) -> i64 {
+    if (atk(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "string") && atk(ts, (i).checked_add(2i64).expect("revl: Int overflow"), "{")) {
+        let e = close_brace(ts, (i).checked_add(2i64).expect("revl: Int overflow"));
+        if (e != (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
+            return e;
+        }
+    }
+    return skip_line(ts, i);
+}
+
 fn contains__m2(xs: &[String], s: &str) -> bool {
     return (xs.revl_index_of(&s.to_string()) != (0i64).checked_sub(1i64).expect("revl: Int overflow"));
 }
@@ -8775,6 +8785,9 @@ fn p_top(ts: Vec<Token>, i: i64, pg: Prog) -> Prog {
         return p_top(ts, (i).checked_add(1i64).expect("revl: Int overflow"), pg);
     }
     if (((t.text == "use") || (t.text == "test")) || (t.text == "type")) {
+        if (t.text == "use") {
+            return p_top(ts.clone(), use_decl_end(&ts, i), pg);
+        }
         if (t.text == "test") {
             let e = test_block_end(&ts, i);
             if (e != (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
@@ -17241,7 +17254,7 @@ fn cfg_owners_walk(ts: Vec<Token>, i: i64, a: CfgAcc) -> CfgAcc {
                         next = (j).checked_add(1i64).expect("revl: Int overflow");
                     } else {
                         if (t.text == "use") {
-                            next = skip_line(&ts, j);
+                            next = use_decl_end(&ts, j);
                         } else {
                             if (t.text == "test") {
                                 let e = test_block_end(&ts, j);
@@ -17614,7 +17627,7 @@ fn wf_decls_walk(ts: Vec<Token>, i: i64, a: WfAcc, retFirst: bool) -> WfAcc {
         return wf_decls_walk(ts, (i).checked_add(1i64).expect("revl: Int overflow"), a, retFirst);
     }
     if (t.text == "use") {
-        return wf_decls_walk(ts.clone(), skip_line(&ts, i), a, retFirst);
+        return wf_decls_walk(ts.clone(), use_decl_end(&ts, i), a, retFirst);
     }
     if (t.text == "test") {
         let e = test_block_end(&ts, i);
@@ -19981,7 +19994,7 @@ fn sig_walk(ts: Vec<Token>, i: i64, decls: &[Bind], acc: Vec<Bind>, al: std::col
         return sig_walk(ts, (i).checked_add(1i64).expect("revl: Int overflow"), decls, acc, al);
     }
     if (t.text == "use") {
-        return sig_walk(ts.clone(), skip_line(&ts, i), decls, acc, al);
+        return sig_walk(ts.clone(), use_decl_end(&ts, i), decls, acc, al);
     }
     if (t.text == "type") {
         return sig_walk(ts.clone(), type_decl_end(&ts, (i).checked_add(1i64).expect("revl: Int overflow")), decls, acc, al);
@@ -22125,7 +22138,7 @@ fn dp_refusal_at(ts: Vec<Token>, i: i64, gtys: Vec<Bind>, al: std::collections::
         return dp_refusal_at(ts.clone(), type_decl_end(&ts, (i).checked_add(1i64).expect("revl: Int overflow")), gtys, al);
     }
     if (t.text == "use") {
-        return dp_refusal_at(ts.clone(), skip_line(&ts, i), gtys, al);
+        return dp_refusal_at(ts.clone(), use_decl_end(&ts, i), gtys, al);
     }
     if (t.text == "test") {
         let e = test_block_end(&ts, i);
@@ -22222,7 +22235,7 @@ fn fb_refusal_at(ts: Vec<Token>, i: i64, gtys: Vec<Bind>, al: std::collections::
         return fb_refusal_at(ts.clone(), type_decl_end(&ts, (i).checked_add(1i64).expect("revl: Int overflow")), gtys, al);
     }
     if (t.text == "use") {
-        return fb_refusal_at(ts.clone(), skip_line(&ts, i), gtys, al);
+        return fb_refusal_at(ts.clone(), use_decl_end(&ts, i), gtys, al);
     }
     if (t.text == "test") {
         let e = test_block_end(&ts, i);
@@ -22310,7 +22323,7 @@ fn tb_refusal_at(ts: Vec<Token>, i: i64, gtys: &[Bind], al: std::collections::Ha
         return tb_refusal_at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), gtys, al, prop, seen);
     }
     if (t.text == "use") {
-        return tb_refusal_at(ts.clone(), skip_line(&ts, i), gtys, al, prop, seen);
+        return tb_refusal_at(ts.clone(), use_decl_end(&ts, i), gtys, al, prop, seen);
     }
     if (t.text == "test") {
         let e = test_block_end(&ts, i);
@@ -22543,7 +22556,7 @@ fn csh_universe(ts: Vec<Token>) -> CshU {
                                 nx = type_decl_end(&ts, (i).checked_add(1i64).expect("revl: Int overflow"));
                             } else {
                                 if (t.text == "use") {
-                                    nx = skip_line(&ts, i);
+                                    nx = use_decl_end(&ts, i);
                                 } else {
                                     if (t.text == "test") {
                                         let e = test_block_end(&ts, i);
@@ -24595,7 +24608,7 @@ fn event_decls_walk(ts: Vec<Token>, i: i64, al: std::collections::HashMap<String
         return event_decls_walk(ts, (i).checked_add(1i64).expect("revl: Int overflow"), al);
     }
     if (t.text == "use") {
-        return event_decls_walk(ts.clone(), skip_line(&ts, i), al);
+        return event_decls_walk(ts.clone(), use_decl_end(&ts, i), al);
     }
     if (t.text == "test") {
         let e = test_block_end(&ts, i);
@@ -34539,7 +34552,7 @@ fn tk_provided_mentioned(ts: Vec<Token>, al: std::collections::HashMap<String, S
                             i = (i).checked_add(1i64).expect("revl: Int overflow");
                         } else {
                             if (t.text == "use") {
-                                i = skip_line(&ts, i);
+                                i = use_decl_end(&ts, i);
                             } else {
                                 if (t.text == "type") {
                                     let d = decl_cases(ts.clone(), i, CaseAcc { binds: vec![], amb: vec![] }, al.clone());
@@ -36197,7 +36210,7 @@ fn own_fns_walk(ts: Vec<Token>, i: i64, acc: Vec<FnOwn>) -> Vec<FnOwn> {
         return own_fns_walk(ts.clone(), skip_line(&ts, i), acc);
     }
     if (t.text == "use") {
-        return own_fns_walk(ts.clone(), skip_line(&ts, i), acc);
+        return own_fns_walk(ts.clone(), use_decl_end(&ts, i), acc);
     }
     if (t.text == "test") {
         let e = test_block_end(&ts, i);
@@ -37464,7 +37477,7 @@ fn fns_walk(ts: Vec<Token>, i: i64, acc: String, cases: Vec<Bind>, colored: &[St
         return fns_walk(ts.clone(), skip_line(&ts, i), acc, cases, colored, sm, al, monos, origins, fnty, clones);
     }
     if (t.text == "use") {
-        return fns_walk(ts.clone(), skip_line(&ts, i), acc, cases, colored, sm, al, monos, origins, fnty, clones);
+        return fns_walk(ts.clone(), use_decl_end(&ts, i), acc, cases, colored, sm, al, monos, origins, fnty, clones);
     }
     if (t.text == "test") {
         let e = test_block_end(&ts, i);
@@ -38633,7 +38646,7 @@ fn test_secs_walk(ts: Vec<Token>, i: i64, acc: TestSecs, cases: Vec<Bind>, sm: s
         return test_secs_walk(ts, (i).checked_add(1i64).expect("revl: Int overflow"), acc, cases, sm, al);
     }
     if (t.text == "use") {
-        return test_secs_walk(ts.clone(), skip_line(&ts, i), acc, cases, sm, al);
+        return test_secs_walk(ts.clone(), use_decl_end(&ts, i), acc, cases, sm, al);
     }
     if (t.text == "test") {
         let e = test_block_end(&ts, i);
@@ -38686,7 +38699,7 @@ fn ir_walk(ts: Vec<Token>, i: i64, a: IrAcc, fname: &str, al: std::collections::
         return ir_walk(ts, (i).checked_add(1i64).expect("revl: Int overflow"), a, fname, al, st);
     }
     if (t.text == "use") {
-        return ir_walk(ts.clone(), skip_line(&ts, i), a, fname, al, st);
+        return ir_walk(ts.clone(), use_decl_end(&ts, i), a, fname, al, st);
     }
     if (t.text == "test") {
         let na = mk_iracc(a.svcs.clone(), a.comps.clone(), true, a.v2, a.col.clone(), a.sl.clone());

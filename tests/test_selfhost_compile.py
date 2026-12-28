@@ -1731,6 +1731,77 @@ def test_native_driver_resolves_a_use_on_the_import_path(
     assert got == want
 
 
+# Issue #4090: the native driver stepped a `use` declaration over by its
+# first line, so an import list spanning lines left its continuation tokens
+# at top level and the program loop refused them ("expected a top-level
+# declaration, found 'one'") where the reference admits the document. Every
+# top-level walker now steps a `use` over its whole span (lower.rvl
+# `use_decl_end`, the `test_block_end` pattern), so the list may span lines
+# as in the reference grammar.
+# Only externs travel across a native link (a used module's plain functions
+# do not), so the admission shapes carry nothing but the two pub externs.
+_USE_MODULE_4090 = (
+    "pub extern pure fn one() -> Int = @py { return 1 }\n"
+    "pub extern pure fn two() -> Int = @py { return 2 }\n"
+)
+_USE_MODULE_PRIVATE_4090 = _USE_MODULE_4090 + "fn hidden() -> Int { return 3 }\n"
+_USE_BODY_4090 = "fn f() -> Int { return one() }\nfn g() -> Int { return two() }\n"
+
+
+@pytest.mark.parametrize("use_decl", [
+    'use "./m.rvl" { one, two }',
+    'use "./m.rvl" {\n  one, two\n}',
+    'use "./m.rvl" {\n  one,\n  two,\n}',
+])
+def test_native_driver_admits_a_use_list_spanning_lines_4090(
+        compile_rvl, reference_emit, tmp_path, monkeypatch, use_decl):
+    """Issue #4090: an import list may span lines. The reference admits each
+    shape and the native driver now admits it too, emitting the reference's
+    bytes; the single-line shape is the control that the step is unchanged
+    where the list already fit on one line."""
+    monkeypatch.delenv("REVL_IMPORT_PATH", raising=False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "m.rvl").write_text(_USE_MODULE_4090, encoding="utf-8")
+    doc = tmp_path / "doc.rvl"
+    doc.write_text(use_decl + "\n" + _USE_BODY_4090, encoding="utf-8")
+    want = reference_emit["py"](compile_files([str(doc)]))
+    got = compile_rvl["compile_to_at"](
+        doc.read_text(encoding="utf-8"), "py", str(doc))
+    assert got == want
+
+
+@pytest.mark.parametrize("tier", ("py", "go", "java", "rust"))
+@pytest.mark.parametrize("case", ["unknown_name", "private_name", "missing_module"])
+def test_native_driver_refuses_a_spanning_use_the_reference_refuses_4090(
+        compile_rvl, tmp_path, monkeypatch, case, tier):
+    """Issue #4090, the refusal half: spanning the list over lines must not
+    launder a bad import past the driver's checks. An unknown name, a
+    module-private name and a missing target are refused by both engines
+    with the reference's sentence, exactly as their one-line twins are."""
+    monkeypatch.delenv("REVL_IMPORT_PATH", raising=False)
+    monkeypatch.chdir(tmp_path)
+    files = {
+        "unknown_name": ('use "./m.rvl" {\n  one, Nope\n}\n', _USE_MODULE_4090,
+                         "`Nope` is not a public declaration in"),
+        "private_name": ('use "./m.rvl" {\n  one, hidden\n}\n',
+                         _USE_MODULE_PRIVATE_4090,
+                         "`hidden` is module-private in"),
+        "missing_module": ('use "./nope.rvl" {\n  one\n}\n', None,
+                           "cannot find imported module"),
+    }
+    use_decl, module, message = files[case]
+    if module is not None:
+        (tmp_path / "m.rvl").write_text(module, encoding="utf-8")
+    doc = tmp_path / "doc.rvl"
+    doc.write_text(use_decl + _USE_BODY_4090, encoding="utf-8")
+    with pytest.raises(RevlError, match=re.escape(message)):
+        compile_files([str(doc)])
+    got = compile_rvl["compile_to_at"](
+        doc.read_text(encoding="utf-8"), tier, str(doc))
+    assert got.startswith("REFUSED|BAD|"), got[:160]
+    assert message in got, got[:300]
+
+
 def test_native_driver_refuses_a_bare_private_call_3004_3544(
         compile_rvl, tmp_path, monkeypatch):
     """Issues #3004/#3544: the reference refuses a BARE call to another
