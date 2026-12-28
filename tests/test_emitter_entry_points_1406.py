@@ -55,6 +55,14 @@ bitten by. `test_the_census_scanner_detects_a_new_entry_point` runs the scanner
 over synthetic source and asserts it flags an unrecorded emitter load. That
 control is a pure function over a string, so unlike a guard that proves itself
 from a live defect it keeps working after every defect above is fixed.
+
+Update (issue #4429): `_build_rust` no longer runs the emitter as a subprocess.
+It loads it in-process through `placement._tier_emitter`, the same loader the
+`_build_go` and `_build_java` rows above use, so its row now reads like theirs:
+a refusal answers `RuntimeError: rust emit failed: error: <diagnostic>` (the
+message the subprocess used to relay, byte-identical) and an internal FAULT
+propagates raw. The emitter CLI itself is unchanged and still renders its own
+refusal, as the CLI tests below pin.
 """
 
 from __future__ import annotations

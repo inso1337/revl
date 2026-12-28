@@ -4022,15 +4022,24 @@ def _build_rust(ir: dict, tmp: Path) -> str:
     dirty. Now `_stage_rust_runner` copies the crate with the emitted module to
     a content-hashed directory under the target dir and names the binary after
     the same hash, so each composition has its own binary and identical inputs
-    reuse it. `--locked` holds every key to the one resolved Cargo.lock."""
-    ir_json = tmp / "rust_ir.json"
-    ir_json.write_text(json.dumps(ir), encoding="utf-8")
-    emitted = _childproc.run([sys.executable, str(_BACKENDS_DIR / "rust" / "emit.py"), str(ir_json)],
-                             capture_output=True)
-    if emitted.returncode:
-        raise RuntimeError(f"rust emit failed:\n{emitted.stderr.strip()}")
+    reuse it. `--locked` holds every key to the one resolved Cargo.lock.
+
+    The emitter is loaded in-process through `_tier_emitter`, like the go and
+    java build steps (issue #4429, PERF-76): the subprocess paid a fresh
+    interpreter boot and a JSON round-trip of the whole IR per build. Not the
+    shared `backend_emit_module` — the rust emitter keeps per-emit render
+    state in module globals (`_V3_FN_TPARAMS`, `_BRIDGE_OPAQUE_TYPES`), so each
+    build takes a fresh module, the same isolation the subprocess gave. The
+    emitted source is byte-identical to the CLI's stdout (the CLI writes
+    `emit(ir)` with no extra newline), and a refusal keeps the relayed
+    `error: <diagnostic>` message."""
+    emit_module = _tier_emitter("revl_rust_emit", _BACKENDS_DIR / "rust" / "emit.py")
+    try:
+        components = emit_module.emit(ir)
+    except refusals(emit_module) as refusal:
+        raise RuntimeError(f"rust emit failed:\nerror: {refusal}") from refusal
     target_dir = _rust_runner_target_dir()
-    crate, binary = _stage_rust_runner(emitted.stdout, target_dir)
+    crate, binary = _stage_rust_runner(components, target_dir)
     build = _childproc.run(["cargo", "build", "--locked", "--manifest-path", str(crate / "Cargo.toml"),
                             "--target-dir", str(target_dir)],
                            capture_output=True)
