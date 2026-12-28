@@ -336,11 +336,16 @@ def unknown_component_refusals(ir: dict, placement: dict) -> list[dict]:
     return refusals
 
 
-def plan_refusals(ir: dict, placement: dict) -> list[dict]:
+def plan_refusals(ir: dict, placement: dict,
+                  classes: dict | None = None) -> list[dict]:
     """Every plan-time refusal the participant classes add for this map:
-    an unknown placed component, then any unsafe approval order."""
+    an unknown placed component, then any unsafe approval order. `classes` is
+    the derivation the caller already ran (issue #4411); when it is None it
+    is derived here."""
     refusals = unknown_component_refusals(ir, placement)
-    refusals.extend(order_refusals(participant_classes(ir, placement)))
+    if classes is None:
+        classes = participant_classes(ir, placement)
+    refusals.extend(order_refusals(classes))
     return refusals
 
 

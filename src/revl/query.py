@@ -693,10 +693,13 @@ def emitters(ir: dict, target: str) -> dict:
     )
 
 
-def withdrawal(ir: dict, component: str) -> dict:
+def withdrawal(ir: dict, component: str,
+               index: Composition | None = None) -> dict:
     """what breaks if I withdraw C? — the reactive cascade, in the order the
-    runtime tears it down."""
-    index = Composition(ir)
+    runtime tears it down. `index` is the Composition the caller already
+    built (issue #4411); when it is None one is built here."""
+    if index is None:
+        index = Composition(ir)
     if component not in index.entries:
         return _unknown("withdrawal", "component", component, index.entries)
 
