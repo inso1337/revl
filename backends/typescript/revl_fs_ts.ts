@@ -149,6 +149,20 @@
 // re-checked. A ts tier that needs the py tier's guarantee needs an `*at()`
 // binding, which is a native-addon decision this module does not get to make.
 //
+// `list_dir`: the chain is walked and the directory opened `O_DIRECTORY |
+// O_NOFOLLOW`, which holds it by identity. On Linux the names are then read
+// through that descriptor (`/proc/self/fd/N` reaches the open directory, not a
+// path resolved again), so the listing is the admitted directory's. Node has no
+// such door elsewhere (macOS's `/dev/fd/N` cannot be read as a directory), so
+// there the names are read by path, and the listing is kept only if, after the
+// read, the walk still reaches the same `(dev, ino)` and the ctime of every
+// directory from the root down to the listed one's parent is unchanged (a
+// rename changes it and it cannot be set back). A raced listing is taken again
+// up to `OPEN_ATTEMPTS` times, then answers `ERACE`. The residual, named: on a
+// host without `/proc`, a swap made and undone within one timestamp tick of the
+// filesystem is not detected; and a sibling created or removed in a parent
+// directory on every attempt answers `ERACE` where py lists.
+//
 // The APFS CoW clone is the other casualty: `fs.copyFileSync` with
 // `COPYFILE_FICLONE` clones BY NAME, and reopening the target by name is
 // exactly the race the fd exists to avoid, so `snapshotPreimage` copies through
@@ -264,7 +278,7 @@ export const PATH_FAMILIES: Record<string, readonly string[]> = {
     'parkCapturedSidecar', 'installParkedSidecar',
     'removeConfined', 'mkdirConfined', 'rmdirConfined', 'closeHandle',
     'discardWrite', 'readPinnedConfined', 'readBytesConfined',
-    'readTextConfined'],
+    'readTextConfined', 'listDirConfined'],
 }
 
 /** Read-only helpers an entry point may call. They observe and mutate nothing,
@@ -290,7 +304,7 @@ export const PATH_FAMILIES: Record<string, readonly string[]> = {
  * failure is a named `FsOpError` — never a guessed answer. */
 export const READ_HELPERS: readonly string[] = ['lexistsConfined', 'isDirConfined',
   'readPinnedConfined', 'readBytesConfined', 'readTextConfined',
-  'sameFileIdentity', 'pathRelation']
+  'listDirConfined', 'sameFileIdentity', 'pathRelation']
 
 /** Which positional arguments of a `syscall-time` entry point are PATHS (and so
  * must have come from a family 1-3 guard). The rest are handles or data. Peer
@@ -312,6 +326,7 @@ export const SYSCALL_PATH_ARGS: Record<string, readonly number[]> = {
   readPinnedConfined: [0],
   readBytesConfined: [0],
   readTextConfined: [0],
+  listDirConfined: [0],
 }
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0
@@ -2217,6 +2232,193 @@ function rawReadTextConfined(real: string): string {
   return text
 }
 
+/** One entry of a directory listing. Mirrors `stdlib/fs.rvl`'s
+ * `DirEntry = { name, kind, inside }`. */
+export interface DirEntry {
+  name: string
+  kind: string
+  inside: boolean
+}
+
+/** The entries of the directory `real`, one level, sorted by name. A READ
+ * helper (issue #3979), peer of py `list_dir_confined`: `stdlib/fs.rvl`'s
+ * `list_dir` is built from this.
+ *
+ * Node has no `fdopendir`, so the listing itself is read by name. What holds
+ * it to the directory the membership test admitted:
+ *
+ *   * every component from the root down to `real` is walked
+ *     (`assertRealDirChain`), refusing a symlinked component by type;
+ *   * `real` is then opened `O_DIRECTORY | O_NOFOLLOW`, so a link at the leaf
+ *     is refused, and the descriptor pins the directory's identity;
+ *   * after the names are read and typed, the chain is walked again and the
+ *     name's `(dev, ino)` must still equal the descriptor's, else `ERACE`.
+ *
+ * Kinds come from the directory entries themselves (`withFileTypes`), so a
+ * link is `link` and is never followed, an entry needs no per-name `lstat`
+ * (a readable directory without search permission lists as it does on py),
+ * and an entry removed while the listing runs is still listed rather than
+ * failing the call. An entry whose type the host cannot report is `other`.
+ * A link's `inside` is whether `resolveWithin` admits it and the resolved
+ * path holds no symlink, so a link loop answers `false` here as on py. The
+ * order is UTF-8 byte order, which is code point order, the order py sorts
+ * by; JS's default string order (UTF-16 units) differs outside the BMP. */
+function rawListDirConfined(real: string): DirEntry[] {
+  // A listing that raced a writer is taken again, a bounded number of times,
+  // before answering `ERACE`: on the by-name path an unrelated sibling
+  // created in a parent directory also moves the stamp.
+  for (let attempt = 0; attempt < OPEN_ATTEMPTS; attempt++) {
+    let fd = -1
+    try {
+      assertRealDirChain(real)
+      fd = fs.openSync(
+        real, fs.constants.O_RDONLY | DIR_OPEN_FLAG | O_NOFOLLOW | O_NONBLOCK)
+    } catch (e) {
+      const code = errnoCode(e)
+      if (code === 'ENOENT') {
+        throw new FsOpError(
+          'ENOENT', 'the directory to list does not exist', sanitized(real))
+      }
+      if (code === 'ENOTDIR') {
+        throw new FsOpError(
+          'ENOTDIR', 'the path to list is not a directory', sanitized(real))
+      }
+      if (code === 'ELOOP') {
+        throw new ConfinementError(
+          'EOUTSIDE',
+          'the directory to list is a symlink, so the listing would leave the '
+          + 'session workspace root',
+          sanitized(real))
+      }
+      throw e
+    }
+    try {
+      const st = fs.fstatSync(fd)
+      if (!st.isDirectory()) {
+        throw new FsOpError(
+          'ENOTDIR', 'the path to list is not a directory', sanitized(real))
+      }
+      let readFrom = real
+      if (listDirThroughFd()) {
+        const viaFd = `${PROC_FD_DIR}/${fd}`
+        const held = fs.statSync(viaFd, { bigint: true })
+        if (`${held.dev}:${held.ino}` === fdIdentity(fd)) readFrom = viaFd
+      }
+      const byName = readFrom === real
+      const before = byName ? parentChainStamp(real) : ''
+      const dirents = fs.readdirSync(readFrom, { withFileTypes: true })
+      const found = dirents.map((d) => {
+        let kind = 'other'
+        if (d.isSymbolicLink()) kind = 'link'
+        else if (d.isDirectory()) kind = 'dir'
+        else if (d.isFile()) kind = 'file'
+        return { name: String(d.name), kind }
+      })
+      found.sort((a, b) =>
+        Buffer.compare(Buffer.from(a.name, 'utf8'), Buffer.from(b.name, 'utf8')))
+      const out = found.map(({ name, kind }) => ({
+        name, kind,
+        inside: kind !== 'link' || linkInside(path.join(real, name)),
+      }))
+      if (before === null || !dirIsFd(fd, real)
+          || (byName && parentChainStamp(real) !== before)) {
+        continue
+      }
+      return out
+    } finally {
+      fs.closeSync(fd)
+    }
+  }
+  throw new FsOpError(
+    'ERACE',
+    'the directory to list, or a directory above it, kept changing while it '
+    + 'was being read, so no listing was returned',
+    sanitized(real))
+}
+
+/** Where `/proc/self/fd/N` reaches the open file itself (Linux), the listing
+ * is read through the held descriptor rather than by name. */
+const PROC_FD_DIR = '/proc/self/fd'
+
+/** Does this host list through the held descriptor? True on Linux with
+ * `/proc` mounted; false elsewhere (macOS's `/dev/fd/N` cannot be read as a
+ * directory), where the by-name read with the identity and ctime checks is
+ * used. */
+export function listDirThroughFd(): boolean {
+  if (process.platform !== 'linux') return false
+  try {
+    return fs.statSync(PROC_FD_DIR).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/** `O_DIRECTORY` where the host has it, so the open itself refuses a
+ * non-directory; the `fstat` check after the open covers a host without it. */
+const DIR_OPEN_FLAG = fs.constants.O_DIRECTORY ?? 0
+
+/** `(ino, ctime)` of every directory from the workspace root down to the
+ * PARENT of `real`, or `null` when one cannot be read. Renaming a name in a
+ * directory changes that directory's ctime, and ctime cannot be set back by a
+ * caller, so a swap of `real` (or of any directory above it) that is made and
+ * undone while the listing is read still changes this stamp. */
+function parentChainStamp(real: string): string | null {
+  const root = workspaceRoot()
+  const rel = path.relative(root, path.dirname(real))
+  if (real === root || rel.startsWith('..')) return ''
+  const parts = rel === '' ? [] : rel.split(path.sep)
+  const out: string[] = []
+  let cur = root
+  try {
+    for (const part of ['', ...parts]) {
+      if (part !== '') cur = path.join(cur, part)
+      const st = fs.lstatSync(cur, { bigint: true })
+      out.push(`${st.ino}:${st.ctimeNs}`)
+    }
+  } catch {
+    return null
+  }
+  return out.join('/')
+}
+
+/** Does the directory `real` still name the inode `fd` holds? The chain is
+ * walked again first, so a component swapped for a symlink answers no. */
+function dirIsFd(fd: number, real: string): boolean {
+  try {
+    assertRealDirChain(real)
+  } catch {
+    return false
+  }
+  const named = nameIdentity(real)
+  return named !== null && named === fdIdentity(fd)
+}
+
+/** Does the link `full` resolve inside the jail? Asked of the family-1 guard,
+ * plus one check: the resolved path must hold no symlink component, which is
+ * what a link loop leaves behind (an unresolvable path). Never opens the
+ * target. Peer of py `_link_inside`. */
+function linkInside(full: string): boolean {
+  let resolved: string
+  try {
+    resolved = resolveWithin(full)
+  } catch (e) {
+    if (e instanceof FsOpError) return false
+    throw e
+  }
+  const root = workspaceRoot()
+  const rel = path.relative(root, resolved)
+  let cur = root
+  for (const part of rel === '' ? [] : rel.split(path.sep)) {
+    cur = path.join(cur, part)
+    try {
+      if (fs.lstatSync(cur).isSymbolicLink()) return false
+    } catch {
+      return true      // a missing component: a dangling target, judged by place
+    }
+  }
+  return true
+}
+
 // ---------------------------------------------------------------------------
 // apply totality over the enumeration, then export the wrapped entry points
 // ---------------------------------------------------------------------------
@@ -2252,6 +2454,7 @@ const RAW: Record<string, (...a: never[]) => unknown> = {
   readPinnedConfined: rawReadPinnedConfined as (...a: never[]) => unknown,
   readBytesConfined: rawReadBytesConfined as (...a: never[]) => unknown,
   readTextConfined: rawReadTextConfined as (...a: never[]) => unknown,
+  listDirConfined: rawListDirConfined as (...a: never[]) => unknown,
   sameFileIdentity: rawSameFileIdentity as (...a: never[]) => unknown,
   pathRelation: rawPathRelation as (...a: never[]) => unknown,
 }
@@ -2326,6 +2529,9 @@ export const readBytesConfined =
 /** read helper, see `rawReadTextConfined`. */
 export const readTextConfined =
   GUARD.readTextConfined as typeof rawReadTextConfined
+/** read helper, see `rawListDirConfined`. */
+export const listDirConfined =
+  GUARD.listDirConfined as typeof rawListDirConfined
 /** identity read helper, see `rawSameFileIdentity`. */
 export const sameFileIdentity =
   GUARD.sameFileIdentity as typeof rawSameFileIdentity
@@ -2681,6 +2887,20 @@ export function fsReadText(p: string): FsResult<string> {
   try {
     const target = resolveWithin(p)
     return { kind: 'Ok', value: readTextConfined(target) }
+  } catch (e) {
+    if (e instanceof FsOpError) return { kind: 'Err', value: e.asError() }
+    throw e
+  }
+}
+
+/** The entries of the directory `p` names, once confined. The ts body of
+ * `stdlib/fs.rvl`'s `list_dir` (issue #3979). Same guard and same refusal
+ * vocabulary as `fsReadBytes`, with `ENOTDIR` for a path that is not a
+ * directory. */
+export function fsListDir(p: string): FsResult<DirEntry[]> {
+  try {
+    const target = resolveWithin(p)
+    return { kind: 'Ok', value: listDirConfined(target) }
   } catch (e) {
     if (e instanceof FsOpError) return { kind: 'Err', value: e.asError() }
     throw e

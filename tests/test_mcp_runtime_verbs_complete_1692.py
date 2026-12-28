@@ -10,7 +10,13 @@ so the result does not depend on whether this interpreter has the runtime) and
 the #1692 gate held OPEN, so each handler answers for itself. For every verb
 the server advertises, on a fresh session: try a recording `revl_load` (it
 fails without the runtime, as it would for an agent), then call the verb once
-with arguments that would make it act on a live composition. A verb is
+with arguments that would make it act on a live composition. Since issue #4826
+the operator gate runs before the runtime gate and `revl_fork`,
+`revl_fork_confirm` and `revl_restore` are fail-closed with no operator bound,
+so each fresh session also carries an operator holding every grant: reaching
+each handler is what lets the measurement say whether the handler needs the
+runtime (the server's documented ordering is that "you may not" outranks
+"this server cannot"). A verb is
 
 * RUNTIME when that call fails for lack of the runtime, and its runtime-free
   form (if `PLAN` gives one) fails the same way;
@@ -149,6 +155,7 @@ class _NoCordis(importlib.abc.MetaPathFinder):
 
 sys.meta_path.insert(0, _NoCordis())
 from revl.mcp import server
+from revl.mcp.operator import Grant, Operator
 from revl.mcp.session import Session
 
 server.set_runtime_available(True)  # the gate OPEN: measure the handlers
@@ -161,14 +168,26 @@ def call(name, args):
                               "params": {"name": name, "arguments": args}})
     return response["result"]["structuredContent"]
 
+def fresh_session():
+    # issue #4826: the operator gate runs BEFORE the runtime gate (the server
+    # documents that "you may not" outranks "this server cannot"), and
+    # revl_fork/revl_fork_confirm/revl_restore are fail-closed with no
+    # operator bound. Measuring which verbs NEED the runtime requires
+    # reaching each handler, so every fresh session carries an operator
+    # holding every grant: the gate allows and the handler answers for
+    # itself, exactly as it did when no profile was bound at all.
+    session = Session()
+    session.operator = Operator("measure", (Grant(("*",), ("*",), True),))
+    return session
+
 out = {}
 for verb, (args, alt) in plan.items():
-    server.SESSION = Session()
+    server.SESSION = fresh_session()
     call("revl_load", {"source": source, "record": True})
     first = call(verb, args)
     second = None
     if alt is not None:
-        server.SESSION = Session()
+        server.SESSION = fresh_session()
         second = call(verb, alt)
     out[verb] = [first, second]
 print(json.dumps(out))
