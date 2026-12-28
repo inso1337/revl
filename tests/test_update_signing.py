@@ -250,3 +250,38 @@ def test_an_exclusive_private_identity_write_never_opens_an_existing_file(
     write_private_identity(fresh, IDENTITY, exclusive=True)
     assert fresh.stat().st_mode & 0o777 == 0o600
     assert load_private_identity(fresh).key_id == IDENTITY.key_id
+
+
+def test_load_private_identity_refuses_a_group_or_world_readable_key(tmp_path):
+    """Issue #4456 (P3-PP-008): `load_private_identity` loaded a private key
+    file without checking its permissions, so a key another local user can
+    read (mode 0o644) was used without warning. It now refuses group/world
+    readable files."""
+    from revl.peer_identity import (IdentityError, write_private_identity,
+                                    load_private_identity)
+
+    target = tmp_path / "loose-key.json"
+    write_private_identity(target, IDENTITY)
+    target.chmod(0o644)  # loosen the permissions after the write
+    with pytest.raises(IdentityError, match="group or world"):
+        load_private_identity(target)
+    # Group-readable is refused too.
+    target.chmod(0o640)
+    with pytest.raises(IdentityError, match="group or world"):
+        load_private_identity(target)
+    # The writer's own 0o600 is accepted.
+    target.chmod(0o600)
+    assert load_private_identity(target).key_id == IDENTITY.key_id
+
+
+def test_private_key_from_seed_is_not_exported_as_public_api():
+    """Issue #4456 (P3-CRYPTO-003): `private_key_from_seed` derives a scalar
+    as a bare hash of the seed — no PBKDF2/scrypt/Argon2 — so a low-entropy
+    seed produces a low-entropy key. It is documented as fixtures-only, but it
+    was exported in `__all__`, signalling public API. It is no longer in
+    `__all__` (the function remains importable by name for fixtures)."""
+    from revl import tee_quote
+
+    assert "private_key_from_seed" not in tee_quote.__all__
+    # Still importable by name — the fixtures and tests use it.
+    assert callable(tee_quote.private_key_from_seed)
