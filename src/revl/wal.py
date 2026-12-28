@@ -573,6 +573,9 @@ def read_wal(path: str) -> dict:
             try:
                 line = raw_byte_line.decode("utf-8").strip()
                 entry = json.loads(line)
+                if not isinstance(entry, dict):
+                    raise json.JSONDecodeError(
+                        "record is not a JSON object", line, 0)
             except (json.JSONDecodeError, UnicodeDecodeError):
                 if index == last_content:
                     torn = True   # a partial FINAL record: the crash itself

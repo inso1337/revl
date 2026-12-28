@@ -199,3 +199,28 @@ def test_recover_over_a_torn_tail_does_not_raise_mid_file_corruption(tmp_path):
     recovery.recover(path, world=_RealWorld())  # a second pass reads the sealed file with no raise
     loaded = wal_core.read_wal(path)
     assert loaded["torn"] is False
+
+
+def test_a_non_object_json_line_is_a_clean_refusal_not_an_attribute_error(
+        tmp_path):
+    """Issue #4456 (P3-WAL-003): a WAL line that parses as JSON but is not an
+    object (`null`, a string, a number, an array) used to crash `read_wal` with
+    a bare `AttributeError` from `.get` on a non-dict. It is now classified the
+    same way as any other unparseable line: a clean `WALIntegrityError` (or a
+    torn tail when it is the final line), never a stack trace."""
+    import pytest
+
+    for payload in ("null", '"just a string"', "42", "[1, 2]", "true"):
+        path = tmp_path / "non-obj.wal"
+        path.write_text(_header_line() + payload + "\n"
+                        + '{"record": "effect", "seq": 0}\n',
+                        encoding="utf-8")
+        with pytest.raises(wal_core.WALIntegrityError,
+                           match="corrupt"):
+            wal_core.read_wal(str(path))
+        # The final-line case: a non-object as the LAST line is a torn tail,
+        # not a crash.
+        path2 = tmp_path / "non-obj-tail.wal"
+        path2.write_text(_header_line() + payload, encoding="utf-8")
+        loaded = wal_core.read_wal(str(path2))
+        assert loaded["torn"] is True, payload
