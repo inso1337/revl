@@ -1580,6 +1580,127 @@ fn p_sub_args(ts: List[Token], k: Int, acc: List[Expr]) -> SubHead {
   return { es: nx, i: r.i, ok: false }
 }
 
+// ------------------------------------ issue #4010: required streams
+//
+// A `requires <k>: Stream[T]` entry named as a bare head (`subscribe feed`,
+// an operand of `merge(feed, other)`) is not modelled here: the walk
+// resolves the name as a plain value and refuses it. What this section reads
+// is the fan-in's own grammar and rule 3.1 for a required stream.
+
+fn sub_var(e: Expr) -> Str {
+  return match e {
+    Var(v) => v,
+    _ => "",
+  }
+}
+
+fn sub_edge(s: Stmt, edge: Str) -> Stmt {
+  return { kind: s.kind, e: s.e, bind: s.bind, spawnTarget: s.spawnTarget,
+           awaited: s.awaited, line: s.line, inTimer: s.inTimer,
+           bindTy: s.bindTy, edge: edge }
+}
+
+// The fan-in's own grammar (parser.py `_stream_merge`), read at the `merge`
+// word: an operand is a nested `merge` or one bare word, then `,` or `)`, and
+// there are exactly two. An operand of any other shape is an ordinary
+// expression, which this reader does not follow: `ok` is false and `msg` is "".
+type SubFault = { msg: Str, line: Int, i: Int, ok: Bool }
+
+fn sub_merge_fault(ts: List[Token], k: Int) -> SubFault {
+  var i = k + 2
+  var n = 0
+  var more = true
+  while (more) {
+    if (atk(ts, i, "ident") && tkc(ts, i).text == "merge" && atk(ts, i + 1, "(")) {
+      let inner = sub_merge_fault(ts, i)
+      if (!inner.ok) { return inner }
+      i = inner.i
+    } else {
+      if (!atk(ts, i, "ident")) {
+        return { msg: atk(ts, i, ")") ? "expected an expression, found ')'" : "",
+                 line: tkc(ts, i).line, i: i, ok: false }
+      }
+      i += 1
+    }
+    n += 1
+    more = atk(ts, i, ",")
+    if (more) { i += 1 }
+  }
+  if (!atk(ts, i, ")")) {
+    let found = atk(ts, i, "eof") ? "" : py_word_repr(tkc(ts, i))
+    return { msg: found == "" ? "" : "expected ), found ".concat(found),
+             line: tkc(ts, i).line, i: i, ok: false }
+  }
+  if (n != 2) {
+    return { msg: "`merge` takes exactly 2 streams, got ".concat(n.to_str()),
+             line: tkc(ts, k).line, i: i, ok: false }
+  }
+  return { msg: "", line: 0, i: i + 1, ok: true }
+}
+
+// Rule 3.1 for a required stream (lower.py `_admit_stream_operand`,
+// `_lower_stream_head`): it is consumed once, by one subscription or one
+// fan-in. `reqs` are the `Stream[T]` requirements the body does not shadow.
+fn sub_chain_root(e: Expr) -> Str {
+  return match e {
+    Var(v) => v,
+    Call(c) => match c.target {
+      Field(f) => sub_chain_root(f.target),
+      _ => "",
+    },
+    _ => "",
+  }
+}
+
+// The one required stream whose element is `ev`, or "".
+fn sub_on_source(sreqs: List[Bind], ev: Str) -> Str {
+  var hit = ""
+  var n = 0
+  var i = 0
+  while (i < sreqs.length()) {
+    if (sreqs[i].ty == ev) {
+      hit = sreqs[i].name
+      n += 1
+    }
+    i += 1
+  }
+  return n == 1 ? hit : ""
+}
+
+fn sub_once_verdict(ss: List[Stmt], sreqs: List[Bind], locals: List[Str]) -> Verd {
+  var seen: List[Str] = []
+  var run: List[Str] = []
+  var i = 0
+  while (i < ss.length()) {
+    let g = ss[i].edge
+    let head = ss[i].kind == "effect" || g != "subscribe"
+    var n = ""
+    if (g == "subscribe") { n = head ? sub_chain_root(ss[i].e) : sub_var(ss[i].e) }
+    // `on <Event> as <x> { … }` with no `in` clause subscribes the one
+    // required `Stream[<Event>]` (lower.py `_lower_required_stream_handler`)
+    if (starts_with(g, "on:")) { n = sub_on_source(sreqs, g.slice(3, g.length())) }
+    if (n != "" && bind_has(sreqs, n) && !contains(locals, n)) {
+      if (head) {
+        seen = union_into(seen, run)
+        run = []
+      }
+      if (contains(seen, n)) {
+        return mk_verd(tagged("LIFECYCLE", "required stream `".concat(n)
+          .concat("` is already subscribed — a subscription is single-consumer (rule 3.1)")),
+          ss[i].line)
+      }
+      if (contains(run, n)) {
+        return mk_verd(tagged("LIFECYCLE",
+          "`merge` refuses the same stream source twice — a stream is single-consumer (rule 3.1)"),
+          ss[i].line)
+      }
+      run = run.push(n)
+    }
+    i += 1
+  }
+  return no_verd()
+}
+
 // The subscribe QUALIFIER tail — `policy <p>`, `buffer <n>`, `drain <n><unit>`,
 // `replay(…)` (parser.py `_subscribe_quals`). Every word in it is matched
 // verbatim against a closed set of bare idents, so none of it names anything to
@@ -1964,7 +2085,9 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
   if (t.kind == "ident" && t.text == "on" && atk(ts, lo + 1, "ident")
       && atw(ts, lo + 2, "as") && atk(ts, lo + 3, "ident")) {
     let ebn = tkc(ts, lo + 3).text
-    let ehead: List[Stmt] = [mkstmtb("expr", expr_bind_only(), ebn)]
+    // with no `in` clause the head carries the event, for `sub_once_verdict`
+    let ehead: List[Stmt] = [sub_edge(mkstmtb("expr", expr_bind_only(), ebn),
+      atw(ts, lo + 4, "in") ? "" : "on:".concat(tkc(ts, lo + 1).text))]
     var eb = lo + 4
     // the subject, when the clause is present, is the same bare-identifier
     // subscription name Slice 4's is, and is stepped over for the same reason.
@@ -2017,6 +2140,14 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
       return mk_srun(out2, hi)
     }
     return mk_srun(out2, rf.i)
+  }
+  // issue #4000: `assert <cond>` in a fn or test body. Its condition is an
+  // expression like any other, and a call in it is a call of the body; read
+  // as a bad expression the whole statement was skipped unread.
+  if (t.kind == "kw" && t.text == "assert") {
+    let ra = expr_at(ts, lo + 1)
+    if (is_bad(ra.e)) { return mk_srun([mkstmt("skip", ra.e)], hi) }
+    return mk_srun([mkstmt("expr", ra.e)], ra.i)
   }
   let r2 = expr_at(ts, lo)
   if (is_bad(r2.e)) { return mk_srun([mkstmt("skip", r2.e)], hi) }
@@ -6345,6 +6476,81 @@ fn group_end(ss: List[Stmt], i: Int) -> Int {
 // `_method_emissions`, and so the only walk whose labels are ordered this way.
 // A component activation body computes its reach elsewhere on the reference and
 // keeps the plain walk.
+// --------------------------------- issue #3985: block scope in a provide method
+//
+// The method walk resolves a bare name against every binding of the body
+// (`stmt_binds`, flat), so a name bound inside an `if` arm stayed visible after
+// the arm, and a name was visible ahead of its own `let`. The reference
+// resolves a read against the bindings in scope where it stands (`env.locals`,
+// restored when a block ends) and refuses it under G1. A plain `let`, a
+// compare-and-set bind and a spawn handle are all one case here: each is a
+// statement's `bind`.
+//
+// This pass walks the body lexically. A statement that reads a name the body
+// binds somewhere, at a point where that binding is not in scope, is walked
+// once more under the scope it really has, and what that walk refuses is the
+// verdict, in the walk's own words. A statement that reads no such name is not
+// walked again, so nothing else about the method's verdict moves. The names of
+// a match block arm stay visible after the arm, because the statement that
+// carries the match reads the arm's tail (`ba_rw`).
+fn msc_hidden(reads: List[Str], all: List[Str], vis: List[Str], i: Int) -> Bool {
+  if (i >= reads.length()) { return false }
+  if (contains(all, reads[i]) && !contains(vis, reads[i])) { return true }
+  return msc_hidden(reads, all, vis, i + 1)
+}
+
+// The context a statement is walked under: the names in scope, and the spawn
+// handles among them. `cx.handles` is the component's whole handle table, so a
+// handle the body binds elsewhere is taken out of it here.
+fn msc_ctx(cx: Ctx, all: List[Str], bound: List[Str]) -> Ctx {
+  var hs: Map[Str, Str] = Map.empty()
+  let ks = cx.handles.keys()
+  var i = 0
+  while (i < ks.length()) {
+    if (!contains(all, ks[i]) || contains(bound, ks[i])) {
+      hs = hs.set(ks[i], match cx.handles.lookup(ks[i]) { Some(c) => c, None => "" })
+    }
+    i += 1
+  }
+  return { svcs: cx.svcs, ambOps: cx.ambOps, reqMap: cx.reqMap,
+           caps: cx.caps, colored: cx.colored,
+           emittingNames: cx.emittingNames, asyncExterns: cx.asyncExterns,
+           scopeNames: bound, fnNames: cx.fnNames,
+           compName: cx.compName, fnAsyncSlots: cx.fnAsyncSlots,
+           underArrow: cx.underArrow, handles: hs,
+           provKeySvc: cx.provKeySvc, provAlias: cx.provAlias, svcTys: cx.svcTys,
+           localArrows: cx.localArrows, acqWhere: cx.acqWhere,
+           emitPos: cx.emitPos, acqRoot: cx.acqRoot, appr: cx.appr }
+}
+
+fn msc_stmts(ss: List[Stmt], i: Int, cx: Ctx, all: List[Str], bound: List[Str],
+             marks: List[Int]) -> Verd {
+  if (i >= ss.length()) { return no_verd() }
+  let s = ss[i]
+  let k = s.kind
+  if (k == "scope_open" || k == "arm_open") {
+    return msc_stmts(ss, i + 1, cx, all, bound, marks.push(bound.length()))
+  }
+  if ((k == "scope_close" || k == "arm_close") && marks.length() > 0) {
+    let m = marks[marks.length() - 1]
+    return msc_stmts(ss, i + 1, cx, all,
+                     k == "scope_close" ? bound.slice(0, m) : bound,
+                     marks.slice(0, marks.length() - 1))
+  }
+  if (k == "skip" && starts_with(s.edge, "pat:")) {
+    return msc_stmts(ss, i + 1, cx, all,
+                     bound.push(s.edge.slice(4, s.edge.length())), marks)
+  }
+  if (msc_hidden(ba_reads(s.e, []), all, bound, 0)) {
+    // the statement is read again from the list: `k` above took `s.kind`, and
+    // the rust tier does not hand a record on whole after a field left it
+    let a = walk_one_stmt(ss[i], msc_ctx(cx, all, bound), empty_ac())
+    if (a.msg != "") { return mk_verd(tagged(a.tag, a.msg), s.line) }
+  }
+  return msc_stmts(ss, i + 1, cx, all, s.bind == "" ? bound : bound.push(s.bind),
+                   marks)
+}
+
 fn walk_method_stmts(ss: List[Stmt], i: Int, cx: Ctx, a: Ac) -> Ac {
   if (i >= ss.length() || a.msg != "") { return a }
   let j = group_end(ss, i)
@@ -8083,10 +8289,11 @@ fn svc_local_refusal(recv: Expr, op: Str, marked: Bool, cx: Ctx) -> Str {
 //
 // FAIL-FAST and first in walk order: `fn`s in declaration order, then `test`
 // blocks, then components; within a call, the call itself before its callee
-// and arguments. The reference reports a `witnessed` violation ahead of these,
-// and an `acquire`-with-`undo` call in the same first-of slot; the gate ports
-// neither, so a program that trips one of those together with a deferred one
-// may report a different first refusal (none in the corpus does).
+// and arguments. An `acquire`-with-`undo` call shares the first-of slot (issue
+// #4000, `dfr_acquire_mark`). The reference reports a `witnessed` violation
+// ahead of these; the gate does not port that one here, so a program that
+// trips it together with one of these may report a different first refusal
+// (none in the corpus does).
 
 fn deferred_extern_names(ts: List[Token]) -> List[Str] {
   var out: List[Str] = []
@@ -8126,6 +8333,24 @@ fn dfr_value_msg(name: Str, where: Str) -> Str {
 
 fn dfr_callee_name(e: Expr) -> Str {
   return match e { Var(n) => n, _ => "", }
+}
+
+// Issue #4000 (lower.py `_refuse_effect_position_bound_externs_in_fn_body`, the
+// `acquire_undo` arm): the reference decides the `acquire` call in the same
+// walk and the same first-of slot as the `deferred` arms, so the acquire
+// externs ride in `dn` beside the deferred names. An entry is marked with a
+// space, which no identifier holds, so a value read never matches one.
+fn dfr_acquire_mark(name: Str) -> Str { return "acquire ".concat(name) }
+
+fn dfr_with_acquires(dn: List[Str], aq: List[Str], i: Int) -> List[Str] {
+  if (i >= aq.length()) { return dn }
+  return dfr_with_acquires(dn.push(dfr_acquire_mark(aq[i])), aq, i + 1)
+}
+
+fn dfr_acquire_call_msg(name: Str, where: Str) -> Str {
+  return "`acquire` extern `".concat(name).concat("` cannot be called in ")
+    .concat(where)
+    .concat("; its declared `undo` teardown would be dropped, leaving the acquisition irreversible (G4)")
 }
 
 // The first refusal one expression holds, or "". `calls` is false in a
@@ -8190,6 +8415,13 @@ fn dfr_call(target: Expr, args: List[Expr], dn: List[Str],
             emissionValues: Map[Str, Str], where: Str,
             inArrow: Bool, calls: Bool, bound: List[Str]) -> Str {
   let head = dfr_callee_name(target)
+  // issue #4000: an `acquire` extern with a declared `undo`, called in a
+  // fn/test body, where no teardown accumulator registers that `undo`. A name
+  // the body binds in scope at the call is that binding, not the extern.
+  if (calls && head != "" && contains(dn, dfr_acquire_mark(head))
+      && !contains(bound, head)) {
+    return dfr_acquire_call_msg(head, where)
+  }
   if (head != "" && contains(dn, head)) {
     // the CALL position: refused in a fn/test body, enqueued in a component
     if (calls) { return dfr_call_msg(head, where, inArrow) }
@@ -8283,7 +8515,9 @@ fn dfr_tests(ts: List[Token]) -> List[DfTest] {
       if (e == 0 - 1) { return out }
       let raw = tkc(ts, i + 1).text
       out = out.push({ name: raw, body: p_stmts(ts, i + 3, e - 1, []) })
-      i = e + 1
+      // `close_brace` answers the index PAST the brace: `e + 1` stepped over
+      // the head of a `test` written right after this one (issue #4000)
+      i = e
     } else {
       if (atk(ts, i, "{")) { depth += 1 }
       if (atk(ts, i, "}")) { depth -= 1 }
@@ -8294,7 +8528,7 @@ fn dfr_tests(ts: List[Token]) -> List[DfTest] {
 }
 
 fn deferred_reach_refusal(ts: List[Token], pg: Prog) -> Verd {
-  let dn = deferred_extern_names(ts)
+  let dn = dfr_with_acquires(deferred_extern_names(ts), acquire_extern_names(pg), 0)
   if (dn.length() == 0) { return no_verd() }
   var i = 0
   while (i < pg.fns.length()) {
@@ -11222,9 +11456,13 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
   let scx = ctx_scope(ctx_svc(ctx_arrows(ctx_alias(cx, setupAlias), setupArrows),
                               setupSvcTys), compLocals)
   let sa = walk_stmts(comp.setup, 0, scx, empty_ac())
+  let so = sub_once_verdict(comp.setup, comp.streamReqs, compLocals)
   if (sa.msg != "") {
-    return mk_verd(tagged(sa.tag, sa.msg), body_line(comp.setup, scx, comp.line))
+    let wl = body_line(comp.setup, scx, comp.line)
+    if (so.v != "" && so.line < wl) { return so }
+    return mk_verd(tagged(sa.tag, sa.msg), wl)
   }
+  if (so.v != "") { return so }
   // the ACTIVATION body's own type layer, run where the reference runs it: the
   // setup statements are lowered with the same machinery a provide-method body
   // is (`_lower_component_setup_stmt`'s `_sweep`), and a requirement call in one
@@ -11306,11 +11544,19 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
       let rb = mth_rebind(pm, union_into(pm.params, compLocals),
                           stmt_bind_lines(comp.setup, 0, []), comp.name, 0)
       let a = walk_method_stmts(pm.body, 0, mcx, empty_ac())
+      // issue #3985: the same body under the scope each statement really has
+      // (`msc_stmts`). It is ordered against the walk and the rebind by source
+      // line, as the reference raises all three in statement order.
+      let sc = msc_stmts(pm.body, 0, mcx, stmt_binds(pm.body, 0, []),
+                         union_into(compLocals, pm.params), [])
       if (a.msg != "") {
         let rl = refusal_line(pm.body, 0, mcx, empty_ac())
-        if (rb.v != "" && (rl == 0 || rb.line < rl)) { return rb }
+        if (rb.v != "" && (rl == 0 || rb.line < rl)
+            && (sc.v == "" || rb.line <= sc.line)) { return rb }
+        if (sc.v != "" && (rl == 0 || sc.line < rl)) { return sc }
         return mk_verd(tagged(a.tag, a.msg), body_line(pm.body, mcx, comp.line))
       }
+      if (sc.v != "" && (rb.v == "" || sc.line < rb.line)) { return sc }
       // docs/design/457 T3a, the provide-method half: the reference lowers a
       // provide-method body with the ordinary fn-body machinery
       // (`_lower_pure_stmt`), so every expression in one is TYPED exactly as a
@@ -20812,6 +21058,317 @@ fn tb_extern_end(ts: List[Token], i: Int) -> Int {
 }
 
 // Both passes, in the reference's order: the plain tests, then the prop tests.
+// ------------------------------------ the lifecycle script model (issue #4002)
+//
+// `_lower_lifecycle_body`: a `lifecycle test` body is a straight-line script,
+// so the reference tracks which components are loaded and which keys are
+// provided at every step, and checks a `load C with { … }` block against C's
+// `config`. Each sentence below is the reference's. They carry no code there,
+// so they ride the `TEST` tag the duplicate-name refusal uses; the type of a
+// config value is the one coded row (T1).
+//
+// One refusal per test, the first in step order, which is what the reference's
+// per-test recovery records (issue #3969). A step this reader cannot read ends
+// the walk of that test with no verdict, and a text with a `use` declaration is
+// not walked at all: its components and keys may come from a module. The pure
+// expressions of a step (a `call` argument, an `assert` condition) are not
+// judged here.
+type LcyCfg = { fields: List[Bind], required: List[Str] }
+type LcyGiven = { v: Verd, given: List[Str], ok: Bool }
+
+fn lcy_verd(msg: Str, line: Int) -> Verd { return mk_verd(tagged("TEST", msg), line) }
+
+fn lcy_has(xs: List[Bind], n: Str, i: Int) -> Bool {
+  if (i >= xs.length()) { return false }
+  if (xs[i].name == n) { return true }
+  return lcy_has(xs, n, i + 1)
+}
+
+fn lcy_without(xs: List[Str], n: Str) -> List[Str] {
+  var out: List[Str] = []
+  var i = 0
+  while (i < xs.length()) {
+    if (xs[i] != n) { out = out.push(xs[i]) }
+    i += 1
+  }
+  return out
+}
+
+fn lcy_ticked(xs: List[Str], i: Int, acc: Str) -> Str {
+  if (i >= xs.length()) { return acc }
+  let one = "`".concat(xs[i]).concat("`")
+  return lcy_ticked(xs, i + 1, acc == "" ? one : acc.concat(", ").concat(one))
+}
+
+// The `config { name: Type [= default] }` rows of the component declared at
+// `i`, and the names that carry no default. A type this reader cannot read, or
+// one under a taint wrapper, is left "" and its value is not typed.
+fn lcy_config_of(ts: List[Token], i: Int, al: Map[Str, Str]) -> LcyCfg {
+  var b = i
+  while (b < ts.length() && !atk(ts, b, "{") && !atk(ts, b, "eof")) { b += 1 }
+  if (!atk(ts, b, "{")) { return { fields: [], required: [] } }
+  let end = close_brace(ts, b)
+  if (end == 0 - 1) { return { fields: [], required: [] } }
+  var j = b
+  while (j < end && !(atw(ts, j, "config") && atk(ts, j + 1, "{"))) { j += 1 }
+  if (j >= end) { return { fields: [], required: [] } }
+  let ce = close_brace(ts, j + 1)
+  let cend = ce == 0 - 1 ? end : ce - 1
+  var k = j + 2
+  var fields: List[Bind] = []
+  var req: List[Str] = []
+  while (k < cend) {
+    if (atk(ts, k, "ident") && atk(ts, k + 1, ":")) {
+      let nm = tkc(ts, k).text
+      let tr = type_at(ts, k + 2)
+      let ty = tr.ok ? alias_subst(tr.ty, al) : ""
+      fields = fields.push({ name: nm, ty: taint_strip(ty) == ty ? ty : "" })
+      if (tr.ok && !atk(ts, tr.i, "=")) { req = req.push(nm) }
+      k = cfg_field_next(k, ir_config_default(ts, tr.i).i)
+    } else { k += 1 }
+  }
+  return { fields: fields, required: req }
+}
+
+// `_lower_lifecycle_config`, field by field in source order: a name the
+// component does not declare, a name given twice, then the value's type.
+fn lcy_load_config(ts: List[Token], lo: Int, hi: Int, comp: Str, cfg: LcyCfg,
+                   env: List[Bind]) -> LcyGiven {
+  var i = lo
+  var given: List[Str] = []
+  while (i < hi) {
+    if (atk(ts, i, ",")) { i += 1 }
+    else {
+      if (!atk(ts, i, "ident") || !atk(ts, i + 1, ":")) {
+        return { v: no_verd(), given: given, ok: false }
+      }
+      let nm = tkc(ts, i).text
+      let ln = tkc(ts, i).line
+      let r = expr_at(ts, i + 2)
+      if (is_bad(r.e) || r.i <= i + 2) { return { v: no_verd(), given: given, ok: false } }
+      if (!lcy_has(cfg.fields, nm, 0)) {
+        return { v: lcy_verd("`".concat(nm).concat("` is not a config field of ").concat(comp), ln),
+                 given: given, ok: true }
+      }
+      if (contains(given, nm)) {
+        return { v: lcy_verd("duplicate config field `".concat(nm).concat("`"), ln),
+                 given: given, ok: true }
+      }
+      let fty = bind_lookup(cfg.fields, nm, 0)
+      let tv = fty == "" ? tk_ok("")
+        : tk_check(r.e, fty, env, "config field `".concat(nm).concat("` of ").concat(comp))
+      if (starts_with(tv.v, "T1|")) { return { v: mk_verd(tv.v, ln), given: given, ok: true } }
+      given = given.push(nm)
+      i = r.i
+    }
+  }
+  return { v: no_verd(), given: given, ok: true }
+}
+
+fn lcy_missing(req: List[Str], given: List[Str], i: Int, acc: List[Str]) -> List[Str] {
+  if (i >= req.length()) { return acc }
+  return lcy_missing(req, given, i + 1, contains(given, req[i]) ? acc : acc.push(req[i]))
+}
+
+// The loaded component that provides `key` ("" when none does): the
+// reference's `provided` map, read off the header of each loaded component.
+fn lcy_owner(ts: List[Token], loaded: List[Str], key: Str, i: Int, acc: Str) -> Str {
+  if (i >= loaded.length()) { return acc }
+  let hit = lcy_has(comp_header_provs(ts, comp_decl_index(ts, loaded[i])), key, 0)
+  return lcy_owner(ts, loaded, key, i + 1, hit ? loaded[i] : acc)
+}
+
+fn lcy_key_known(ts: List[Token], comps: List[CompD], key: Str, i: Int) -> Bool {
+  if (i >= comps.length()) { return false }
+  if (lcy_has(comp_header_provs(ts, comp_decl_index(ts, comps[i].name)), key, 0)) {
+    return true
+  }
+  return lcy_key_known(ts, comps, key, i + 1)
+}
+
+fn lcy_svc(svcs: List[SvcD], name: Str, i: Int) -> SvcD {
+  if (i >= svcs.length()) { return { name: "", methods: [] } }
+  if (svcs[i].name == name) { return svcs[i] }
+  return lcy_svc(svcs, name, i + 1)
+}
+
+// The number of comma-separated arguments in `(lo .. hi)`, or -1 when one of
+// them is not an expression this reader reads.
+fn lcy_arg_count(ts: List[Token], lo: Int, hi: Int) -> Int {
+  var i = lo
+  var n = 0
+  while (i < hi) {
+    if (atk(ts, i, ",")) { i += 1 }
+    else {
+      let r = expr_at(ts, i)
+      if (is_bad(r.e) || r.i <= i) { return 0 - 1 }
+      n += 1
+      i = r.i
+    }
+  }
+  return n
+}
+
+type LcyCall = { v: Verd, i: Int, ret: Str }
+
+// `call key.op(args)` at `i` (`_lower_lifecycle_call`): the key has a loaded
+// provider, the operation is one of its service's, and the argument count is
+// the operation's. `i` is -1 when the step is not in that shape.
+fn lcy_call(ts: List[Token], i: Int, loaded: List[Str], pg: Prog) -> LcyCall {
+  let ln = tkc(ts, i).line
+  if (!ati(ts, i, "call") || !atk(ts, i + 1, "ident")) {
+    return { v: no_verd(), i: 0 - 1, ret: "" }
+  }
+  var k = i + 2
+  var key = tkc(ts, i + 1).text
+  if (atk(ts, k, ":") && atk(ts, k + 1, ":") && atk(ts, k + 2, "ident")) {
+    key = key.concat("::").concat(tkc(ts, k + 2).text)
+    k += 3
+  }
+  if (!atk(ts, k, ".") || !atk(ts, k + 1, "ident") || !atk(ts, k + 2, "(")) {
+    return { v: no_verd(), i: 0 - 1, ret: "" }
+  }
+  let method = tkc(ts, k + 1).text
+  let pe = close_paren(ts, k + 2)
+  if (pe == 0 - 1) { return { v: no_verd(), i: 0 - 1, ret: "" } }
+  let owner = lcy_owner(ts, loaded, key, 0, "")
+  if (owner == "") {
+    let msg = lcy_key_known(ts, pg.comps, key, 0)
+      ? "no provider for key `".concat(key).concat("` at this point")
+      : "unknown provision key `".concat(key).concat("`")
+    return { v: lcy_verd(msg, ln), i: pe, ret: "" }
+  }
+  let svcName = bind_lookup(comp_header_provs(ts, comp_decl_index(ts, owner)), key, 0)
+  let svc = lcy_svc(pg.svcs, svcName, 0)
+  if (svc.name == "") { return { v: no_verd(), i: pe, ret: "" } }
+  let m = find_msig(svc, method, 0)
+  let op = "`".concat(key).concat(".").concat(method).concat("`")
+  if (m.name == "") {
+    return { v: lcy_verd(op.concat(" is not an operation of service ").concat(svcName), ln),
+             i: pe, ret: "" }
+  }
+  let n = lcy_arg_count(ts, k + 3, pe - 1)
+  if (n == 0 - 1) { return { v: no_verd(), i: 0 - 1, ret: "" } }
+  if (n != m.ps.length()) {
+    return { v: lcy_verd(op.concat(" takes ").concat(m.ps.length().to_str())
+                           .concat(" argument(s), ").concat(n.to_str()).concat(" given"), ln),
+             i: pe, ret: "" }
+  }
+  return { v: no_verd(), i: pe, ret: m.ret }
+}
+
+fn lcy_body(ts: List[Token], lo: Int, hi: Int, pg: Prog, al: Map[Str, Str],
+            env: List[Bind]) -> Verd {
+  var loaded: List[Str] = []
+  var binds: List[Str] = []
+  var i = lo
+  while (i < hi) {
+    let t = tkc(ts, i)
+    let ln = t.line
+    var nx = 0 - 1
+    if (ati(ts, i, "load") && atk(ts, i + 1, "ident")) {
+      let cn = tkc(ts, i + 1).text
+      let di = comp_decl_index(ts, cn)
+      if (di == 0 - 1) { return lcy_verd("unknown component `".concat(cn).concat("`"), ln) }
+      if (contains(loaded, cn)) {
+        return lcy_verd("`".concat(cn).concat("` is already loaded"), ln)
+      }
+      let cfg = lcy_config_of(ts, di, al)
+      var given: List[Str] = []
+      nx = i + 2
+      if (atw(ts, nx, "with")) {
+        let ce = atk(ts, nx + 1, "{") ? close_brace(ts, nx + 1) : 0 - 1
+        if (ce == 0 - 1) { return no_verd() }
+        let g = lcy_load_config(ts, nx + 2, ce - 1, cn, cfg, env)
+        if (g.v.v != "") { return g.v }
+        if (!g.ok) { return no_verd() }
+        given = g.given
+        nx = ce
+      }
+      let missing = lcy_missing(cfg.required, given, 0, [])
+      if (missing.length() > 0) {
+        return lcy_verd("`load ".concat(cn).concat("` is missing required config ")
+                          .concat(lcy_ticked(missing, 0, "")), ln)
+      }
+      loaded = loaded.push(cn)
+    }
+    if (nx == 0 - 1 && ati(ts, i, "unload") && atk(ts, i + 1, "ident")) {
+      let cn = tkc(ts, i + 1).text
+      if (!contains(loaded, cn)) {
+        if (comp_decl_index(ts, cn) == 0 - 1) {
+          return lcy_verd("unknown component `".concat(cn).concat("`"), ln)
+        }
+        return lcy_verd("`".concat(cn).concat("` is not loaded at this point"), ln)
+      }
+      loaded = lcy_without(loaded, cn)
+      nx = i + 2
+    }
+    if (nx == 0 - 1 && ati(ts, i, "advance") && atk(ts, i + 1, "int")
+        && atk(ts, i + 2, "ident")) { nx = i + 3 }
+    if (nx == 0 - 1 && ati(ts, i, "abort")) {
+      if (loaded.length() == 0) {
+        return lcy_verd("`abort` has nothing to abort — no component is loaded at this point", ln)
+      }
+      loaded = []
+      nx = i + 1
+    }
+    if (nx == 0 - 1 && ati(ts, i, "call")) {
+      let c = lcy_call(ts, i, loaded, pg)
+      if (c.v.v != "") { return c.v }
+      nx = c.i
+    }
+    if (nx == 0 - 1 && t.kind == "kw" && t.text == "let" && atk(ts, i + 1, "ident")
+        && atk(ts, i + 2, "=")) {
+      let c = lcy_call(ts, i + 3, loaded, pg)
+      if (c.v.v != "") { return mk_verd(c.v.v, ln) }
+      let nm = tkc(ts, i + 1).text
+      if (c.i != 0 - 1 && contains(binds, nm)) {
+        return lcy_verd("`".concat(nm).concat("` is already declared in this lifecycle test"), ln)
+      }
+      binds = binds.push(nm)
+      nx = c.i
+    }
+    if (nx == 0 - 1 && t.kind == "kw" && t.text == "assert") {
+      if (ati(ts, i + 1, "no_residue")) { nx = i + 2 }
+      else {
+        let r = expr_at(ts, i + 1)
+        if (is_bad(r.e) || r.i <= i + 1) { return no_verd() }
+        let bare = match r.e { Var(n) => n, _ => "", }
+        if (bare != "" && !contains(binds, bare)) {
+          return lcy_verd("unknown lifecycle assertion `".concat(bare).concat("`"), ln)
+        }
+        nx = r.i
+      }
+    }
+    if (nx == 0 - 1) { return no_verd() }
+    i = nx
+  }
+  return no_verd()
+}
+
+fn lcy_refusals(ts: List[Token], pg: Prog, gtys: List[Bind],
+                al: Map[Str, Str]) -> List[Verd] {
+  var out: List[Verd] = []
+  if (has_use_decl(ts)) { return out }
+  let env = tenv_put(gtys, ba_ctx_test(), "1")
+  var depth = 0
+  var i = 0
+  while (i < ts.length() && !atk(ts, i, "eof")) {
+    let b = depth == 0 ? lifecycle_body_i(ts, i) : 0 - 1
+    let e = b == 0 - 1 ? 0 - 1 : close_brace(ts, b)
+    if (e != 0 - 1) {
+      let v = lcy_body(ts, b + 1, e - 1, pg, al, env)
+      if (v.v != "") { out = out.push(v) }
+      i = e
+    } else {
+      if (atk(ts, i, "{")) { depth += 1 }
+      if (atk(ts, i, "}")) { depth -= 1 }
+      i += 1
+    }
+  }
+  return out
+}
+
 fn test_refusals(ts: List[Token], gtys: List[Bind], al: Map[Str, Str]) -> List[Verd] {
   var out: List[Verd] = []
   let tv = tb_refusal_at(ts, 0, gtys, al, false, [])
@@ -23519,6 +24076,9 @@ fn collect_nonlink(ts: List[Token], pg: Prog, hands: List[MHand],
   // collects after the link. A test refusal never shares a line with a link
   // one, so collecting it here, ahead of the link rows, orders the same.
   refs = append_verds(refs, test_refusals(ts, nr_binds(ts, gtys), al))
+  // issue #4002: the lifecycle script model, one refusal per `lifecycle test`,
+  // collected with the test passes (`_lower_tests` lowers both in one loop).
+  refs = append_verds(refs, lcy_refusals(ts, pg, nr_binds(ts, gtys), al))
   return { done: false, refs: refs }
 }
 
@@ -25389,6 +25949,11 @@ fn stmt_parse_scan(ts: List[Token]) -> Verd {
       return mk_verd(tagged("BAD",
         "`effect await { … }` — the block effect form does not take `await` (item 131)"), ln)
     }
+    if (atw(ts, i, "subscribe") && atk(ts, i + 1, "ident")
+        && (tkc(ts, i + 1).text == "merge") && atk(ts, i + 2, "(")) {
+      let mf = sub_merge_fault(ts, i + 1)
+      if (mf.msg != "") { return mk_verd(tagged("BAD", mf.msg), mf.line) }
+    }
     if (head && (top == "test")) {
       let n = tkc(ts, i + 1)
       var word = ""
@@ -25417,6 +25982,11 @@ fn stmt_parse_scan(ts: List[Token]) -> Verd {
     }
     if (head && (top == "ltest") && at_word(ts, i, "swap")) {
       return mk_verd(tagged("BAD", "there is no `swap` statement"), ln)
+    }
+    // issue #4002: parser.py `lifecycle_stmt` refuses a `var` binding by name
+    if (head && (top == "ltest") && atw(ts, i, "var")) {
+      return mk_verd(tagged("BAD",
+        "`var` has no meaning in a lifecycle test — bindings name the result of a `call` and are single-assignment"), ln)
     }
     if (head && (top == "comp")) {
       if (atw(ts, i, "requires") || atw(ts, i, "provides")) {
