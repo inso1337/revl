@@ -23,8 +23,8 @@ def _tool():
 
 def _tree(tmp_path):
     root = tmp_path / "repo"
-    (root / "docs").mkdir(parents=True)
-    (root / "src").mkdir()
+    for d in ("docs", "src"):
+        (root / d).mkdir(parents=True)
     return root
 
 
@@ -394,12 +394,10 @@ def test_the_committed_ledger_covers_the_real_tree():
 def test_ci_lint_job_runs_the_checker_advisory():
     """Issue #2844: the CI lint job runs `--check` and does not fail on it.
 
-    Static, like the other `*_runs_in_ci` pins: it reads the workflow as
-    text. Dropping the step would let a stale anchor land unreported; dropping
-    `continue-on-error` before the ledger is small would red every PR that
-    shifts a cited line. Making the gate fatal is a deliberate edit of both
-    this test and the workflow.
-    """
+    Static like the other `*_runs_in_ci` pins (it reads the workflow as text).
+    Dropping the step lets a stale anchor land unreported; dropping
+    `continue-on-error` reds every PR shifting a cited line; making the gate
+    fatal is a deliberate edit of both this test and the workflow."""
     text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
         encoding="utf-8")
     step = "      - run: python3 tools/check_doc_refs.py --check\n"

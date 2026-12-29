@@ -16,7 +16,7 @@ fn head(xs: List[T]) -> T { return xs[0] }
 `T` is a wildcard only inside the function's own body; at every call site it is
 unified against the actual arguments. A single-uppercase name that *is* a
 declared type (`type S = A | B`) is an ordinary nominal type and is checked
-normally — the heuristic never wildcards a real type.
+normally; the heuristic never wildcards a real type.
 
 ## Explicit (roadmap item 6)
 
@@ -31,9 +31,9 @@ fn first[Elem](xs: List[Elem]) -> Elem { ... }
 
 The explicit form is a strict **superset** of the implicit one:
 
-- It can name a parameter the single-uppercase heuristic would miss — a
+- It can name a parameter the single-uppercase heuristic would miss (a
   multi-character name like `Elem`, which the implicit rule treats as a nominal
-  type. Only the explicit `[Elem]` makes it a type parameter.
+  type). Only the explicit `[Elem]` makes it a type parameter.
 - It states intent: the reader sees the parameters a function is generic over
   without scanning the signature for one-letter names.
 
@@ -71,14 +71,14 @@ parameter of the **enclosing** `fn`/`extern` signature (implicit or explicit),
 so `fn id[T](x: T) -> T { let f = (v: T): T => v  return f(x) }` means that
 `T`; else a declared type, record, variant or alias; else an ordinary opaque
 nominal, which types its own positions consistently and unifies with nothing.
-Never a fresh type parameter — otherwise `(x: Q): Q => x` would wildcard at
+Never a fresh type parameter; otherwise `(x: Q): Q => x` would wildcard at
 every call site and reopen exactly the hygiene hole above, this time with no
 `[T]` list anywhere for an author to reach for. Locked by
 `examples/rejections/t35_arrow_annotation_not_quantified.rvl`. Bounds are
 deferred here too: an arrow annotation is a plain type, and there is no place
 on an arrow to write one.
 
-**Bounds stay deferred.** `[T: Ord]` is not accepted — the list remains a
+**Bounds stay deferred.** `[T: Ord]` is not accepted; the list remains a
 plain name list, and there is no constraint machinery anywhere. No consumer
 demands bounds yet; when one does, the parameter list is where they will
 attach, but the checker does not build the machinery ahead of demand.
@@ -93,7 +93,7 @@ attach, but the checker does not build the machinery ahead of demand.
 
 `fn` and `extern` are allowed because they share one signature table
 (`_signature_table` in `lower.py`), so the same machinery covers both with no
-extra checker code — a generic host binding like
+extra checker code: a generic host binding like
 `extern pure fn identity[T](x: T) -> T` unifies at its call sites exactly as a
 generic `fn` does.
 
@@ -114,12 +114,12 @@ fn f[S](x: S) -> S { return x }   // error: type parameter `S` shadows a declare
 
 This is a deliberate choice over scoped shadowing. revl's implicit-generics
 rule specifically closed the hole where a one-letter name silently wildcarded a
-real `type S = A | B`; letting an explicit `[S]` reopen it — even scoped to one
-body — would resurrect the same "is this the ADT or a type variable?"
+real `type S = A | B`; letting an explicit `[S]` reopen it (even scoped to one
+body) would resurrect the same "is this the ADT or a type variable?"
 ambiguity. Renaming the parameter is cheap and unambiguous. Duplicate names in
 the list (`[T, T]`) and an empty list (`[]`) are also rejected.
 
-(Type *aliases* — `type S = Int` — are resolved away before the signature table
+(Type *aliases*, `type S = Int`, are resolved away before the signature table
 is built, so they are transparent substitutions and are not "declared types"
 for this check; an alias name is gone by the time shadowing is evaluated.)
 

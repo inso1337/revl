@@ -108,7 +108,7 @@ regenerated rather than edited.
 | gauntlet.md | needs-work | 18 |  |
 | gen-types.md | needs-work | 0 |  |
 | generation-history.md | current | 22 |  |
-| generics.md | needs-work | 9 |  |
+| generics.md | needs-work | 0 |  |
 | guarantees.md | needs-work | 0 |  |
 | guide-ai-agents.md | stale-fixed | 0 |  |
 | guide-humans.md | stale-fixed | 0 | yes |
