@@ -44,8 +44,7 @@ REPO = Path(__file__).resolve().parents[1]
 docgen = load_by_path("revl_docgen_under_test", REPO / "tools" / "docgen.py")
 
 
-# The committed table the generation carries human judgement across. `alpha.md`
-# has a status and a note to prove both survive; `beta.md` has neither.
+# The committed table carries human judgement across: alpha.md has status and note, beta.md neither.
 COMMITTED = (
     "| doc | status | em-dashes | tier-limit notes |\n"
     "|---|---|---|---|\n"
@@ -59,8 +58,7 @@ NO_EM_DASH = "beta has none.\n"
 
 @pytest.fixture
 def docs(tmp_path, monkeypatch):
-    """A stand-in `docs/` tree. Returns a writer; the caller builds the tree it
-    wants and calls `render()` to get the block body docgen would generate."""
+    """A stand-in `docs/` tree: a writer; `render()` gives the block body."""
     (tmp_path / "docs").mkdir()
     monkeypatch.setattr(docgen, "ROOT", tmp_path)
 
@@ -77,9 +75,7 @@ def render() -> str:
 
 
 def rows(block: str) -> dict[str, list[str]]:
-    return {
-        k: v for k, v in docgen.parse_rows(block).items() if k.endswith(".md")
-    }
+    return {k: v for k, v in docgen.parse_rows(block).items() if k.endswith(".md")}
 
 
 # --------------------------------------------------------------------------- #
@@ -105,8 +101,7 @@ def test_a_body_rewrite_that_keeps_the_em_dash_count_does_not_move_the_block(doc
 def test_carried_judgement_survives_a_body_rewrite(docs):
     docs("alpha.md", "a totally different body, still one — dash.\n")
     row = rows(render())["alpha.md"]
-    assert row[1] == "current"
-    assert row[3] == "keep me"
+    assert (row[1], row[3]) == ("current", "keep me")
 
 
 def test_the_row_carries_membership_em_dashes_and_judgement_and_nothing_else(docs):
@@ -150,12 +145,16 @@ def test_removing_a_doc_moves_the_block(docs, tmp_path):
     assert "beta.md" not in rows(after)
 
 
+def test_model_scheduling_carries_no_em_dash():
+    """#2418 slice: docs/model-scheduling.md has no U+2014 left."""
+    assert "\u2014" not in (REPO / "docs" / "model-scheduling.md").read_text(encoding="utf-8")
+
+
 def test_changing_a_doc_em_dash_count_moves_the_block(docs):
     before = render()
     docs("alpha.md", ONE_EM_DASH + "and now a second — dash.\n")
     after = render()
-    assert after != before
-    assert rows(after)["alpha.md"][2] == "2"
+    assert after != before and rows(after)["alpha.md"][2] == "2"
 
 
 def test_a_clean_doc_gaining_its_first_em_dash_moves_the_block(docs):
