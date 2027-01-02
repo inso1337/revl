@@ -116,6 +116,27 @@ CORPUS = [
     ("opt_top_level_some", 'fn v() -> Opt[Str] { return Some("x") }', r'"x"'),
     ("list_opt_mixed", 'fn v() -> List[Opt[Int]] { return [Some(1), None] }',
      r'[1,null]'),
+    # --- Map (issue #4211): a revl Map is a JS Map on ts, which JSON.stringify
+    # wrote as {} — the @ts replacer now converts it to a plain object, matching
+    # the py tier's dict. Let-bound so the go tier can pin the literal's type
+    # (a bare `Map.empty()` in return position is refused on go — a separate,
+    # pre-existing emitter limitation, not this issue's silent data loss).
+    ("map_single",
+     'fn v() -> Map[Str, Int] { let m: Map[Str, Int] = Map.empty()\n return m.set("a", 1) }',
+     r'{"a":1}'),
+    ("map_nested",
+     'fn v() -> Map[Str, Map[Str, Int]] { let m: Map[Str, Map[Str, Int]] = Map.empty()\n'
+     ' let i: Map[Str, Int] = Map.empty()\n return m.set("a", i.set("b", 2)) }',
+     r'{"a":{"b":2}}'),
+    ("map_in_list",
+     'fn v() -> List[Map[Str, Int]] { let m: Map[Str, Int] = Map.empty()\n return [m.set("a", 1)] }',
+     r'[{"a":1}]'),
+    ("map_bigint_value",
+     'fn v() -> Map[Str, Int] { let m: Map[Str, Int] = Map.empty()\n return m.set("n", 9007199254740993) }',
+     r'{"n":9007199254740993}'),
+    ("map_insertion_order",
+     'fn v() -> Map[Str, Int] { let m: Map[Str, Int] = Map.empty()\n return m.set("b", 2).set("a", 1) }',
+     r'{"b":2,"a":1}'),
 ]
 
 #: go now renders every shape byte-identically, records included (item 390:
@@ -125,8 +146,13 @@ CORPUS = [
 #: py/ts-only here and go's current bytes are pinned by
 #: `test_go_opt_still_marshals_as_the_revlOpt_struct` until the go prelude
 #: teaches `RevlOpt` to marshal as JSON (its own roadmap item, like the record
-#: caveat before item 390 fixed records).
-GO_CORPUS = [c for c in CORPUS if not c[0].startswith(("opt_", "list_opt"))]
+#: caveat before item 390 fixed records). `map_insertion_order` is py/ts-only
+#: too: `encoding/json` marshals a Go map's keys SORTED, so go writes
+#: `{"a":1,"b":2}` where py and ts keep insertion order (`{"b":2,"a":1}`) — a
+#: key-order divergence separate from issue #4211's silent data loss, and its
+#: own remainder until the go prelude gives maps the canonical order.
+GO_CORPUS = [c for c in CORPUS if not c[0].startswith(("opt_", "list_opt"))
+             and c[0] != "map_insertion_order"]
 
 
 def _run(tier: str, decl: str, expected: str) -> tuple[str, str]:

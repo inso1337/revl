@@ -217,6 +217,15 @@ self-consistency):
   `&` also stay raw: go's default `json.Marshal` HTML-escapes them, so the @go
   body encodes through a `json.NewEncoder` with `SetEscapeHTML(false)`.
 - **Key order** is record-declaration / insertion order (py dict, ts object).
+- **A `Map[Str, T]` stringifies as an object** (issue #4211): a revl Map is a
+  JS `Map` on ts, which `JSON.stringify` wrote as `{}` — the @ts replacer now
+  converts it with `Object.fromEntries`, so the entries survive and every
+  other replacer rule (bigint sentinels, `undefined` → `null`, the non-finite
+  refusal) keeps applying to the members, byte-identical to the py dict. Keys
+  keep insertion order on py/ts; **go caveat:** `encoding/json` marshals a Go
+  map's keys sorted, so a multi-key Map's key order diverges on go until the
+  go prelude gives maps the canonical order (that shape stays py/ts-only in
+  `tests/test_json_cross_tier_bytes.py`).
 - **Booleans/null** spelled `true`/`false`/`null`; **ints** exact, incl. beyond
   2^53 (py int, ts bigint replacer, go int64 — see the two Int/bigint notes).
 - **An absent `Opt` member keeps its key as `null`** on py and ts (issue

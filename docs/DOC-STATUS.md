@@ -174,7 +174,7 @@ regenerated rather than edited.
 | state-handoff.md | needs-work | 21 |  |
 | stdlib-2.0.md | current | 0 | yes |
 | stdlib-derived.md | current | 0 |  |
-| stdlib-json.md | needs-work | 58 |  |
+| stdlib-json.md | needs-work | 59 |  |
 | stdlib-list.md | current | 14 |  |
 | stdlib-memory.md | current | 0 |  |
 | stdlib-str.md | current | 12 |  |
