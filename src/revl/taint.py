@@ -3783,6 +3783,22 @@ class _FlowChecker:
                 if compensate is not None:
                     self._compensate_crossings(compensate, stmt, env)
             return
+        if step == "approval":
+            # issue #4468 P4-TAINT-003: the field expressions are the evidence
+            # the human supplies with `await approval[C] { ... }`, and they run
+            # as ordinary pure expressions — so their calls must go through the
+            # same sink and origin checks as any other value position. The
+            # generic fallback below walks lists through _stmt, which iterates
+            # children but never evaluates an expression node itself, so a call
+            # in a field position skipped every check: a Secret[T] reached a
+            # disclosure sink through `await approval[C] { evidence: logit(secret) }`
+            # compiling clean while the same call as an ordinary statement is
+            # refused. Fields lower as [name, expr] pairs
+            # (lower._lower_let_approval); the name is a plain string.
+            for pair in stmt.get("fields") or []:
+                expr = pair[1] if isinstance(pair, list) and len(pair) == 2 else pair
+                self.taint_of(expr, env)
+            return
         # any other statement shape: walk every child so nested calls (and their
         # sink checks) are visited, and any nested block threads the same env.
         for key, value in stmt.items():
