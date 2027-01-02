@@ -1070,6 +1070,45 @@ def test_extern_go_body_refuses_an_alias_the_preamble_binds(doc):
     assert "extern `shout`: '//revl:import fmt \"strings\"'" in str(err.value)
 
 
+_METHOD_WITNESSED_BOUND_DOC = """
+type Stash = { path: Str, bak: Str }
+type FsError = { code: Str }
+extern pure fn unstash(w: Stash) -> Unit = @go {
+	//revl:import os
+	_ = os.Rename(w.Bak, w.Path)
+	return
+}
+extern witnessed[fs] fn stash_path(p: Str) -> Result[Stash, FsError] undo unstash(result) = @go {
+	//revl:import os
+	bak := p + ".bak"
+	if err := os.Rename(p, bak); err != nil {
+		return RevlErr[Stash, FsError]{Value: FsError{Code: err.Error()}}
+	}
+	return RevlOk[Stash, FsError]{Value: Stash{Path: p, Bak: bak}}
+}
+service Ops { emission fn touch(p: Str) -> Result[Stash, FsError] }
+component Agent provides ops: Ops {
+  provide ops {
+    fn touch(p) {
+      let r = effect stash_path(p)
+      return r
+    }
+  }
+}
+"""
+
+
+def test_method_witnessed_bound_result_is_returned():
+    """A witnessed call BOUND in a provide-method body keeps the Ok-only
+    parked inverse of the statement form (`registerMethodWitnessed`), and the
+    bind names the call's Result so the method can return it."""
+    from revl import compile_source  # noqa: PLC0415
+    src = emit.emit(compile_source(_METHOD_WITNESSED_BOUND_DOC, "bound.rvl"))
+    assert ".registerMethodWitnessed(func() (_revlErr error) {" in src
+    assert " := _revlWit" in src
+    assert "let-effect not allowed" not in src
+
+
 def test_extern_go_body_refuses_one_alias_bound_to_two_paths():
     body = ('//revl:import tm "time"\n//revl:import tm "text/template"\n'
             "return nil")

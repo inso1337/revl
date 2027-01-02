@@ -809,13 +809,12 @@ def test_witnessed_effects_register_each_success_once(emitted, monkeypatch):
     assert "_revl_wit3 = stash(path)" in source
 
 
+# A bound witnessed call in a provide-method body (`let saved = effect
+# stash("x")`) is admitted now: its Result is a checked value and its declared
+# inverse still registers on `Ok` only (tests/test_provide_method_witnessed.py).
 @pytest.mark.parametrize("body, message", [
     ('component C { if (true) { effect stash("x") } }',
      "only `fail` .* may appear in a component guard"),
-    ('service S { emission fn save() }\n'
-     'component C provides s: S { provide s { fn save() {'
-     ' let saved = effect stash("x") } } }',
-     "only `spawn`"),
 ])
 def test_witnessed_source_boundaries_are_frontend_rejections(tmp_path, body, message):
     from revl.lower import RevlError
