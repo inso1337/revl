@@ -17,6 +17,7 @@ revl classification) and carries the rest of revl's *verified* lifecycle —
 them. `test_wit_cannot_carry_the_effect_that_revl_verifies` is that boundary.
 """
 
+import os
 import re
 import shutil
 import subprocess
@@ -155,6 +156,9 @@ def test_a_resource_exports_to_a_wit_resource_block(tmp_path):
     ("greeter.wit", "Greeter"),
     ("catalog.wit", "Catalog"),
     ("resource.wit", "Filesystem"),
+    # the worked example (examples/wit/): a render context whose destructor is
+    # the revl `undo` — an absolute path, so `FIXTURES / fixture` resolves to it
+    (str(ROOT / "examples" / "wit" / "render_context.wit"), "Render"),
 ])
 def test_import_export_round_trip_is_stable(fixture, service, tmp_path):
     ir1 = _ir_from_wit(fixture, tmp_path)
@@ -313,3 +317,113 @@ def test_cli_requires_a_selection(tmp_path):
     with pytest.raises(SystemExit) as excinfo:
         main(["export", "wit", str(rvl)])
     assert excinfo.value.code == 2
+
+
+# ------------------------------------ the worked example (examples/wit/)
+
+EXAMPLE_WIT = ROOT / "examples" / "wit"
+RENDER_RVL = EXAMPLE_WIT / "render_context.rvl"
+
+
+def test_render_context_example_uses_the_destructor_as_undo():
+    """The WIT destructor is the declared inverse of the acquire, and each
+    component threads the handle it bound into that same inverse (G4)."""
+    ir = compile_files([str(RENDER_RVL)])
+    new = next(e for e in ir["externs"] if e["name"] == "render_context_new")
+    assert new["class"] == "acquire"
+    assert new["returns"] == "RenderContext"
+    assert new["undo"]["callee"]["name"] == "render_context_drop"
+    for comp_name, bind in (("Renderer", "ctx"), ("Compositor", "overlay")):
+        comp = next(c for c in ir["components"] if c["name"] == comp_name)
+        (acq,) = [s for s in comp["body"] if s.get("step") == "let-effect"]
+        # the lowerer may rename the binding (`ctx` -> `ctx_`); the undo must
+        # name the SAME binding the acquire bound, whatever it lowered to
+        assert acq["bind"].rstrip("_") == bind
+        assert acq["acquire"]["name"] == "render_context_new"
+        assert acq["undo"]["name"] == "render_context_drop"
+        assert acq["undo"]["args"] == [{"kind": "name", "id": acq["bind"]}]
+
+
+def test_render_contexts_tear_down_in_reverse_activation_order():
+    """G7 across the WIT boundary: the consumer holding a context activates
+    after its provider, so its destructor runs first."""
+    from revl.run import _load_order  # noqa: PLC0415
+    ir = compile_files([str(RENDER_RVL)])
+    assert _load_order(ir) == ["Renderer", "Compositor"]
+    # the order the driver's teardown walks (`_dispose_all`)
+    assert list(reversed(_load_order(ir))) == ["Compositor", "Renderer"]
+
+
+@pytest.mark.parametrize("undo", [
+    " undo render_context_drop(ctx)",
+    " undo render_context_drop(overlay)",
+])
+def test_removing_the_destructor_undo_is_refused_by_g4(undo, tmp_path):
+    source = RENDER_RVL.read_text(encoding="utf-8")
+    assert undo in source
+    with pytest.raises(RevlError) as excinfo:
+        _compile(source.replace(undo, ""), tmp_path, "no_undo.rvl")
+    assert "undo" in str(excinfo.value)
+
+
+# --------------------------------------- the live runtime drop order (G7)
+
+_NEW_RETURNS = 'return {"handle": width * 100000 + height}'
+_DROP_RETURNS = "return None"
+_NEW_BODY = (
+    'import os; open(os.environ["RC_LOG"], "a")'
+    '.write(f"new {width}\\n"); ' + _NEW_RETURNS
+)
+_DROP_BODY = (
+    'import os; open(os.environ["RC_LOG"], "a")'
+    ".write(f\"drop {self['handle']}\\n\"); return None"
+)
+
+
+def _has_cordis() -> bool:
+    import importlib.util
+    return importlib.util.find_spec("cordis") is not None
+
+
+@pytest.mark.skipif(not _has_cordis(), reason="drives a live cordis-py composition; "
+                    "install it with `sh backends/python/setup.sh`")
+def test_the_runtime_drops_each_context_as_its_undo_last_activated_first(tmp_path):
+    """The destructor calls observed at runtime, not only derived on paper:
+    the static order test above asserts the load order and its reversal, which
+    `_dispose_all` walks — this one watches the destructors fire. A copy of the
+    example whose two extern bodies record to `$RC_LOG` (same signatures) runs
+    under `revl test` with an `abort` teardown, so the DERIVED reverse-
+    activation order is what runs; the example's own lifecycle test unloads
+    explicitly and would only re-prove the written sequence.
+
+    Ported from the competing #3854 (tests/test_wit_render_context_2707.py,
+    whose log read new 640, new 320, drop 320, drop 640); the handles here are
+    this example's own encoding."""
+    source = RENDER_RVL.read_text(encoding="utf-8")
+    assert source.count(_NEW_RETURNS) == 1, "the example's new body moved"
+    assert source.count(_DROP_RETURNS) == 1, "the example's drop body moved"
+    assert source.count("lifecycle test") == 1, "the example gained a lifecycle test"
+    recording = source.replace(_NEW_RETURNS, _NEW_BODY).replace(_DROP_RETURNS, _DROP_BODY)
+    head = recording.split("lifecycle test")[0]
+    path = tmp_path / "render_context_run.rvl"
+    path.write_text(head + '''
+lifecycle test "each context is dropped by its own undo, last activated first" {
+  load Renderer
+  load Compositor
+  abort
+  assert no_residue
+}
+''', encoding="utf-8")
+    log = tmp_path / "events.txt"
+    env = dict(os.environ, RC_LOG=str(log))
+    env["PYTHONPATH"] = str(ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")
+    result = subprocess.run([sys.executable, "-m", "revl", "test", str(path)],
+                            cwd=ROOT, env=env, capture_output=True, text=True,
+                            timeout=300)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "[py] pass: 1 test(s) passed" in result.stdout
+    # Renderer acquires (640, 480) -> handle 64000480 and activates first;
+    # Compositor acquires (64, 64) -> handle 6400064, activates second, so its
+    # destructor runs first (G7 observed, not derived on paper).
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        "new 640", "new 64", "drop 6400064", "drop 64000480"]

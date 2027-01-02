@@ -393,7 +393,7 @@ def _env_contract_problem(ir: dict, env: dict, config: dict,
         problems.append(
             f"{name} is the boot component: its values arrive through --env, not --config"
         )
-    problems.extend(_contract_violations(boot, env))
+    problems.extend(_contract_violations(boot, env, ir.get("types")))
     if not problems:
         return None
     rendered = "\n".join(f"  - {entry}" for entry in problems)
@@ -405,9 +405,11 @@ def _env_contract_problem(ir: dict, env: dict, config: dict,
     )
 
 
-def _contract_violations(boot: dict, env: dict) -> list[str]:
+def _contract_violations(boot: dict, env: dict,
+                         types: dict | None = None) -> list[str]:
     """Rules 2 and 4 over one name->value map: an undeclared key, a value of the
-    wrong declared type, and a value outside its declared bound.
+    wrong declared type, a value outside its declared bound, and an integer
+    outside the 64-bit range an `Int` field takes (`int_range_escape`).
 
     Split out from :func:`_env_contract_problem` because rule 1 (one door) is a
     CLI-shaped rule — it separates `--env` from `--config` — while these three
@@ -415,6 +417,7 @@ def _contract_violations(boot: dict, env: dict) -> list[str]:
     MCP `revl_load` seam has a single config channel, so a boot component's entry
     there IS the environment injection and is checked with exactly these rules
     (`revl.mcp.session.Session._enforce_environment_contract`)."""
+    from .composition import INT64_RANGE_TEXT, int_range_escape  # noqa: PLC0415
     fields = {f["name"]: f for f in (boot.get("config") or [])}
     problems: list[str] = []
     name = boot["name"]
@@ -426,7 +429,7 @@ def _contract_violations(boot: dict, env: dict) -> list[str]:
                 f" — {name} declares "
                 + (", ".join(sorted(fields)) if fields else "no fields")
             )
-    # rule 4 — declared bounds.
+    # rule 4 — declared bounds, and the range `Int` itself declares.
     for key in sorted(env):
         field = fields.get(key)
         if field is None:
@@ -438,6 +441,16 @@ def _contract_violations(boot: dict, env: dict) -> list[str]:
                          or (field.get("type") != "Bool" and isinstance(value, bool))):
             problems.append(
                 f'"{key}" is declared {field.get("type")} and the injected value is not'
+            )
+            continue
+        # issue #4034: `Int` is 64-bit on every tier, at any depth of the value
+        escape = int_range_escape(value, field.get("type"), key, types)
+        if escape is not None:
+            # Never the value: a contract field may be a credential.
+            at = "is" if escape == key else f"holds an Int at `{escape}`"
+            problems.append(
+                f'"{key}" is declared {field.get("type")} and the injected value '
+                f"{at} outside the 64-bit Int range {INT64_RANGE_TEXT}"
             )
             continue
         bound = field.get("bound")

@@ -3240,6 +3240,69 @@ def seam_typing(ir: dict, key_services: dict) -> dict:
     return {"signatures": signatures, "types": ir.get("types") or {}}
 
 
+def _int_paths(value, type_name, types: dict, path: list, out: list) -> None:
+    """Append `[path, "digits"]` for every `Int` inside `value`, walked by its
+    declared type (`List`, `Opt`, `Map`, a record). A variant payload is not
+    walked: parseWire reads the whole spec exactly, so a variant's `Int`
+    arrives exact on its own — what this side channel adds is the small
+    values parseWire still reads as `number` where this tier's `Int` is a
+    `bigint` (issue #4017)."""
+    from .typecheck import parse_type
+    head, args = parse_type(type_name)
+    if value is None:
+        return
+    if head == "Int":
+        if isinstance(value, int) and not isinstance(value, bool):
+            out.append([list(path), str(value)])
+        return
+    if head in ("List", "Set") and len(args) == 1 and isinstance(value, list):
+        for index, item in enumerate(value):
+            _int_paths(item, args[0], types, path + [index], out)
+        return
+    if head == "Opt" and len(args) == 1:
+        _int_paths(value, args[0], types, path, out)
+        return
+    if head == "Map" and len(args) == 2 and isinstance(value, dict):
+        for key, item in value.items():
+            _int_paths(item, args[1], types, path + [key], out)
+        return
+    spec = types.get(head) if isinstance(head, str) else None
+    if isinstance(spec, dict) and spec.get("kind") == "record" and isinstance(value, dict):
+        for fname, ftype in (spec.get("fields") or {}).items():
+            if fname in value:
+                _int_paths(value[fname], ftype, types, path + [fname], out)
+
+
+def int_config_text(ir: dict, config: dict) -> dict:
+    """Where each component's config holds an `Int`, with its decimal text,
+    for a node process (issue #4017): `{component: [[path, "digits"], ...]}`,
+    `path` being the field name then the list indices and map/record keys
+    down to the value.
+
+    The spec's `config` reaches node through bridge.ts's parseWire, which
+    keeps every integer literal exact — past 2^53 as a `bigint`, which is
+    what this tier's `Int` is (#4337) — but still reads a small integer as
+    a JS `number`, where an in-body `Int` literal is a `bigint`: on main
+    `config.small != 5` fired with `small = 5`. The runner sets each listed
+    path to `BigInt(text)`, so every `Int` arrives a `bigint` by the
+    field's declared type, whichever door filled it (`--env`, a composition
+    row, the host table), at any depth of a `List`, `Opt`, `Map` or record.
+    `config` itself is unchanged, so every other tier's spec is too."""
+    types = ir.get("types") or {}
+    out: dict = {}
+    for comp in ir.get("components") or []:
+        values = config.get(comp.get("name")) or {}
+        paths: list = []
+        for field in comp.get("config") or []:
+            fname = field.get("name")
+            if fname in values:
+                _int_paths(values[fname], field.get("type"), types, [fname],
+                           paths)
+        if paths:
+            out[comp["name"]] = paths
+    return out
+
+
 def host_ref_pins(ir: dict, own, files) -> dict:
     """The three host-module pin keys a placement spec carries for a process
     hosting the components `own` (item 396 option B / 410).
@@ -5251,6 +5314,7 @@ def run_placement(files, placement_path: str, once: bool = False,
             key_services = dict(provides[pname])
             key_services.update({k: e["service"] for k, e in proxies.items()})
             spec["typing"] = seam_typing(ir, key_services)
+            spec["intConfig"] = int_config_text(ir, own_config)
         if pname in model_handoffs:
             # item 515: this host's model schedule, re-derived and installed
             # by the child before any component activates. Absent for a host
@@ -6186,6 +6250,7 @@ def run_placement(files, placement_path: str, once: bool = False,
             key_services.update({k: e.get("service") for k, e in succ_spec["proxies"].items()
                                  if e.get("service")})
             succ_spec["typing"] = seam_typing(ir, key_services)
+            succ_spec["intConfig"] = int_config_text(ir, succ_spec["config"])
         # roadmap 421 F8: carry the predecessor's correlation guard onto the
         # successor. Without this a swap SILENTLY DISARMS the seam, because the
         # successor's serve spec is built fresh from socket/keys/methods and a

@@ -6352,6 +6352,17 @@ def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None,
             f"{_ident(p.get('name'), 'extern parameter name')}: {_ts_v3_type(p.get('type'))}"
             for p in ext.get("params") or []
         )
+        # issue #4016: the function holding the verbatim `@ts` body declares
+        # its parameters by their source spelling, so the body's `host` reads
+        # the argument, as on py (#3631) and go/java (#3620). The scaffolding
+        # ladder (`host` -> `host_`) stays on `params`, the wrappers' spelling:
+        # they hold no author text and read the runtime `host` themselves.
+        # The JS reserved-word rename still applies (a body cannot name one).
+        body_params = ", ".join(
+            f"{_mangle(_raw_ident(p.get('name'), 'extern parameter name'))}: "
+            f"{_ts_v3_type(p.get('type'))}"
+            for p in ext.get("params") or []
+        )
         returns = _ts_v3_type(ext.get("returns"))
         arg_list = ", ".join(
             _ident(p.get("name"), "extern parameter name")
@@ -6423,7 +6434,7 @@ def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None,
                 lines.append("}")
                 lines.append("")
             lines.append(
-                f"{export_kw}async function {impl}({params}): Promise<{returns}> {{")
+                f"{export_kw}async function {impl}({body_params}): Promise<{returns}> {{")
             for bind in _ts_secret_binds(ext):
                 lines.append("  " + bind)
             if config_bind:
@@ -6442,7 +6453,7 @@ def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None,
             lines.append(f"  return host.secretResult({impl}({arg_list}))")
             lines.append("}")
             lines.append("")
-        lines.append(f"{export_kw}function {impl}({params}): {returns} {{")
+        lines.append(f"{export_kw}function {impl}({body_params}): {returns} {{")
         for bind in _ts_secret_binds(ext):
             lines.append("  " + bind)
         if config_bind:
@@ -7143,6 +7154,36 @@ def _refuse_fault_tests(ir) -> None:
     )
 
 
+def _refuse_skip_tests(ir) -> None:
+    """issue #3449 fail-closed guard (PR #4241 review): a test carrying the
+    `skip` modifier on a tier whose emitter does not implement it is REFUSED
+    by name, never emitted with the modifier dropped. A dropped skip runs the
+    body and counts it as passed, which docs/design/dx/1-test-and-assert.md
+    #3449 forbids ("a skipped unit is never counted as passed on any tier").
+    The py tier implements the modifier (backends/python/emit.py
+    `_emit_tests`); the doc-specified ts mechanism (`it.skip` for an
+    unconditional skip, a `ctx.skip()` wrapper for `skip when`) is the
+    cross-tier port follow-up. Until that lands this tier refuses, naming the
+    tier, the test and the reason, so the gate reports TIER_REFUSED and no
+    runner can silently execute a skipped body."""
+    carrying = [
+        (test.get("name"), (test.get("skip") or {}).get("reason"))
+        for test in (ir or {}).get("tests") or []
+        if test.get("skip")
+    ]
+    if not carrying:
+        return
+    named = ", ".join(
+        f"test {name!r} (reason: {reason!r})" for name, reason in carrying)
+    raise EmitError(
+        f"`skip` on {named}: the ts tier does not implement the skip modifier "
+        f"yet, so it refuses the document rather than run a skipped test's "
+        f"body and count it as passed "
+        f"(docs/design/dx/1-test-and-assert.md #3449). Run it on the py tier, "
+        f"or drop the `skip` modifier for this tier."
+    )
+
+
 def _refuse_deferred_emissions(ir: dict) -> None:
     """Roadmap 245 Decision 2 tier gate: a CALL to a `deferred` emission needs a
     session-owner runtime (the deferral queue and the commit verb) this tier does
@@ -7329,6 +7370,7 @@ def emit(ir: dict, *, runtime_import: str = "../runtime.ts",
     _check_host_keys(ir)
 
     _refuse_fault_tests(ir)
+    _refuse_skip_tests(ir)
 
     version = ir.get("ir_version")
     # The unified `_Ctx` carrying the document type context is built inside

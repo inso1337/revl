@@ -12,13 +12,13 @@ brief is checked (`revl_check`); a brief that compiles is also queried
 
 | answers | n | full total | agent total | delta | full median | agent median |
 |---|---:|---:|---:|---:|---:|---:|
-| `revl_check` | 136 | 138984 | 98360 | -29.2% | 810 | 498 |
-| `revl_check`, ok | 84 | 66613 | 38473 | -42.2% | 780 | 445 |
-| `revl_check`, refused | 52 | 72371 | 59887 | -17.3% | 1404 | 1159 |
-| `revl_query_withdraw` | 80 | 27229 | 18606 | -31.7% | 338 | 230 |
-| `revl_query_withdraw`, ok | 80 | 27229 | 18606 | -31.7% | 338 | 230 |
+| `revl_check` | 136 | 93170 | 75490 | -19.0% | 397 | 323 |
+| `revl_check`, ok | 84 | 31983 | 25767 | -19.4% | 368 | 294 |
+| `revl_check`, refused | 52 | 61187 | 49723 | -18.7% | 1187 | 962 |
+| `revl_query_withdraw` | 80 | 21248 | 12545 | -41.0% | 265 | 156 |
+| `revl_query_withdraw`, ok | 80 | 21248 | 12545 | -41.0% | 265 | 156 |
 | `revl_query_withdraw`, refused | 0 | | | | | |
-| **every answer** | 216 | 166213 | 116966 | -29.6% | 779 | 444 |
+| **every answer** | 216 | 114418 | 88035 | -23.1% | 367 | 293 |
 
 The agent answer is larger than the full one on 0 of 216 answers. It lost a next-step fact on 0 of them (`ok`, `verdict`, the first
 diagnostic's code, line and fix, the `next` verbs, `admissible`, the
