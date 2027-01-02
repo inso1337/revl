@@ -1,0 +1,73 @@
+// A worked WIT resource whose destructor is the revl `undo`
+// (docs/wit-bridge.md §3 and §6; the WIT is examples/wit/render_context.wit,
+// the compute behind it the plain Rust crate examples/wit/render-context/).
+//
+// `render_context_new` is the WIT constructor, `render_context_drop` its
+// destructor. The extern declares the destructor as the acquire's inverse, and
+// each component that acquires a context threads the handle it bound into that
+// same inverse, so teardown releases the context that was really created (G4).
+// Removing the `undo` from either component is refused by G4.
+//
+// Two components hold a context: `Renderer` (the provider, activated first) and
+// `Compositor` (a consumer of `Renderer`, activated second). Teardown runs in
+// reverse activation order (G7): Compositor's context is dropped before
+// Renderer's. What revl guarantees is only that each destructor is called at
+// that point. Whether the destructor is correct, and what happens if it panics
+// or is dropped asynchronously, is trusted, not verified.
+
+type RenderContext = { handle: Int }
+
+// A host-local release, not an emission: a bracket inverse runs in teardown and
+// may not cross a boundary (G5). The importer declares its generated `_drop`
+// `emission` because WIT says nothing; a hand-written composition that uses the
+// destructor as an `undo` asserts it is a local release, and that assertion is
+// trusted, not verified.
+extern pure fn render_context_drop(self: RenderContext)
+= @py {
+      return None
+    }
+
+extern acquire fn render_context_new(width: Int, height: Int) -> RenderContext
+  undo render_context_drop(result)
+= @py {
+      return {"handle": width * 100000 + height}
+    }
+
+extern pure fn render_context_draw(self: RenderContext, frame: Int) -> Int
+= @py {
+      return self["handle"] + frame
+    }
+
+service Render {
+  fn draw(frame: Int) -> Int
+}
+
+service Scene {
+  fn frame(n: Int) -> Int
+}
+
+component Renderer provides render: Render {
+  let ctx = effect render_context_new(640, 480) undo render_context_drop(ctx)
+
+  provide render {
+    fn draw(frame) = render_context_draw(ctx, frame)
+  }
+}
+
+component Compositor requires render: Render provides scene: Scene {
+  let overlay = effect render_context_new(64, 64) undo render_context_drop(overlay)
+
+  provide scene {
+    fn frame(n) = render.draw(n) + render_context_draw(overlay, n)
+  }
+}
+
+lifecycle test "two render contexts tear down in reverse activation order" {
+  load Renderer
+  load Compositor
+  let f = call scene.frame(1)
+  assert f > 0
+  unload Compositor
+  unload Renderer
+  assert no_residue
+}
