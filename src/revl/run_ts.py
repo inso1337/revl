@@ -70,9 +70,24 @@ _RUNNER = _TS_DIR / "placement_runner.ts"
 # which the runner is not invoked with — matching `revl run --placement`).
 _MIN_NODE = (23, 6)
 
+_UNSET = object()
+_node_version_cache: "tuple[int, int] | None | object" = _UNSET
+
 
 def _node_version() -> "tuple[int, int] | None":
-    """(major, minor) of the node on PATH, or None when node is absent/broken."""
+    """(major, minor) of the node on PATH, or None when node is absent/broken.
+
+    Memoized per process: the node version is a property of the machine, not
+    of the document, so the subprocess probe runs at most once."""
+    global _node_version_cache
+    if _node_version_cache is not _UNSET:
+        return _node_version_cache
+    result = _node_version_uncached()
+    _node_version_cache = result
+    return result
+
+
+def _node_version_uncached() -> "tuple[int, int] | None":
     try:
         probe = _childproc.run(["node", "--version"], capture_output=True,
                                timeout=30)
