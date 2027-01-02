@@ -474,7 +474,7 @@ _CENSUS_RUNS: dict[tuple[str, str, str], dict] = {}
 #: Git-state keys already computed in this process, keyed by harness path.
 #: The git state is treated as process-invariant: two `git` subprocesses per
 #: call was the dominant cost of `oracle_census` on the verify path.
-_CENSUS_KEYS: dict[str, tuple[str, str, str] | None] = {}
+_CENSUS_KEY_CACHE: dict[str, tuple[str, str, str] | None] = {}
 
 
 def _census_key(harness: Path) -> tuple[str, str, str] | None:
@@ -485,10 +485,10 @@ def _census_key(harness: Path) -> tuple[str, str, str] | None:
     Memoized per harness path: the git state is a property of the tree, not
     of the caller, so the two `git` subprocesses run at most once per path."""
     real = str(harness.resolve())
-    if real in _CENSUS_KEYS:
-        return _CENSUS_KEYS[real]
+    if real in _CENSUS_KEY_CACHE:
+        return _CENSUS_KEY_CACHE[real]
     result = _census_key_uncached(harness)
-    _CENSUS_KEYS[real] = result
+    _CENSUS_KEY_CACHE[real] = result
     return result
 
 

@@ -24,8 +24,8 @@ from revl import cert  # noqa: E402
 def _reset_cache(monkeypatch):
     """Reset the module-level cache so each test starts fresh.
     No-op on base where the cache does not exist."""
-    if hasattr(cert, "_CENSUS_KEYS"):
-        monkeypatch.setattr(cert, "_CENSUS_KEYS", {})
+    if hasattr(cert, "_CENSUS_KEY_CACHE"):
+        monkeypatch.setattr(cert, "_CENSUS_KEY_CACHE", {})
 
 
 def test_census_key_cached_per_harness_path(monkeypatch, tmp_path):
@@ -33,7 +33,6 @@ def test_census_key_cached_per_harness_path(monkeypatch, tmp_path):
     _reset_cache(monkeypatch)
 
     call_count = 0
-    real_run = cert._childproc.run
 
     class _FakeProc:
         returncode = 0
@@ -70,7 +69,6 @@ def test_census_key_cache_keyed_on_harness_path(monkeypatch, tmp_path):
     _reset_cache(monkeypatch)
 
     call_count = 0
-    real_run = cert._childproc.run
 
     class _FakeProc:
         returncode = 0
@@ -110,7 +108,6 @@ def test_census_key_cache_stores_none(monkeypatch, tmp_path):
     _reset_cache(monkeypatch)
 
     call_count = 0
-    real_run = cert._childproc.run
 
     def counting_run(*args, **kwargs):
         nonlocal call_count
