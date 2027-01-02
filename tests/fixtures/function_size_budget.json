@@ -836,8 +836,14 @@
    },
    "run_placement.do_swap": {
     "recorded": 353,
-    "ceiling": 353,
-    "raised": []
+    "ceiling": 354,
+    "raised": [
+     {
+      "to": 354,
+      "why": "grew in #4033 (ts: an Int config value boots exact, as on py, issue #4017): the swap successor spec carries intConfig next to typing so its small Int config values arrive bigints; recorded at the measured size",
+      "pr": 4033
+     }
+    ]
    }
   }
  }
