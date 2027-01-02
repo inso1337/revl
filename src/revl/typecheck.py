@@ -69,6 +69,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import dataclasses
+import functools
 import math
 
 from . import model_answer as _model_answer
@@ -211,6 +212,26 @@ def match_arm_payload(cases_by_name: dict | None, scrutinee_t: str | None,
     return None
 
 
+@functools.lru_cache(maxsize=8192)
+def _parse_type_memo(name: str | None) -> tuple[str | None, tuple[str, ...]]:
+    """The memoized half of `parse_type` (issue #4376): the same pure
+    spelling parse, cached. One compile of selfhost/lower.rvl called
+    `parse_type` 698,206 times over 592 distinct spellings. Returns
+    immutable data; the public wrapper hands out a fresh list, so no caller
+    can mutate the memo. Bounded, so a long-running process (the LSP) that
+    sees unbounded spellings cannot grow it without limit."""
+    if not name:
+        return None, ()
+    fn = _split_fn_type(name.strip())
+    if fn is not None:
+        params, returns = fn
+        return FN_HEAD, tuple(params + [returns])
+    if "[" not in name or not name.endswith("]"):
+        return name, ()
+    head, _, rest = name.partition("[")
+    return head, tuple(_split_top_level(rest[:-1]))
+
+
 def parse_type(name: str | None) -> tuple[str | None, list[str]]:
     """"List[Row]" -> ("List", ["Row"]); "Str" -> ("Str", []).
 
@@ -218,16 +239,8 @@ def parse_type(name: str | None) -> tuple[str | None, list[str]]:
     what lets the rest of the algebra treat it as an ordinary type
     application (`format_type` puts the surface spelling back).
     """
-    if not name:
-        return None, []
-    fn = _split_fn_type(name.strip())
-    if fn is not None:
-        params, returns = fn
-        return FN_HEAD, params + [returns]
-    if "[" not in name or not name.endswith("]"):
-        return name, []
-    head, _, rest = name.partition("[")
-    return head, _split_top_level(rest[:-1])
+    head, args = _parse_type_memo(name)
+    return head, list(args)
 
 
 #: The heads that spell a function type. `parse_type` normalises the arrow
@@ -281,8 +294,13 @@ def is_function_type(name: str | None) -> bool:
 # admitted as `Str`, `Bool`, an ADT, `List[Int]`, `(Int) -> Int` and `Int` — in
 # both directions. An unresolvable head now fails CLOSED.
 
-def structural_fields(name: str | None) -> dict[str, str | None] | None:
-    """`"{a: Int, h: Str}"` -> `{"a": "Int", "h": "Str"}`; None if not one."""
+@functools.lru_cache(maxsize=4096)
+def _structural_fields_memo(name: str | None) -> tuple[tuple[str, str | None], ...] | None:
+    """The memoized half of `structural_fields` (issue #4376): the same pure
+    parse, cached — one compile called it 53,742 times over 399 distinct
+    spellings. Returns immutable data (None when the spelling is not a
+    structural record, a tuple of pairs otherwise, empty for `{}`); the
+    public wrapper hands out a fresh dict."""
     if not name:
         return None
     name = name.strip()
@@ -290,14 +308,20 @@ def structural_fields(name: str | None) -> dict[str, str | None] | None:
         return None
     inner = name[1:-1].strip()
     if not inner:
-        return {}
-    fields: dict[str, str | None] = {}
+        return ()
+    fields: list[tuple[str, str | None]] = []
     for part in _split_top_level(inner):
         key, sep, val = part.partition(":")
         if not sep:
             continue
-        fields[key.strip()] = val.strip() or None
-    return fields
+        fields.append((key.strip(), val.strip() or None))
+    return tuple(fields)
+
+
+def structural_fields(name: str | None) -> dict[str, str | None] | None:
+    """`"{a: Int, h: Str}"` -> `{"a": "Int", "h": "Str"}`; None if not one."""
+    memo = _structural_fields_memo(name)
+    return None if memo is None else dict(memo)
 
 
 def format_structural(fields: dict[str, str | None]) -> str:
