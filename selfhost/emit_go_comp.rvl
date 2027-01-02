@@ -716,7 +716,14 @@ fn comp_format(n: Any, env: CEnv) -> Str {
   let len = template.length()
   while (i < len) {
     let c = template.charAt(i)
-    if (c == "$" && i + 1 < len && is_ascii_digit(template.charAt(i + 1))) {
+    if (c == "$" && i + 1 < len && template.charAt(i + 1) == "$") {
+      // A4 (issue #4349): the frontend escapes a literal `$` as `$$` in the
+      // template. Emit one literal dollar and skip both chars BEFORE the
+      // `$N` scan, mirroring backends/go/emit.py `_format`.
+      out = out.concat("$")
+      text = text.concat("$")
+      i = i + 2
+    } else if (c == "$" && i + 1 < len && is_ascii_digit(template.charAt(i + 1))) {
       var j = i + 1
       while (j < len && is_ascii_digit(template.charAt(j))) { j = j + 1 }
       out = out.concat("%v")
