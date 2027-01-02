@@ -19,9 +19,32 @@ fn host(x: Int) -> Int { return x * 2 }
 fn record(x: Int) -> Int { return x }
 extern pure fn fetch(n: Int) -> Int = @ts { return n }
 
-// An extern parameter keeps the keyword ladder and the scaffolding names
-// (`static_` -> `static__`), and the verbatim body reads the emitted spelling.
+// An extern parameter takes TWO spellings (issue #4016, the PR #4032 hold).
+// The function holding the verbatim `@ts` body declares the SOURCE spelling
+// under the JS keyword ladder only: `static_` -> `static__` because `static`
+// is a JS keyword, while `host` stays `host`, so the body reads its argument.
+// The wrappers that hold no author text (the `Secret[T]` origin marking, the
+// computer-use crossing, the `@ts ref` thunk) declare the scaffolding ladder
+// instead (`host` -> `host_`, and the user's own `host_` -> `host__`), because
+// they read the runtime `host` themselves: a wrapper parameter spelled `host`
+// would shadow that import and miscompile (`host.secretResult(...)` applied to
+// the argument). Both spellings are pinned here so the byte-agreement oracle
+// holds the self-host emitter to the reference on this input class.
 extern pure fn keyword_param(static_: Int) -> Int = @ts { return static__ }
+
+// The body half: a plain extern is only the body function, so its parameter
+// keeps the source spelling and the verbatim body reads the argument.
+extern pure fn scaffold_body(host: Str) -> Str = @ts { return host }
+
+// The wrapper half: a declared `Secret[Str]` return moves the verbatim body
+// into `_revl_secret_<name>` (source spelling) and makes the exported name a
+// one-line `host.secretResult(...)` wrapper (scaffolding spelling) that reads
+// the runtime `host`, not its own parameter.
+extern pure fn scaffold_wrapper(host: Str) -> Secret[Str] = @ts { return host }
+
+// The ladder stays injective at the user's own rung: `host_` ladders to
+// `host__` on the wrapper and keeps `host_` on the body function.
+extern pure fn scaffold_rung(host_: Str) -> Secret[Str] = @ts { return host_ }
 
 pub fn pick(o: Opt[Str]) -> Str {
   return match o {
