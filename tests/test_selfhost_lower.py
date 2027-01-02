@@ -614,6 +614,10 @@ def _classify(e: RevlError) -> str:
             or "ternary branches disagree" in m
             or "record update requires" in m
             or "record literal for `" in m
+            # issue #4425: the `for ... of` iterable check, ported from
+            # lower.py's statement walk; code-less on the reference side, so
+            # it takes the TYPE tag like the other refusals the gate spells.
+            or "iterates a `List[...]`, got `" in m
             or "but the record has " in m):
         return "TYPE"
     # issue #3107: `verified fn` totality (`lower.py::_check_verified_totality`),

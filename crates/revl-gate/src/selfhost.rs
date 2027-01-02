@@ -21789,6 +21789,9 @@ fn fb_walk(steps: &[FbStep], i: i64, scope: Vec<Bind>, tys: Vec<Bind>, ret: Stri
         if (it.v != "") {
             return fb_type_refuse(it.v.clone(), s.line, scope, tys);
         }
+        if ((it.ty != "") && (parse_head(it.ty.clone()) != "List")) {
+            return fb_type_refuse(tk_no("TYPE", &((String::from("`for ... of` iterates a `List[...]`, got `").revl_concat(&tk_render(it.ty.clone()))).revl_concat("`"))).v, s.line, scope, tys);
+        }
         let ilo = tk_low(s.value.clone(), tys.clone());
         if (ilo != "") {
             return fb_type_refuse(ilo, s.line, scope, tys);
