@@ -2107,6 +2107,362 @@ def test_native_ir_lowers_a_capability_bound_secret(lower_to_ir):
     assert native["externs"] == reference["externs"]
 
 
+# Issue: `b += 2` in a provide method. The reference's `_do_assign` desugars the
+# compound spelling to `b = b + 2` (issue #721), so the IR is one `assign` step
+# whose value is the composed `bin`; the native producer matched `=` only and
+# refused the statement, dropping the component body with it.
+_COMPOUND_SOURCE = """service Acc { fn add(a: Int) -> Int }
+component Counter provides acc: Acc {
+  provide acc {
+    fn add(a) {
+      var b = a
+      b += 2
+      return b
+    }
+  }
+}
+"""
+
+
+def test_native_ir_desugars_a_compound_assignment_in_a_provide_method(lower_to_ir):
+    reference = compile_source(_COMPOUND_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_COMPOUND_SOURCE))["components"][0]
+    step = reference["body"][0]["methods"][0]["body"][1]
+    assert step["step"] == "assign"
+    assert step["value"]["kind"] == "bin" and step["value"]["op"] == "+"
+    assert "body" in native, native.get("unlowered")
+    assert native == reference
+
+
+# `fail` in an `every <x> in <sub>` handler: `_lower_stream_iter_step` lowers it
+# in the pure stratum next to the body's `emit` steps; the native handler body
+# read `emit` only and refused the whole component body.
+_ITER_FAIL_SOURCE = """service Sink { emission fn write(v: Str) }
+component Drain requires sink: Sink {
+  let src = effect Stream.source() undo src.close()
+  let sub = subscribe src undo sub.close()
+  every o in sub {
+    emit sink.write(o)
+    fail "stop"
+  }
+}
+"""
+
+
+def test_native_ir_lowers_a_fail_in_a_stream_handler(lower_to_ir):
+    reference = compile_source(_ITER_FAIL_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_ITER_FAIL_SOURCE))["components"][0]
+    body = reference["body"][2]["body"]
+    assert [s["step"] for s in body] == ["emit", "fail"]
+    assert "body" in native, native.get("unlowered")
+    assert native == reference
+
+
+# `await emit` in a timer or an `every <x> in <sub>` body. A timer body lowers its
+# emits through `_lower_emit_step` alone and colours the TIMER async; an
+# iteration runs `_admit_emit_async` per inner step, so the inner `emit` carries
+# `async: true`. The native handler and timer readers matched a bare `emit` only.
+_AWAIT_EMIT_SOURCES = {
+    "timer": """service Sink { emission async fn write(v: Str) }
+component Ticker requires sink: Sink {
+  every 1s {
+    await emit sink.write("tick")
+  }
+}
+""",
+    "iter": """service Sink { emission async fn write(v: Str) }
+component Drain requires sink: Sink {
+  let src = effect Stream.source() undo src.close()
+  let sub = subscribe src undo sub.close()
+  every o in sub {
+    await emit sink.write(o)
+  }
+}
+""",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_AWAIT_EMIT_SOURCES))
+def test_native_ir_lowers_an_await_emit_in_a_handler_body(lower_to_ir, shape):
+    source = _AWAIT_EMIT_SOURCES[shape]
+    reference = compile_source(source)["components"][0]
+    native = json.loads(lower_to_ir(source))["components"][0]
+    assert "body" in native, native.get("unlowered")
+    assert native == reference
+
+
+# A BOUND witnessed acquisition (`let r = effect put_w("a")`): the extern's
+# declared inverse is registered by the accumulator, so the reference's step is
+# `step, acquire, bind` with no `undo`. The native producer required an `undo`
+# on every bound acquisition and dropped the component body.
+_BOUND_WITNESSED_SOURCE = """type E = { code: Str }
+extern pure fn unput(k: Str) -> Unit = @py {
+    return
+}
+extern witnessed[store] fn put_w(k: Str) -> Result[Str, E]
+  undo unput(result) = @py {
+    return Ok(k)
+}
+component C {
+  let r = effect put_w("a")
+}
+"""
+
+
+def test_native_ir_lowers_a_bound_verified_witnessed_effect(lower_to_ir):
+    """The `verified` spelling of the same bound witnessed acquisition: the
+    reference writes `verified: true` after `bind`."""
+    source = _BOUND_WITNESSED_SOURCE.replace(
+        "let r = effect put_w", "let r = verified effect put_w")
+    reference = compile_source(source)["components"][0]
+    native = json.loads(lower_to_ir(source))["components"][0]
+    assert reference["body"][0].get("verified") is True
+    assert "body" in native, native.get("unlowered")
+    assert native == reference
+
+
+# `let s = effect shared open_sock() undo close_sock(s)` (item 308): the
+# reference carries the ownership mode as `mode: "shared"` on the step, after
+# `async` and before `inverse`; the native producer refused the `shared` word.
+_SHARED_SOURCE = """type Sock = { fd: Int }
+extern pure fn close_sock(h: Sock) = @py { return None }
+extern acquire fn open_sock() -> Sock undo close_sock(result) = @py { return {"fd": 1} }
+component C { let s = effect shared open_sock() undo close_sock(s) }
+"""
+
+
+def test_native_ir_lowers_an_effect_shared_acquisition(lower_to_ir):
+    reference = compile_source(_SHARED_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_SHARED_SOURCE))["components"][0]
+    assert reference["body"][0].get("mode") == "shared"
+    assert "body" in native, native.get("unlowered")
+    assert native == reference
+
+
+# A provider-side `replay(n)` on a stream source (item 130 §4.5): the reference
+# writes `{"count": n}` on the acquire node and as the step's last key.
+_SOURCE_REPLAY_SOURCE = """component C {
+  let src = effect Stream.source() replay(4) undo src.close()
+}
+"""
+
+
+def test_native_ir_lowers_a_source_replay_declaration(lower_to_ir):
+    reference = compile_source(_SOURCE_REPLAY_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_SOURCE_REPLAY_SOURCE))["components"][0]
+    assert reference["body"][0].get("replay") == {"count": 4}
+    assert "body" in native, native.get("unlowered")
+    assert native == reference
+
+
+# A consumer `replay(n)` at a `subscribe` (item 130 §4.5): admitted against the
+# source's own last-n declaration, the reference writes `{"count": n}` on the
+# subscribe acquire node and as the step's last key.
+_SUBSCRIBE_REPLAY_SOURCE = """component C {
+  let src = effect Stream.source() replay(4) undo src.close()
+  let sub = subscribe src replay(2) undo sub.close()
+  await sub.next()
+}
+"""
+
+
+def test_native_ir_lowers_a_subscribe_replay_request(lower_to_ir):
+    reference = compile_source(_SUBSCRIBE_REPLAY_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_SUBSCRIBE_REPLAY_SOURCE))["components"][0]
+    assert reference["body"][1].get("replay") == {"count": 2}
+    assert "body" in native, native.get("unlowered")
+    assert native == reference
+
+
+# `witnessed fn` / `witnessed[caps] fn` in a service (issue #1912): the other
+# bound a service operation may declare. `emission` stays false and the scope
+# rides its own `witnessed` key after `capabilities`; the native method reader
+# stopped at the word and the service's methods table came back empty.
+_WITNESSED_OP_SOURCES = {
+    "bare": """service Ops { witnessed fn run(x: Int) -> Int }
+""",
+    "scoped": """service Ops { witnessed[store] fn run(x: Int) -> Int }
+""",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_WITNESSED_OP_SOURCES))
+def test_native_ir_lowers_a_witnessed_service_operation(lower_to_ir, shape):
+    source = _WITNESSED_OP_SOURCES[shape]
+    reference = compile_source(source)["services"]
+    native = json.loads(lower_to_ir(source))["services"]
+    assert list(reference["Ops"]["methods"]) == ["run"]
+    assert "witnessed" in reference["Ops"]["methods"]["run"]
+    assert native == reference
+
+
+# `requires feed: Stream[E] replay(4)` (item 130 §6c): the required stream's
+# provider-side declaration, written under the component's `stream_replay` key
+# keyed by the require key; the native header reader skipped the clause.
+_REQUIRED_REPLAY_SOURCE = """event Tick(key: id) { id: Str, at: Int }
+component C requires feed: Stream[Tick] replay(4) {
+  let sub = subscribe feed undo sub.close()
+  await sub.next()
+}
+"""
+
+
+def test_native_ir_carries_a_required_stream_replay(lower_to_ir):
+    reference = compile_source(_REQUIRED_REPLAY_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_REQUIRED_REPLAY_SOURCE))["components"][0]
+    assert reference.get("stream_replay") == {"feed": {"count": 4}}
+    assert "body" in native, native.get("unlowered")
+    assert native == reference
+
+
+# `let w = effect spawn Worker undo w.dispose()` in a provide method: a
+# per-invocation child. The reference lowers it through the same `spawn` node
+# the activation body uses; the native method reader refused the statement.
+_METHOD_SPAWN_SOURCE = """service S { fn f(a: Int) -> Int }
+component Worker { }
+component C provides s: S {
+  provide s {
+    fn f(a) {
+      let w = effect spawn Worker undo w.dispose()
+      return a
+    }
+  }
+}
+"""
+
+
+def test_native_ir_lowers_a_spawn_in_a_provide_method(lower_to_ir):
+    reference = next(c for c in compile_source(_METHOD_SPAWN_SOURCE)["components"]
+                     if c["name"] == "C")
+    native = next(c for c in json.loads(lower_to_ir(_METHOD_SPAWN_SOURCE))["components"]
+                  if c["name"] == "C")
+    assert "body" in native, native.get("unlowered")
+    assert native == reference
+    # key order included: the reference's method-spawn arm builds the step as
+    # `{step, bind, acquire, undo}` (bind second, lower.py), and the ownership
+    # walk stamps `inverse` after it — the native writer must match that order,
+    # not merely the same keys
+    assert json.dumps(native) == json.dumps(reference)
+
+
+# `let l = effect lease <cap> ttl <d> uses <n> undo l.revoke()` (item 294):
+# the reference's `_lower_lease_step` builds a `let-effect` whose acquire is the
+# reserved `lease-acquire` node and whose undo is the own-handle `lease-revoke`;
+# the native body reader had no arm for it and refused the component body.
+_LEASE_SOURCE = """extern emission[fs.write(path="/tmp")] fn wr(sink: Str, msg: Str) = @py {
+    return
+}
+service Ops { emission fn go(sink: Str, msg: Str) }
+component Agent provides ops: Ops {
+  let l = effect lease fs.write(path="/tmp") ttl 10m uses 3 undo l.revoke()
+  provide ops { fn go(sink, msg) { emit wr(sink, msg) } }
+}
+"""
+
+
+def test_native_ir_lowers_a_lease_acquisition(lower_to_ir):
+    reference = compile_source(_LEASE_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_LEASE_SOURCE))["components"][0]
+    assert reference["body"][0]["acquire"]["kind"] == "lease-acquire"
+    assert "body" in native, (native.get("unlowered"), json.dumps(reference["body"][0]))
+    assert native == reference
+
+
+# `let a = await approval["charge"] { amount: 1 }` (item 246): the reference's
+# `_lower_let_approval` builds an `approval` step binding `a` at type
+# `Approval[C]` with its fields lowered in the pure stratum; the native body
+# and method readers had no arm for it and refused the component body.
+# The reference parser refuses `await approval[C]` inside a provide method
+# ("only allowed in a component activation body"), so the activation body is
+# the one shape with a reference IR to match.
+_APPROVAL_SOURCES = {
+    "body": """service O { fn ping() -> Int }
+component C provides o: O {
+  let a = await approval[charge] { amount: 1 }
+  provide o { fn ping() = 1 }
+}
+""",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_APPROVAL_SOURCES))
+def test_native_ir_lowers_an_approval(lower_to_ir, shape):
+    source = _APPROVAL_SOURCES[shape]
+    reference = compile_source(source)["components"][0]
+    native = json.loads(lower_to_ir(source))["components"][0]
+    assert "body" in native, (native.get("unlowered"), json.dumps(reference["body"]))
+    assert native == reference
+
+
+# `handoff <key>: <Type>` (roadmap item 53): a prelude declaration the reference
+# records on the component as `handoff: {key, type}` with no body step; the
+# native body reader had no arm for it and refused the component body.
+_HANDOFF_SOURCE = """service Meter { fn get(k: Str) -> Int }
+component C provides meter: Meter {
+  handoff meter: Map[Str, Str]
+  provide meter { fn get(k) = 1 }
+}
+"""
+
+
+def test_native_ir_lowers_a_handoff_declaration(lower_to_ir):
+    reference = compile_source(_HANDOFF_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_HANDOFF_SOURCE))["components"][0]
+    assert reference.get("handoff", {}).get("key") == "meter", json.dumps(reference)
+    assert "body" in native, (native.get("unlowered"), json.dumps(reference))
+    assert native == reference, (json.dumps(native), json.dumps(reference))
+
+
+# `route model on <action> { … }` (item 512): a prelude PERMISSION checked at
+# admission; the reference contributes no IR for it and `continue`s past it.
+# The native body reader had no arm for it and refused the component body.
+_ROUTE_MODEL_SOURCE = """model role cloud off_device
+service O { fn classify() -> Int }
+component C provides o: O {
+  route model on classify { * -> cloud }
+  provide o { fn classify() = 1 }
+}
+"""
+
+
+def test_native_ir_steps_over_a_route_model_block(lower_to_ir):
+    reference = compile_source(_ROUTE_MODEL_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_ROUTE_MODEL_SOURCE))["components"][0]
+    assert "body" in native, (native.get("unlowered"), json.dumps(reference))
+    assert native == reference, (json.dumps(native), json.dumps(reference))
+
+
+# `emit <call> with <a>` (item 246): the crossing an approval minted in the
+# activation body gates. The issue could not probe it natively until the
+# approval itself lowered; this pins the `with` edge against the reference.
+_EMIT_WITH_SOURCE = """extern emission[pay] fn charge(n: Int) -> Int requires approval = @py {
+    return 1
+}
+service O { fn ping() -> Int }
+component C provides o: O {
+  let a = await approval[pay] { reason: "p" }
+  emit charge(1) with a
+  provide o { fn ping() = 1 }
+}
+"""
+
+
+def test_native_ir_lowers_an_emit_with_an_approval(lower_to_ir):
+    reference = compile_source(_EMIT_WITH_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_EMIT_WITH_SOURCE))["components"][0]
+    assert "body" in native, (native.get("unlowered"), json.dumps(reference["body"]))
+    assert native == reference, (json.dumps(native["body"]), json.dumps(reference["body"]))
+
+
+def test_native_ir_lowers_a_bound_witnessed_effect(lower_to_ir):
+    reference = compile_source(_BOUND_WITNESSED_SOURCE)["components"][0]
+    native = json.loads(lower_to_ir(_BOUND_WITNESSED_SOURCE))["components"][0]
+    step = reference["body"][0]
+    assert step["step"] == "let-effect" and "undo" not in step
+    assert "body" in native, native.get("unlowered")
+    assert native == reference
+
+
 # The four shapes `_lower_secrets` refuses, each on the smallest program that
 # reaches it, and the line the reference stamps the refusal with. `admit_src` is
 # the gate's wire (`<TAG>|<msg>`) and `secret_scan` the sink row; the reference
