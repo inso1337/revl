@@ -87,7 +87,7 @@
 // in a stage.
 
 // One line: the self-host program grammar reads a `use` by its first line.
-use "./lower.rvl" { admit_src, admit_ambient, lower_to_ir, lower_to_ir_refs, lower_to_ir_refs_at, parse_prog, parse_refusal }
+use "./lower.rvl" { admit_src, admit_ambient, lower_to_ir, lower_to_ir_refs, lower_to_ir_refs_at, lower_to_ir_linked_refs_at, parse_prog, parse_refusal }
 use "./lexer.rvl" { Token, lex_src, mk_tok }
 use "./emit_py.rvl" { emit_py_src }
 use "./emit_rust.rvl" { emit_rust_src }
@@ -2375,23 +2375,23 @@ fn tc_admission_text(source: Str, path: Str, own: Str) -> TcText {
 // one when it calls an imported service: the reference holds the call to its
 // declaration first, while it lowers the value. So a T1 from the document
 // alone yields to the import admission's verdict when that refuses too.
-fn tc_import_first(source: Str, path: Str, verdict: Str) -> Str {
+fn tc_import_first(source: Str, path: Str, verdict: Str, links: List[Str]) -> Str {
   if (path == "" || verdict.slice(0, 3) != "T1|" || source.indexOf("use \"") == 0 - 1) {
     return verdict
   }
-  let own = lower_to_ir_refs(source, rf_ref_rows(source, path))
-  let calls = tc_admit_imports(source, path, own)
+  let own = lower_to_ir_linked_refs_at(source, "<string>", rf_ref_rows(source, path), links)
+  let calls = tc_admit_imports(source, path, own, links)
   return calls == "" ? verdict : calls
 }
 
-fn tc_admit_imports(source: Str, path: Str, own: Str) -> Str {
+fn tc_admit_imports(source: Str, path: Str, own: Str, links: List[Str]) -> Str {
   if (path == "") { return "" }
   let built = tc_admission_text(source, path, own)
   if (built.refusal != "") { return built.refusal }
   if (built.text == source) { return "" }
   let v = admit_src(built.text)
   if (v != "") { return v }
-  return tc_operand_types(own, built.text, path)
+  return tc_operand_types(own, built.text, path, links)
 }
 
 // Issue #2362: an operator whose operand type only the imported declaration
@@ -2399,9 +2399,11 @@ fn tc_admit_imports(source: Str, path: Str, own: Str) -> Str {
 // the IR lacks the `operands` the reference writes (the py tier's overflow
 // guard). The admission text has the declaration in scope; when it lowers to
 // more typed operators than the document alone, the native link would differ,
-// so it refuses by name.
-fn tc_operand_types(own: Str, text: Str, path: Str) -> Str {
-  let full = lower_to_ir_refs(text, rf_ref_rows(text, path))
+// so it refuses by name. Both sides of the count carry the issue-#4132 link
+// wire, so the linked externs' own annotations cancel out of the comparison
+// and the differential is still exactly the service declaration's.
+fn tc_operand_types(own: Str, text: Str, path: Str, links: List[Str]) -> Str {
+  let full = lower_to_ir_linked_refs_at(text, "<string>", rf_ref_rows(text, path), links)
   if (tc_count(full, "\"operands\":") == tc_count(own, "\"operands\":")) { return "" }
   return "LINK|an operator on an imported service call's result is typed only with "
     .concat("the service in scope; the native link does not retype it (issue #2362)")
@@ -3175,17 +3177,17 @@ fn ad_module_key(path: Str) -> Str {
 type TcCarriedAdmission = { names: List[Str], refusal: Str }
 
 fn tc_carried_admission(source: Str, path: Str, verdict: Str,
-                        full: UlCarriedText) -> TcCarriedAdmission {
+                        full: UlCarriedText, links: List[Str]) -> TcCarriedAdmission {
   var none: List[Str] = []
   if ((path == "") || (full.names.length() == 0)) {
-    return { names: none, refusal: tc_import_first(source, path, verdict) }
+    return { names: none, refusal: tc_import_first(source, path, verdict, links) }
   }
   let again = admit_src(full.text)
   if ((verdict == "") || (verdict.slice(0, 3) == "G1|")) {
     if (again == "") { return { names: full.names, refusal: "" } }
-    return { names: none, refusal: tc_import_first(source, path, again) }
+    return { names: none, refusal: tc_import_first(source, path, again, links) }
   }
-  return { names: none, refusal: tc_import_first(source, path, verdict) }
+  return { names: none, refusal: tc_import_first(source, path, verdict, links) }
 }
 
 // The path-taking driver — the honest multi-file native compile. Identical to
@@ -3218,9 +3220,25 @@ pub fn compile_to_at(source: Str, tier: Str, path: Str) -> Str {
   // A text-only compile still has the reference's default document name;
   // `path` is empty only because there is no module set to resolve.
   let doc = path == "" ? "<string>" : display_path(path)
+  // Issue #4132: the pure closure's module texts, computed here only so their
+  // extern signatures can join the lowering's callable table (the reference
+  // lowers the merged program, so its `operands` annotations see them). A
+  // refusal the closure carries is NOT returned here: `ul_link_externs`
+  // surfaces it at its current point below, so a check-time refusal still
+  // wins exactly as it does today, and a document whose closure refuses
+  // lowers with an empty wire — byte-identical to before.
+  let inclosure = ul_pure_closure(source, path)
+  var links: List[Str] = []
+  if (inclosure.refusal == "") {
+    var li = 0
+    while (li < inclosure.paths.length()) {
+      links = links.push(read_module_text(inclosure.paths[li]))
+      li += 1
+    }
+  }
   // Issue #3499: the producer takes that name, so an assert step's `file` key
   // is the same name the reference's `compile_files` stamps.
-  let alone = lower_to_ir_refs_at(source, doc, rf_ref_rows(source, path))
+  let alone = lower_to_ir_linked_refs_at(source, doc, rf_ref_rows(source, path), links)
   let named = ul_rename_apart(source, path, alone)
   // Issue #2450: the carried declarations are not only an ADMISSION input. A
   // document the gate admits on its own read can still BUILD a carried variant
@@ -3246,11 +3264,11 @@ pub fn compile_to_at(source: Str, tier: Str, path: Str) -> Str {
   // Issue #2374 / #2449: and admit what the reference admits, the merged
   // text with every carried declaration spliced in, so a document case that
   // reuses a carried case's name draws the reference's ambiguity refusal.
-  let carried = tc_carried_admission(source, path, verdict, full)
+  let carried = tc_carried_admission(source, path, verdict, full, links)
   if (carried.refusal != "") { return "REFUSED|".concat(ad_priv_rewrite(carried.refusal, priv)) }
   let pre = carried.names.length() > 0 ? carried.names : full.names
   let lowered = carried.names.length() > 0 ? full.text : named
-  let own = lowered == source ? alone : lower_to_ir_refs_at(lowered, doc, rf_ref_rows(lowered, path))
+  let own = lowered == source ? alone : lower_to_ir_linked_refs_at(lowered, doc, rf_ref_rows(lowered, path), links)
   let linked = ul_link_externs(ul_link_uses(own, source, path), source, path)
   if (linked.refusal != "") { return "REFUSED|".concat(linked.refusal) }
   // Issue #2308: then the types every imported service carries.
@@ -3259,7 +3277,7 @@ pub fn compile_to_at(source: Str, tier: Str, path: Str) -> Str {
   // Issue #2329: last, the document's calls to an imported service's
   // operations are typed against its declaration. A link refusal above wins,
   // so a type the native link cannot carry is reported as that.
-  let calls = tc_admit_imports(named, path, own)
+  let calls = tc_admit_imports(named, path, own, links)
   if (calls != "") { return "REFUSED|".concat(calls) }
   let ir = json_parse(typed.ir)
   let unlowered = unlowered_refusal(ir)

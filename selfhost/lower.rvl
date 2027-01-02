@@ -38639,6 +38639,29 @@ pub fn lower_to_ir_at(src: Str, fname: Str) -> Str {
 // containing root, `sha256` of the bytes, install-origin `root` kind) is the
 // driver's `ref_probe`; this entry only stamps what it is handed.
 pub fn lower_to_ir_refs_at(src: Str, fname: Str, rows: List[Str]) -> Str {
+  var none: List[Str] = []
+  return lower_to_ir_linked_refs_at(src, fname, rows, none)
+}
+
+// Issue #4132: the producer with the LINKED modules' source texts threaded
+// through. The reference lowers the MERGED program, so a body that does
+// arithmetic on a used module's extern result is typed by that extern's
+// signature and the bin node carries the `operands` annotation the emitters
+// read for the Int overflow check; the native driver lowers the document
+// alone and links the externs into the IR afterwards, so the annotation was
+// missing and the check with it. `links` carries the pure closure's module
+// texts in closure order; each one's extern rows join the same callable table
+// `extern_callable_binds` builds for the document's own externs (issue #2945),
+// under each module's OWN alias map, and a name the table already holds is not
+// added twice. An empty `links` is the wire-less run, byte-identical to
+// `lower_to_ir_refs_at`. The table feeds the fn bodies through `fns_walk` and
+// the test bodies through `test_secs_walk` — the reference gives a test body
+// the same callable scope a fn body has (lower.py's `_lower_tests`, roadmap
+// item 182), externs included. Nothing else reads `links`: the IR's own
+// `externs` section is still the document's alone, and the driver links the
+// closure's sections into it exactly as before.
+pub fn lower_to_ir_linked_refs_at(src: Str, fname: Str, rows: List[Str],
+                                   links: List[Str]) -> Str {
   let ts = lex_src_at(src, fname)
   // The transparent aliases this program declares, resolved ONCE and threaded
   // into every declaration reader below. `_resolve_type_aliases` runs once over
@@ -38680,13 +38703,26 @@ pub fn lower_to_ir_refs_at(src: Str, fname: Str, rows: List[Str]) -> Str {
   // are added.
   let fnty = extern_callable_binds(
     ts, plan.al, plan.origins.length() == 0 ? [] : module_callable_fnty(ts, plan.al))
+  // Issue #4132: and the linked modules' extern rows, in closure order, each
+  // under its own module's alias map. `extern_callable_binds` already skips a
+  // name its `base` holds, so the document's own rows and the earlier
+  // modules' rows win over a later module's same-named extern — a collision
+  // the driver's link refuses by name anyway (`ul_name_clash`), so the table
+  // only ever decides the typing of a program that is emitted.
+  var fntyAll = fnty
+  var li = 0
+  while (li < links.length()) {
+    let lts = lex_src_at(links[li], fname)
+    fntyAll = extern_callable_binds(lts, alias_map(lts), fntyAll)
+    li += 1
+  }
   // issue #3611: the component reader reads the same `@schema:`/`@codec:` rows
   // (a module that spells neither `decode` nor `encode` gets `al` unchanged)
   let a = ir_walk(ts, 0, mk_iracc("", "", false, false, plan.colored, slots), fname,
                   codec_schema_rows(ts, al), src_text(src))
   let ver = a.v3 ? "3" : (a.v2 ? "2" : "1")
   let fo = fns_walk(ts, 0, "", return_only_rows(ts, case_binds(ts, plan.al), plan.al), plan.colored, own_program_summary(ts),
-                    alx, plan.monos, plan.origins, fnty, Map.empty())
+                    alx, plan.monos, plan.origins, fntyAll, Map.empty())
   // issue #2317: the lifted block-arm helpers join after every module fn and
   // before the `_revl_sync` clones; a clone calls its origin's helpers.
   let taken = lift_taken(ts)
@@ -38719,7 +38755,12 @@ pub fn lower_to_ir_refs_at(src: Str, fname: Str, rows: List[Str]) -> Str {
   // section sits after `secrets` and before the closing brace, and an EMPTY
   // section writes no key at all (a document with no test in it stays
   // byte-identical to what this producer emitted before).
-  let secs = test_secs_walk(ts, 0, { tests: "", faults: "" }, return_only_rows(ts, case_binds(ts, al), al),
+  // Issue #4132 / roadmap item 182: a test body is the same callable scope a fn
+  // body is, so the extern rows join its starting table too — the reference's
+  // `_lower_tests` merges module `fn`s AND `extern`s into the test scope, and
+  // without them an extern-backed helper was invisible inside a `test`.
+  let secs = test_secs_walk(ts, 0, { tests: "", faults: "" },
+                            append_binds(return_only_rows(ts, case_binds(ts, al), al), fntyAll),
                             own_program_summary(ts), alx)
   if (secs.tests != "") { out = out.concat(", \"tests\": [").concat(secs.tests).concat("]") }
   if (secs.faults != "") {
