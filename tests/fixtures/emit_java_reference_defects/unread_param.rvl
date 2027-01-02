@@ -1,0 +1,7 @@
+// Issue #4141. An argument that calls a fn, for a parameter the body never
+// reads: the call still belongs in the output.
+fn bump(a: Int) -> Int { return a + 1 }
+fn kept(a: Int) -> Int {
+  let keep = (n: Int, unused: Int) => n
+  return keep(a, bump(a))
+}

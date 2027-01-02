@@ -51,6 +51,7 @@ from .refusal import refusals
 from . import lifecycle
 from . import diagnostics
 from . import taint
+from . import _run_outcome
 from . import why_runtime
 from ._run_backends import KNOWN_BACKENDS, RUNNABLE_BACKENDS  # noqa: F401 - re-exported
 
@@ -357,7 +358,8 @@ def _under_violation(value, prefix: str) -> str | None:
     return "the value resolves outside the prefix"
 
 
-def _env_contract_problem(ir: dict, env: dict, config: dict) -> str | None:
+def _env_contract_problem(ir: dict, env: dict, config: dict,
+                          native=()) -> str | None:
     """The environment-contract violations, as one diagnostic, or ``None``.
 
     Enforces rules 1, 2 and 4 above (rule 3 is the existing
@@ -377,7 +379,15 @@ def _env_contract_problem(ir: dict, env: dict, config: dict) -> str | None:
             )
         return None
     name = boot["name"]
-    problems: list[str] = []
+    # issue #4253: `null` or a table where the declared type takes none, for the
+    # types `_contract_violations` has no check for
+    from .composition import config_misfit  # noqa: PLC0415
+    problems: list[str] = [
+        f'"{f["name"]}" is declared {f.get("type")} and the injected value is not'
+        for f in boot.get("config") or []
+        if f["name"] in env and f.get("type") not in _ENV_TYPE_CHECKS
+        and config_misfit(env[f["name"]], f.get("type"), ir.get("types"),
+                          name not in native)]
     # rule 1 — one door.
     if config.get(name):
         problems.append(
@@ -397,7 +407,8 @@ def _env_contract_problem(ir: dict, env: dict, config: dict) -> str | None:
 
 def _contract_violations(boot: dict, env: dict) -> list[str]:
     """Rules 2 and 4 over one name->value map: an undeclared key, a value of the
-    wrong declared type, and a value outside its declared bound.
+    wrong declared type, a value outside its declared bound, and an integer
+    outside the 64-bit range an `Int` field takes (`int_out_of_range`).
 
     Split out from :func:`_env_contract_problem` because rule 1 (one door) is a
     CLI-shaped rule — it separates `--env` from `--config` — while these three
@@ -405,6 +416,7 @@ def _contract_violations(boot: dict, env: dict) -> list[str]:
     MCP `revl_load` seam has a single config channel, so a boot component's entry
     there IS the environment injection and is checked with exactly these rules
     (`revl.mcp.session.Session._enforce_environment_contract`)."""
+    from .composition import INT64_RANGE_TEXT, int_out_of_range  # noqa: PLC0415
     fields = {f["name"]: f for f in (boot.get("config") or [])}
     problems: list[str] = []
     name = boot["name"]
@@ -416,7 +428,7 @@ def _contract_violations(boot: dict, env: dict) -> list[str]:
                 f" — {name} declares "
                 + (", ".join(sorted(fields)) if fields else "no fields")
             )
-    # rule 4 — declared bounds.
+    # rule 4 — declared bounds, and the range `Int` itself declares.
     for key in sorted(env):
         field = fields.get(key)
         if field is None:
@@ -428,6 +440,13 @@ def _contract_violations(boot: dict, env: dict) -> list[str]:
                          or (field.get("type") != "Bool" and isinstance(value, bool))):
             problems.append(
                 f'"{key}" is declared {field.get("type")} and the injected value is not'
+            )
+            continue
+        if int_out_of_range(value, field.get("type")):
+            # Never the value: a contract field may be a credential.
+            problems.append(
+                f'"{key}" is declared {field.get("type")} and the injected value is '
+                f"outside the 64-bit Int range {INT64_RANGE_TEXT}"
             )
             continue
         bound = field.get("bound")
@@ -462,6 +481,35 @@ def _merge_env(ir: dict, env: dict, config: dict) -> dict:
     merged[boot["name"]] = {**(merged.get(boot["name"]) or {}), **env}
     return merged
 
+
+
+def _env_seating(env_path: str | None):
+    """The `--env` step of a placement run (issue #4035), or None without
+    `--env`. The step is `(ir, config) -> (config, problem)`: the values are
+    checked and seated in the boot component's table as the single-process run
+    does it. Every spec the conductor cuts (boot and swap) takes only its own
+    components' tables from that map, so the values reach the process hosting
+    the boot component and no other. The placement's own `[config.<boot>]`
+    table is not a second door once `--env` is given: rule 1 refuses the pair."""
+    if not env_path:
+        return None
+
+    def seat(ir: dict, config: dict) -> tuple[dict, str | None]:
+        try:
+            env = _load_env(env_path)
+        except RevlError as exc:
+            return config, str(exc)
+        except OSError as exc:
+            return config, f"cannot read config: {exc}"
+        # issue #4253: which tier hosts the boot component is not known here, so
+        # a variant's tag is left to the conductor's check of the seated table
+        problem = _env_contract_problem(
+            ir, env, config, {c["name"] for c in ir.get("components") or []})
+        if problem:
+            return config, problem
+        return _merge_env(ir, env, config), None
+
+    return seat
 
 
 def _required_config_problem(ir: dict, config: dict) -> str | None:
@@ -528,6 +576,56 @@ def _config_externs(ir: dict) -> list[dict]:
     (item 379). Absent/empty for every composition that uses none, so the
     driver's config path is byte-identical there."""
     return [e for e in (ir.get("externs") or []) if e.get("config")]
+
+
+def package_statuses(ir: dict) -> list[tuple[str, str, str | None, str | None]]:
+    """Every declared host package (`packages [...]` on an extern), resolved
+    against the interpreter running revl, as `(extern, wanted, installed,
+    miss)` rows: `wanted` is the name plus its specifier, `installed` the
+    installed version or None, and `miss` the refusal line naming the package
+    and the extern, or None when the package is satisfied. A version
+    specifier is enforced only when the `packaging` library is importable.
+    This is the one reader of the IR `packages` key; `revl doctor` consumes it."""
+    import importlib.metadata as _md  # noqa: PLC0415
+    rows: list[tuple[str, str, str | None, str | None]] = []
+    for ext in ir.get("externs") or []:
+        for pkg in ext.get("packages") or []:
+            name, spec = pkg["name"], pkg.get("spec")
+            wanted = name + (spec or "")
+            lead = f"extern {ext['name']} needs package \"{wanted}\""
+            try:
+                installed = _md.version(name)
+            except _md.PackageNotFoundError:
+                rows.append((ext["name"], wanted, None,
+                             f"{lead}, which is not installed"))
+                continue
+            miss = None
+            if spec:
+                try:
+                    from packaging.specifiers import SpecifierSet  # noqa: PLC0415
+                except ImportError:
+                    SpecifierSet = None  # noqa: N806
+                if SpecifierSet is not None and installed not in SpecifierSet(spec):
+                    miss = f"{lead}, but {installed} is installed"
+            rows.append((ext["name"], wanted, installed, miss))
+    return rows
+
+
+def _missing_packages(ir: dict) -> list[str]:
+    """The refusal lines of the declared host packages this interpreter
+    cannot satisfy (see :func:`package_statuses`); empty when all are."""
+    return [miss for _e, _w, _i, miss in package_statuses(ir) if miss]
+
+
+def _packages_problem(ir: dict) -> str | None:
+    """The boot refusal for undeclared-but-missing host packages, or None."""
+    misses = _missing_packages(ir)
+    if not misses:
+        return None
+    rendered = "\n".join(f"  - {m}" for m in misses)
+    return ("missing host packages:\n" + rendered + "\n"
+            "  install them into the interpreter that runs revl "
+            f"({sys.executable}), then run again")
 
 
 def _resolve_extern_config(ir: dict, config: dict) -> dict:
@@ -1298,6 +1396,21 @@ def _failure_cause(err) -> str:
     return f"{name}: {text}" if text else name
 
 
+# issue #4025: one PRINTED host trace line cannot be kilobytes. A key, url or
+# item longer than this is cut where the console prints it, with the original
+# length shown, so a long-running program's stdout stays bounded. The event
+# itself is untouched — every other sink (the WAL, replay, the trace
+# observers) still receives it in full — and a short line is byte-identical.
+_HOST_TRACE_DETAIL_MAX = 300
+
+
+def _cap_host_trace_detail(detail: str) -> str:
+    if len(detail) <= _HOST_TRACE_DETAIL_MAX:
+        return detail
+    return (f"{detail[:_HOST_TRACE_DETAIL_MAX]}"
+            f"… [{len(detail)} chars total]")
+
+
 class _Driver:
     """Boots and holds one composition on a cordis.Context, with a compact
     trace, an interactive REPL, and a no-residue teardown. Modeled on
@@ -1312,7 +1425,7 @@ class _Driver:
                  secrets_may_be_absent: bool = False,
                  estop_latch: str | None = None, ambient: dict | None = None,
                  ambient_check=None, run_header: dict | None = None,
-                 receipts: dict | None = None):
+                 receipts: dict | None = None, quiet_trace: bool = False):
         self.ir = ir
         self.config = config
         # item 256 Slice 1: an optional caller-supplied secret store (name ->
@@ -1455,6 +1568,12 @@ class _Driver:
         # latch never stats anything, so nothing changes for an existing run.
         self.runtime.arm_estop_latch(estop_latch)
 
+        # issue #4025: `--quiet-trace` leaves the host trace out of stdout.
+        # The flag is honored in `_on_host` itself, not by withholding this
+        # install: a session re-installs this same bound method as its own
+        # sink (`Session._own_host_trace`), so every path that routes host
+        # events to the console must see the flag.
+        self.quiet_trace = bool(quiet_trace)
         self.runtime.set_trace(self._on_host)
         self.root.on("internal/status", self._on_fiber)
         self._baseline_hooks = self._hooks()
@@ -1490,6 +1609,9 @@ class _Driver:
         # (at boot or at teardown), in transition order, so the run's exit
         # code can say the composition failed and name them.
         self._failed_fibers: list[str] = []
+        # issue #4128: components left PENDING behind a FAILED one -> the
+        # failed component(s) each waits on.
+        self._blocked: dict[str, list[str]] = {}
 
     # -- backwards replay (docs/replay.md) ---------------------------------
 
@@ -1557,8 +1679,18 @@ class _Driver:
         print(f"  {channel:<7}| {subject:<18}| {detail}".rstrip(), flush=True)
 
     def _on_host(self, event: str) -> None:
+        # issue #4025: `--quiet-trace` leaves the host trace out of stdout,
+        # so a long-running program's log holds its own output. Checked here
+        # rather than at the `set_trace` install because a session re-installs
+        # this same bound method (`Session._own_host_trace`).
+        if self.quiet_trace:
+            return
         head, _, rest = event.partition(" ")
-        self._log("host", head, rest)
+        # both fields are capped, so the bound on one printed line holds by
+        # construction and not only by today's call sites (which all
+        # interpolate the long value after the first space)
+        self._log("host", _cap_host_trace_detail(head),
+                  _cap_host_trace_detail(rest))
 
     def _log_failure(self, name: str, err) -> None:
         """Issue #3473: the moment a fiber settles FAILED, its cause goes to
@@ -2252,6 +2384,21 @@ class _Driver:
         # the `_revl_transport_fault` marker and only when the named provider is
         # live, so a run with no such fault is byte-identical.
         await self._withdraw_transport_faulted()
+        self._note_blocked()
+
+    def _note_blocked(self) -> None:
+        """Issue #4128: remember the components PENDING behind a FAILED one.
+        Read once a load has settled, because teardown (or a withdrawal)
+        disposes the waiting fibers and the state is gone. Each load replaces
+        the last one's answer, so a reload that fixed it is not still named."""
+        self._blocked = {}
+        states = {name: self.FiberState(fiber.state).name
+                  for name, fiber in self.fibers.items()}
+        failed = [name for name, state in states.items() if state == "FAILED"]
+        if failed:
+            self._blocked = _run_outcome.waits_on_failed(
+                self.ir, failed,
+                [name for name, state in states.items() if state == "PENDING"])
 
     def _arm_liveness_monitor(self) -> None:
         """Create and start the production silence observer for the generation
@@ -2925,12 +3072,11 @@ class _Driver:
         FAILED (at boot or at teardown) or an inverse that failed to replay is
         not a success -- the caller reads the exit code as exactly that, so
         return nonzero and name what failed on stderr (the `cause` line above
-        already carries the error itself)."""
+        already carries the error itself). A component left PENDING behind a
+        FAILED one is named with it (issue #4128)."""
         if not self._failed_fibers and not self._compensation_residue:
             return 0
-        problems = []
-        if self._failed_fibers:
-            problems.append("component(s) FAILED: " + ", ".join(self._failed_fibers))
+        problems = _run_outcome.describe(self._failed_fibers, self._blocked)
         if self._compensation_residue:
             names = sorted({r.get("component") for r in self._compensation_residue
                             if isinstance(r, dict) and r.get("component")})
@@ -3019,8 +3165,10 @@ class _Driver:
         print("== load composition ==")
         await self._load(self.ir, module)
         paths = [Path(f).resolve() for f in files]
-        print(f"\n== watching {', '.join(p.name for p in paths)} — edit a source; Ctrl-C to quit ==")
+        # read before the line below says the watch is on, so an edit made as
+        # soon as it is printed is seen
         seen = {p: p.stat().st_mtime_ns for p in paths if p.exists()}
+        print(f"\n== watching {', '.join(p.name for p in paths)} — edit a source; Ctrl-C to quit ==")
         loop = asyncio.get_running_loop()
         stop = asyncio.Event()
         try:
@@ -3063,6 +3211,10 @@ class _Driver:
         try:
             ir = compile_files(files)
             refuse_admission(ir)  # a hole may not reach a live generation
+            from .composition import unfit_config  # noqa: PLC0415
+            unfit = unfit_config(ir, self.config, "<--config>")
+            if unfit is not None:  # issue #4253: an edit can retype a field
+                raise unfit
             problem = _required_config_problem(ir, self.config)
             if problem is not None:
                 # a new/changed requirement the host's config cannot meet is
@@ -3378,6 +3530,18 @@ def _load_run_attestation(path, ir: dict) -> dict:
 
 
 def run_command(args, hold_once: bool = False) -> int:
+    if getattr(args, "quiet_trace", False):
+        # issue #4025: the flag quiets THIS process's console sink. A
+        # --placement run or another --backend prints host events through its
+        # own runner, which does not honor it — refuse loudly rather than
+        # accept a flag that would silently change nothing.
+        if (getattr(args, "placement", None)
+                or getattr(args, "backend", "py") != "py"):
+            print("error: --quiet-trace leaves the host trace out of stdout on "
+                  "the single-process Python backend; a --placement run or "
+                  "another --backend prints through its own runner and does "
+                  "not honor it", file=sys.stderr)
+            return 2
     if getattr(args, "allow_unsynced_wal", False):
         if (not getattr(args, "wal", None) or getattr(args, "placement", None)
                 or getattr(args, "backend", "py") != "py"):
@@ -3491,7 +3655,8 @@ def run_command(args, hold_once: bool = False) -> int:
                              once=getattr(args, "once", False),
                              estop_latch=getattr(args, "estop_latch", None),
                              wal=getattr(args, "wal", None),
-                             providers=getattr(args, "providers", None))
+                             providers=getattr(args, "providers", None),
+                             seat_env=_env_seating(getattr(args, "env", None)))
 
     backend = getattr(args, "backend", "py")
     if backend not in KNOWN_BACKENDS:
@@ -3563,7 +3728,10 @@ def run_command(args, hold_once: bool = False) -> int:
     # field, or a value outside its declared bound refuses the boot here, with
     # the diagnostic available on an interpreter that has no cordis at all (the
     # same reason the required-config preflight lives here).
-    problem = _env_contract_problem(ir, env, config)
+    # issue #4253: ts reads a variant in its own form, so its tag is not judged
+    native = {u["name"] for u in (*(ir.get("components") or []),
+                                  *(ir.get("externs") or []))} if backend == "ts" else ()
+    problem = _env_contract_problem(ir, env, config, native)
     if problem is not None:
         return _fail(problem, lifecycle.CONFIG)
     # issue #3596: the host `--config` table is checked and folded the way a
@@ -3575,7 +3743,7 @@ def run_command(args, hold_once: bool = False) -> int:
     from .composition import configure_rows_from_host  # noqa: PLC0415
     try:
         ir = configure_rows_from_host(ir, config, "<--config>",
-                                      required=False)
+                                      required=False, native=native)
     except RevlError as exc:
         return _fail(str(exc), lifecycle.CONFIG)
     config = _merge_env(ir, env, config)
@@ -3616,6 +3784,14 @@ def run_command(args, hold_once: bool = False) -> int:
         return 0
 
     problem = _required_config_problem(ir, config)
+    if problem is not None:
+        return _fail(problem, lifecycle.CONFIG)
+
+    # the declared host packages (`packages [...]` on an extern) are checked
+    # here, before any runtime is imported or anything activates, so a missing
+    # one refuses the boot naming the package and the extern instead of
+    # surfacing as a ModuleNotFoundError at the first call.
+    problem = _packages_problem(ir)
     if problem is not None:
         return _fail(problem, lifecycle.CONFIG)
 
@@ -3725,7 +3901,8 @@ def run_command(args, hold_once: bool = False) -> int:
                              _model_host_check(args, model_hosts),
                              _policy_check(run_policy)),
                          run_header=run_header,
-                         receipts=receipts)
+                         receipts=receipts,
+                         quiet_trace=bool(getattr(args, "quiet_trace", False)))
     except UnsettledWalError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

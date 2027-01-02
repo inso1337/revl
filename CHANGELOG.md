@@ -13,6 +13,16 @@ also folds in the full agent story and the standing correctness debt.
 
 ### The language
 
+- **Started tasks (issue #3968).** `let t = start w.turn("a")` in a provide
+  method runs an async call without awaiting it and binds a `Task[T]` handle
+  with `done()`, a non-blocking `result()` (`None` while running, then
+  `Some(Ok(v))` or `Some(Err(cause))`), `cancel()`, and `await t`. The call is
+  checked as the awaited call would be; the activation owns the task and
+  cancels it on unload, abort or swap, recording the cancellation; a failure
+  nobody reads is reported as residue. A component may keep its handles in its
+  own `Map` and read or cancel them from a later call. On ts a cancelled call cannot be interrupted and
+  runs on; its result is dropped. py and ts; the self-host front end refuses
+  the form with a stated sentence (docs/stdlib-2.0.md, `Task[T]`).
 - Self-hosted front end. `selfhost/lexer.rvl` and `selfhost/parser.rvl` compile
   at ir_version 3 and are cross-checked against the reference implementations as
   a differential oracle: two independent implementations of one grammar forced
@@ -628,6 +638,12 @@ but not seen. Every instance was closed. Representative fixes:
   the outcome tells an exit code from a signal from the bound. Every child is
   its own process group; a timeout or the row's teardown kills the group, and
   a group still alive at teardown is reported as residue. `sh` is unchanged.
+- On python, a component that inserts a key into its own `Map` and later removes
+  it no longer keeps an undo record for each, nor the removed value, until it
+  unloads (part of #3304). Both stay when another kind of method-body effect ran
+  between the two. A `remove` that found no value is no longer undone, so it no
+  longer reports `NotReversed`, and neither does removing a key that
+  `insert_if_absent` claimed. Typescript still keeps both records.
 
 ### Live systems
 

@@ -427,9 +427,10 @@ This goes in the compiler spec, not the runtimes.
     more `_` than any module spelling ends with, so it never lands on one. A
     module-level `fn`/`extern`/`component` name is issue #3127. An `extern`
     parameter keeps its spelling because the verbatim `@ts` body refers to it.
-    The self-hosted `selfhost/emit_ts.rvl` does not port the rule yet (pinned
-    by `tests/test_selfhost_emit_ts.py::
-    test_local_helper_rename_is_a_recorded_port_divergence`).
+    The self-hosted emitter ports the rule in
+    `selfhost/emit_ts_core.rvl::local_ident` (issue #3431, pinned by
+    `tests/test_selfhost_emit_ts.py::
+    test_a_local_named_like_a_global_or_helper_is_renamed_like_the_reference`).
   - **temporal target: CLOSED (issue #3187).** The emitted workflow module binds
     its own scaffolding at module scope (`proxyActivities`,
     `ApplicationFailure`, `setHandler`, `defineQuery`, the retry policies, the

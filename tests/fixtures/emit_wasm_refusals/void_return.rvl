@@ -1,0 +1,9 @@
+// `return note(n)` where `note` has no result. In a function that has none
+// either, the call is emitted and then `return`. In a function that declares a
+// result the reference refuses it ("void expression returned from a typed
+// function"), and the port names the site.
+fn note(n: Int) { }
+
+fn returned_bare(n: Int) { return note(n) }
+
+fn returned(n: Int) -> Int { return note(n) }

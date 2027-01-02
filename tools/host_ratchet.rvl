@@ -1,0 +1,878 @@
+// The host-line ratchet: host-language lines in this repo only go down.
+//
+// The compiler is being rewritten in revl. What stays in a host language is
+// the floor: the tier runtime libraries that emitted programs import at run
+// time and the engines behind stdlib extern bodies. Everything else is debt,
+// and debt may only shrink. docs/host-ratchet.md states the rules for a
+// contributor; this file is the check.
+//
+// Run it from the repository root:
+//
+//     revl test tools/host_ratchet.rvl
+//
+// It compares HEAD with its merge base against `origin/main` (override with
+// REVL_RATCHET_BASE; REVL_RATCHET_HEAD names another head commit). Nothing in
+// the repo records a total: a committed moving number would conflict between
+// every two parallel PRs. tools/host_floor.json holds globs only.
+//
+// What is counted, on tracked files:
+//   * lines of host-language files: a `host_suffixes` suffix, or any file
+//     whose first line is a `#!`. Each file is in one class: generated,
+//     vendored, floor-test, floor, oracle, reference, or debt (the default),
+//     first matching class wins;
+//   * host code inside extern bodies in `.rvl` files (`= @py { ... }` and the
+//     other tiers), measured with the self-host lexer, so moving a module
+//     into one extern body does not read as a reduction. A body counts
+//     max(non-blank lines, bytes / 80), so one long line is not one line;
+//   * `.rvl` lines, reported and not gated.
+//
+// The rules:
+//   1. no new host file, except generated ones and floor or oracle files
+//      listed by exact name in host_floor.json;
+//   2. no rename moves a debt file into another class;
+//   3. debt lines do not rise; floor-test lines do not rise;
+//   4. floor lines plus extern-body lines do not rise, net of debt removed;
+//   5. a reference file grows only when the same change edits its `.rvl` twin;
+//   6. no host path is a symbolic link.
+//
+// Host work is the three `emission` externs below: run `git`, read an
+// environment variable, print. They are called from the `test` block that
+// checks the tree; everything they feed, the parsing, classing, lexing and
+// judging, is pure revl with its own tests.
+
+use "../stdlib/json.rvl" { json_parse, DecodeError }
+use "../stdlib/str.rvl" { last_index_of }
+use "../selfhost/lexer.rvl" { Token, lex_src }
+
+// ------------------------------------------------------------------ the externs
+
+extern emission fn git_out(args: List[Str]) -> Str = @py { import subprocess; return subprocess.run(["git"] + list(args), capture_output=True, check=True).stdout.decode("utf-8", "replace") }
+
+extern emission fn env_or(name: Str, fallback: Str) -> Str = @py { import os; return os.environ.get(name) or fallback }
+
+extern emission fn say(text: Str) -> Bool = @py { print(text, flush=True); return True }
+
+// ------------------------------------------------------------------- the floor
+
+pub type Twin = { host: Str, rvl: Str }
+pub type Floor = { comment: List[Str], host_suffixes: List[Str],
+                   floor: List[Str], floor_test: List[Str], oracle: List[Str],
+                   reference: List[Str], generated: List[Str],
+                   vendored: List[Str], test_inputs: List[Str],
+                   hand_written: List[Str], twins: List[Twin] }
+
+pub fn read_floor(text: Str) -> Result[Floor, DecodeError] {
+  return decode Floor from json_parse(text)
+}
+
+// `*` matches within one path segment, `**` across segments (`**/` also
+// matches no directory at all). Everything else is literal.
+pub fn glob_match(pat: Str, path: Str) -> Bool {
+  return gm(pat, 0, path, 0)
+}
+
+fn gm(p: Str, i: Int, s: Str, j: Int) -> Bool {
+  var pi = i
+  var sj = j
+  while (pi < p.length()) {
+    let c = p.charAt(pi)
+    if (c == "*") {
+      if (p.slice(pi, pi + 3) == "**/") {
+        if (gm(p, pi + 3, s, sj)) { return true }
+        var k = sj
+        while (k < s.length()) {
+          if (s.charAt(k) == "/" && gm(p, pi + 3, s, k + 1)) { return true }
+          k += 1
+        }
+        return false
+      }
+      if (p.slice(pi, pi + 2) == "**") {
+        var k = sj
+        while (k <= s.length()) {
+          if (gm(p, pi + 2, s, k)) { return true }
+          k += 1
+        }
+        return false
+      }
+      var k = sj
+      while (k <= s.length()) {
+        if (gm(p, pi + 1, s, k)) { return true }
+        if (k < s.length() && s.charAt(k) == "/") { return false }
+        k += 1
+      }
+      return false
+    }
+    if (sj >= s.length() || s.charAt(sj) != c) { return false }
+    pi += 1
+    sj += 1
+  }
+  return sj == s.length()
+}
+
+fn any_match(globs: List[Str], path: Str) -> Bool {
+  for (g of globs) { if (glob_match(g, path)) { return true } }
+  return false
+}
+
+fn listed_exactly(globs: List[Str], path: Str) -> Bool {
+  for (g of globs) { if (g == path) { return true } }
+  return false
+}
+
+
+pub fn has_host_suffix(f: Floor, path: Str) -> Bool {
+  for (sfx of f.host_suffixes) { if (path.endsWith(sfx)) { return true } }
+  return false
+}
+
+// A host file by its suffix, or any file whose first line is a `#!`.
+pub fn is_host_text(f: Floor, path: Str, text: Str) -> Bool {
+  if (path.endsWith(".rvl")) { return false }
+  return has_host_suffix(f, path) || text.startsWith("#!")
+}
+
+// The class of a path; first match wins, in this order.
+// `hand_written` names, by exact path, files that sit inside a generated or
+// vendored directory but are written by hand: they take their real class.
+pub fn class_of(f: Floor, path: Str) -> Str {
+  let by_hand = listed_exactly(f.hand_written, path)
+  if (!by_hand && any_match(f.generated, path)) { return "generated" }
+  if (!by_hand && any_match(f.vendored, path)) { return "vendored" }
+  if (any_match(f.floor_test, path)) { return "floor-test" }
+  if (any_match(f.floor, path)) { return "floor" }
+  if (any_match(f.oracle, path)) { return "oracle" }
+  if (any_match(f.reference, path)) { return "reference" }
+  return "debt"
+}
+
+// Extern bodies in compiler test inputs (fixtures, scenarios, testdata) are
+// inputs to the compiler, not host code a program runs: they are not counted.
+pub fn extern_counted(f: Floor, path: Str) -> Bool {
+  return path.endsWith(".rvl")
+    && !(any_match(f.generated, path) || any_match(f.vendored, path)
+         || any_match(f.test_inputs, path))
+}
+
+// ---------------------------------------------------------- extern-body size
+
+// Host code in the extern bodies of one `.rvl` source, as the self-host lexer
+// reads them: non-blank lines and bytes between each body's braces.
+pub type Size = { lines: Int, bytes: Int }
+
+pub fn extern_body_size(source: Str) -> Size {
+  var lines = 0
+  var bytes = 0
+  for (t of lex_src(source)) {
+    if (t.kind == "hostbody") {
+      let spell = (t.raw != "") ? t.raw : t.text
+      let open = spell.indexOf("{")
+      var close = spell.length() - 1
+      while (close > open && spell.charAt(close) != "}") { close -= 1 }
+      if (open != 0 - 1 && close > open) {
+        for (ln of spell.slice(open + 1, close).split(nl())) {
+          let tl = ln.trim()
+          if (tl != "") {
+            lines += 1
+            bytes += tl.length()
+          }
+        }
+      }
+    }
+  }
+  return { lines: lines, bytes: bytes }
+}
+
+// The gated measure: a body line is worth at most 80 bytes, so a long
+// one-line body (an `exec` of a whole module) counts as what it holds.
+pub fn weight(s: Size) -> Int {
+  let by_bytes = (s.bytes + 79).div_floor(80)
+  return (s.lines > by_bytes) ? s.lines : by_bytes
+}
+
+fn count_nl(s: Str) -> Int {
+  var n = 0
+  var i = s.indexOf(nl())
+  while (i != 0 - 1) {
+    n += 1
+    i = s.indexOf(nl(), i + 1)
+  }
+  return n
+}
+
+pub fn line_count(text: Str) -> Int {
+  if (text == "") { return 0 }
+  let n = count_nl(text)
+  return (text.endsWith(nl())) ? n : n + 1
+}
+
+fn nl() -> Str = 10.to_char()
+fn tab() -> Str = 9.to_char()
+fn nul() -> Str = 0.to_char()
+
+// ------------------------------------------------------------ the diff, parsed
+
+// One changed path from `git diff -z -M --raw`: `status` A, M, D, T or R (a
+// rename, `old` its source; a copy reads as an add), the two file modes, and
+// the line counts git's numstat reports (`binary` when it reports `-`).
+pub type Change = { status: Str, old: Str, path: Str, old_mode: Str, new_mode: Str,
+                    added: Int, removed: Int, binary: Bool }
+
+fn to_int0(s: Str) -> Int {
+  return match s.to_int() {
+    Some(n) => n,
+    None => 0,
+  }
+}
+
+pub fn parse_changes(raw: Str, numstat: Str) -> List[Change] {
+  var counts: Map[Str, List[Int]] = Map.empty()
+  var binaries: Map[Str, Bool] = Map.empty()
+  let ns = numstat.split(nul())
+  var i = 0
+  while (i < ns.length()) {
+    let head = ns[i]
+    if (head == "") {
+      i += 1
+    } else {
+      let parts = head.split(tab())
+      let a = to_int0(parts[0])
+      let r = to_int0(parts[1])
+      let key = (parts.length() > 2 && parts[2] != "") ? parts[2] : ns[i + 2]
+      counts = counts.set(key, [a, r])
+      if (parts[0] == "-") { binaries = binaries.set(key, true) }
+      i += (parts.length() > 2 && parts[2] != "") ? 1 : 3
+    }
+  }
+  var out: List[Change] = []
+  let st = raw.split(nul())
+  var j = 0
+  while (j < st.length()) {
+    let s = st[j]
+    if (!s.startsWith(":")) {
+      j += 1
+    } else {
+      let meta = s.slice(1, s.length()).split(" ")
+      let code = meta[4].slice(0, 1)
+      var old = ""
+      var path = ""
+      if (code == "R" || code == "C") {
+        old = st[j + 1]
+        path = st[j + 2]
+        j += 3
+      } else {
+        path = st[j + 1]
+        j += 2
+      }
+      let ar = match counts.lookup(path) {
+        Some(v) => v,
+        None => [0, 0],
+      }
+      let status = (code == "C") ? "A" : code
+      let old_path = (code == "C") ? "" : old
+      out = out.push({ status: status, old: old_path, path: path, old_mode: meta[0],
+                       new_mode: meta[1], added: ar[0], removed: ar[1],
+                       binary: binaries.has(path) })
+    }
+  }
+  return out
+}
+
+// What the judge reads from the two commits for one change, keyed by its
+// head path: whether each side is a host file, its full line count, and the
+// size of its extern bodies. Paths not in the map are judged by name.
+pub type Facts = { base_host: Bool, head_host: Bool, base_lines: Int, head_lines: Int,
+                   base_ext: Size, head_ext: Size }
+
+fn zero() -> Size = { lines: 0, bytes: 0 }
+
+pub fn base_path(c: Change) -> Str = (c.status == "R") ? c.old : c.path
+
+fn facts_of(f: Floor, m: Map[Str, Facts], c: Change) -> Facts {
+  return match m.lookup(c.path) {
+    Some(v) => v,
+    None => { base_host: c.status != "A" && is_host_text(f, base_path(c), ""),
+              head_host: c.status != "D" && is_host_text(f, c.path, ""),
+              base_lines: c.removed, head_lines: c.added, base_ext: zero(), head_ext: zero() },
+  }
+}
+
+// ---------------------------------------------------------------- the judging
+
+// One file's line: host lines removed and added in its class, the gated
+// extern-body delta with its lines and bytes, and `.rvl` lines.
+pub type Row = { path: Str, cls: Str, removed: Int, added: Int, extern_delta: Int,
+                 ext_lines: Int, ext_bytes: Int, rvl_added: Int, rvl_removed: Int }
+
+pub type Verdict = { ok: Bool, failures: List[Str], notes: List[Str], rows: List[Row] }
+
+fn host_row(path: Str, cls: Str, removed: Int, added: Int) -> Row {
+  return { path: path, cls: cls, removed: removed, added: added, extern_delta: 0,
+           ext_lines: 0, ext_bytes: 0, rvl_added: 0, rvl_removed: 0 }
+}
+
+fn rvl_row(f: Floor, c: Change, x: Facts, added: Int, removed: Int) -> Row {
+  let b = (c.status != "A" && extern_counted(f, base_path(c))) ? x.base_ext : zero()
+  let h = (c.status != "D" && extern_counted(f, c.path)) ? x.head_ext : zero()
+  return { path: c.path, cls: "rvl", removed: 0, added: 0,
+           extern_delta: weight(h) - weight(b), ext_lines: h.lines - b.lines,
+           ext_bytes: h.bytes - b.bytes, rvl_added: added, rvl_removed: removed }
+}
+
+pub fn rows_of(f: Floor, changes: List[Change], facts: Map[Str, Facts]) -> List[Row] {
+  var out: List[Row] = []
+  for (c of changes) {
+    let x = facts_of(f, facts, c)
+    let bp = base_path(c)
+    let head_rvl = c.status != "D" && c.path.endsWith(".rvl")
+    let base_rvl = c.status != "A" && bp.endsWith(".rvl")
+    let same = c.status != "R" || (x.base_host && x.head_host && class_of(f, bp) == class_of(f, c.path))
+    if (head_rvl && base_rvl && c.status != "R") {
+      out = out.push(rvl_row(f, c, x, c.added, c.removed))
+    } else {
+      if (x.base_host && x.head_host && same) {
+        out = out.push(host_row(c.path, class_of(f, c.path), c.removed, c.added))
+      } else {
+        // the two sides are judged apart: what left the base, what the head adds
+        if (x.base_host) { out = out.push(host_row(bp, class_of(f, bp), x.base_lines, 0)) }
+        if (x.head_host) { out = out.push(host_row(c.path, class_of(f, c.path), 0, x.head_lines)) }
+        if (head_rvl || base_rvl) {
+          out = out.push(rvl_row(f, c, x, head_rvl ? x.head_lines : 0, base_rvl ? x.base_lines : 0))
+        }
+      }
+    }
+  }
+  return out
+}
+
+fn net(rows: List[Row], cls: Str) -> Int {
+  var n = 0
+  for (r of rows) { if (r.cls == cls) { n += r.added - r.removed } }
+  return n
+}
+
+fn changed_paths(changes: List[Change]) -> List[Str] {
+  var out: List[Str] = []
+  for (c of changes) { out = out.push(c.path) }
+  return out
+}
+
+fn twin_of(f: Floor, path: Str) -> Str {
+  for (t of f.twins) { if (t.host == path) { return t.rvl } }
+  return ""
+}
+
+// The head side is a host file the base did not have under this class.
+fn arrives(f: Floor, c: Change, x: Facts) -> Bool {
+  if (!x.head_host) { return false }
+  if (c.status == "A") { return true }
+  if (!x.base_host) { return true }
+  return c.status == "R" && class_of(f, c.old) != class_of(f, c.path)
+}
+
+// A new generated, floor or oracle file is listed by its exact path: a glob
+// classes the files that exist, it does not admit new ones.
+fn new_path_allowed(f: Floor, path: Str) -> Bool {
+  let cls = class_of(f, path)
+  if (cls == "generated") { return listed_exactly(f.generated, path) }
+  if (cls == "floor") { return listed_exactly(f.floor, path) }
+  if (cls == "oracle") { return listed_exactly(f.oracle, path) }
+  return false
+}
+
+pub fn judge(f: Floor, changes: List[Change], facts: Map[Str, Facts]) -> Verdict {
+  let rows = rows_of(f, changes, facts)
+  var failures: List[Str] = []
+  var notes: List[Str] = []
+  for (c of changes) {
+    let x = facts_of(f, facts, c)
+    let cls = class_of(f, c.path)
+    if (arrives(f, c, x) && !new_path_allowed(f, c.path)) {
+      failures = failures.push(
+        `new host file outside the floor: ${c.path} (class ${cls}); write it in revl, or list it by exact name under floor or oracle in tools/host_floor.json with the reason`)
+    }
+    if (c.status == "R" && x.base_host && class_of(f, c.old) == "debt" && cls != "debt") {
+      failures = failures.push(
+        `a rename moves debt into ${cls}: ${c.old} -> ${c.path}; debt leaves the tree by being ported, not by moving`)
+    }
+    if (c.status != "D" && c.new_mode == "120000" && (has_host_suffix(f, c.path) || x.head_host)) {
+      failures = failures.push(`a host path is a symbolic link: ${c.path}`)
+    }
+    if (c.binary && c.status != "D" && (has_host_suffix(f, c.path) || x.head_host)) {
+      failures = failures.push(`binary change to a host file: ${c.path}; list it or revert`)
+    }
+    if (c.status == "R" && x.base_host && !x.head_host && !c.path.endsWith(".rvl")) {
+      failures = failures.push(
+        `host code moved to a non-host suffix: ${c.old} -> ${c.path}; delete it, or port it to revl`)
+    }
+  }
+  let debt = net(rows, "debt")
+  if (debt > 0) {
+    failures = failures.push(`debt host lines rose by ${debt}`)
+  }
+  let ftest = net(rows, "floor-test")
+  if (ftest > 0) {
+    failures = failures.push(`floor-test host lines rose by ${ftest}`)
+  }
+  var ext_delta = 0
+  for (r of rows) { ext_delta += r.extern_delta }
+  let floor_up = net(rows, "floor") + ext_delta
+  let debt_down = (debt < 0) ? 0 - debt : 0
+  if (floor_up > debt_down) {
+    failures = failures.push(
+      `floor plus extern-body lines rose by ${floor_up}, more than the ${debt_down} debt lines removed`)
+  }
+  let touched = changed_paths(changes)
+  for (r of rows) {
+    if (r.cls == "reference" && r.added > r.removed) {
+      let twin = twin_of(f, r.path)
+      if (twin == "" || touched.indexOf(twin) == 0 - 1) {
+        failures = failures.push(
+          `reference file ${r.path} grew without a change to its revl twin ${twin}`)
+      }
+    }
+  }
+  for (cls of ["debt", "floor", "floor-test", "oracle", "reference"]) {
+    let d = net(rows, cls)
+    if (d < 0) { notes = notes.push(`${cls} host lines went down by ${0 - d}`) }
+  }
+  if (touched.indexOf("tools/host_floor.json") != 0 - 1) {
+    notes = notes.push("tools/host_floor.json changed: review every class move it makes")
+  }
+  return { ok: failures.length() == 0, failures: failures, notes: notes, rows: rows }
+}
+
+// Only the change that adds the floor is not gated, and only while the base
+// ref itself (not a merge base, which a stacked branch would share) has no
+// floor: `listing` is `git ls-tree --name-only <base ref> tools/host_floor.json`.
+pub fn establishing(listing: Str) -> Bool = listing.trim() == ""
+
+// ---------------------------------------------------------------- the report
+
+fn pad(s: Str, w: Int) -> Str {
+  return (s.length() >= w) ? s : s.concat(" ".repeat(w - s.length()))
+}
+
+fn signed(n: Int) -> Str = (n > 0) ? `+${n}` : n.to_str()
+
+fn line_of(label: Str, rs: List[Row]) -> Str {
+  var rem = 0
+  var add = 0
+  var ext = 0
+  var el = 0
+  var eb = 0
+  var rvl = 0
+  for (r of rs) {
+    rem += r.removed
+    add += r.added
+    ext += r.extern_delta
+    el += r.ext_lines
+    eb += r.ext_bytes
+    rvl += r.rvl_added - r.rvl_removed
+  }
+  return pad(label, 56).concat(
+    `host -${rem} +${add}  extern-body ${signed(ext)} (${signed(el)} lines, ${signed(eb)} bytes)  .rvl ${signed(rvl)}`)
+}
+
+pub fn report(v: Verdict, base: Str, head: Str) -> Str {
+  var out: List[Str] = [`host-line ratchet: ${head} against merge base ${base}`]
+  for (cls of ["debt", "floor", "floor-test", "oracle", "reference", "generated", "vendored", "rvl"]) {
+    var rs: List[Row] = []
+    for (r of v.rows) { if (r.cls == cls) { rs = rs.push(r) } }
+    if (rs.length() > 0) {
+      out = out.push(line_of(`[${cls}]`, rs))
+      for (r of rs) { out = out.push(line_of("  ".concat(r.path), [r])) }
+    }
+  }
+  if (v.rows.length() == 0) { out = out.push("no counted file changed") }
+  for (n of v.notes) { out = out.push("note: ".concat(n)) }
+  for (x of v.failures) { out = out.push("FAIL: ".concat(x)) }
+  out = out.push((v.ok) ? "host-line ratchet: OK" : "host-line ratchet: FAILED")
+  return out.join(nl())
+}
+
+// `git grep -c` lines are `<rev>:<path>:<count>`.
+fn grep_path(ln: Str) -> Str {
+  let a = ln.indexOf(":")
+  let b = last_index_of(ln, ":")
+  return (a != 0 - 1 && b > a) ? ln.slice(a + 1, b) : ""
+}
+
+// `git grep -n -e "^#!"` lines are `<rev>:<path>:<line>:#!...`; the paths
+// whose shebang is on line 1.
+fn script_paths(shebangs: Str) -> Map[Str, Bool] {
+  var out: Map[Str, Bool] = Map.empty()
+  for (ln of shebangs.split(nl())) {
+    let k = ln.indexOf(":1:#!")
+    let a = ln.indexOf(":")
+    if (k != 0 - 1 && a != 0 - 1 && k > a) { out = out.set(ln.slice(a + 1, k), true) }
+  }
+  return out
+}
+
+// Totals per class at one commit, from `git grep -I -c ""` and the shebang
+// listing (a `#!` on line 1 makes any file a host file).
+pub fn totals(f: Floor, grep_c: Str, shebangs: Str) -> Str {
+  let scripts = script_paths(shebangs)
+  var files: Map[Str, Int] = Map.empty()
+  var lines: Map[Str, Int] = Map.empty()
+  for (ln of grep_c.split(nl())) {
+    let path = grep_path(ln)
+    let host = has_host_suffix(f, path) || scripts.has(path)
+    if (path != "" && host && !path.endsWith(".rvl")) {
+      let cls = class_of(f, path)
+      files = files.set(cls, get0(files, cls) + 1)
+      lines = lines.set(cls, get0(lines, cls) + to_int0(ln.slice(last_index_of(ln, ":") + 1, ln.length())))
+    }
+  }
+  var out: List[Str] = ["host lines at head, per class (not gated, not recorded):"]
+  for (cls of ["debt", "floor", "floor-test", "oracle", "reference", "generated", "vendored"]) {
+    out = out.push(pad("  ".concat(cls), 16).concat(
+      `${get0(files, cls)} files  ${get0(lines, cls)} lines`))
+  }
+  return out.join(nl())
+}
+
+fn get0(m: Map[Str, Int], k: Str) -> Int {
+  return match m.lookup(k) {
+    Some(v) => v,
+    None => 0,
+  }
+}
+
+// Which changes need their contents read: renames, `.rvl` files, and any
+// file without a host suffix (a `#!` first line makes it a host file).
+pub fn needs_text(f: Floor, c: Change) -> Bool {
+  return c.status == "R" || c.path.endsWith(".rvl") || c.old.endsWith(".rvl")
+    || !has_host_suffix(f, c.path)
+}
+
+pub fn facts_from(f: Floor, c: Change, base_text: Str, head_text: Str) -> Facts {
+  let bp = base_path(c)
+  let has_base = c.status != "A"
+  let has_head = c.status != "D"
+  return { base_host: has_base && is_host_text(f, bp, base_text),
+           head_host: has_head && is_host_text(f, c.path, head_text),
+           base_lines: line_count(base_text), head_lines: line_count(head_text),
+           base_ext: bp.endsWith(".rvl") ? extern_body_size(base_text) : zero(),
+           head_ext: c.path.endsWith(".rvl") ? extern_body_size(head_text) : zero() }
+}
+
+// ------------------------------------------------------------------- the tests
+
+fn tiny_floor() -> Floor {
+  return { comment: [], host_suffixes: [".py", ".pyi", ".ts", ".tsx", ".cjs", ".go", ".sh"],
+           floor: ["backends/python/runtime.py", "backends/python/revl_*.py",
+                   "backends/python/revl_listed.py", "backends/go/placement_runner/**/*.go"],
+           floor_test: ["backends/go/placement_runner/**/*_test.go"],
+           oracle: ["tests/test_selfhost_*.py"],
+           reference: ["src/revl/lexer.py"],
+           generated: ["backends/*/golden/**", "backends/go/scenarios/emitted/**",
+                       "tree-sitter-revl/src/tree_sitter/*.h"],
+           vendored: ["forks/**", "**/node_modules/**"],
+           test_inputs: ["tests/fixtures/**", "**/testdata/**", "backends/*/scenarios/**"],
+           hand_written: ["backends/wasm/golden/regen_canonical.py"],
+           twins: [{ host: "src/revl/lexer.py", rvl: "selfhost/lexer.rvl" }] }
+}
+
+fn ch(status: Str, old: Str, path: Str, added: Int, removed: Int) -> Change {
+  return { status: status, old: old, path: path, old_mode: "100644", new_mode: "100644",
+           added: added, removed: removed, binary: false }
+}
+
+fn mod(path: Str, added: Int, removed: Int) -> Change = ch("M", "", path, added, removed)
+fn add(path: Str, added: Int) -> Change = ch("A", "", path, added, 0)
+fn ren(old: Str, path: Str) -> Change = ch("R", old, path, 0, 0)
+
+fn no_facts() -> Map[Str, Facts] = Map.empty()
+
+fn ok_of(cs: List[Change], m: Map[Str, Facts]) -> Bool = judge(tiny_floor(), cs, m).ok
+
+// Facts for change `i` read from two texts.
+fn with_texts(cs: List[Change], i: Int, base_text: Str, head_text: Str) -> Map[Str, Facts] {
+  let m: Map[Str, Facts] = Map.empty()
+  return m.set(cs[i].path, facts_from(tiny_floor(), cs[i], base_text, head_text))
+}
+
+fn lines_of(n: Int, line: Str) -> Str {
+  var out: List[Str] = []
+  var k = 0
+  while (k < n) {
+    out = out.push(line)
+    k += 1
+  }
+  return out.join(nl()).concat(nl())
+}
+
+fn py_body(n: Int) -> Str {
+  return "extern pure fn g() -> Int = @py {".concat(nl())
+    .concat(lines_of(n, "    x = 1")).concat("}").concat(nl())
+}
+
+test "globs: star stays in a segment, double star crosses them" {
+  assert glob_match("backends/python/revl_*.py", "backends/python/revl_net.py")
+  assert !glob_match("backends/python/revl_*.py", "backends/python/x/revl_net.py")
+  assert glob_match("forks/**", "forks/stc-go/a/b.go")
+  assert glob_match("**/node_modules/**", "node_modules/x/y.js")
+  assert glob_match("**/node_modules/**", "site/node_modules/x.js")
+  assert glob_match("backends/*/golden/**", "backends/rust/golden/a.rs")
+  assert glob_match("backends/go/placement_runner/**/*.go", "backends/go/placement_runner/main.go")
+  assert !glob_match("tests/test_selfhost_*.py", "tests/test_lexer.py")
+}
+
+test "classes: first match wins, debt is the default, tier globs keep their suffix" {
+  let f = tiny_floor()
+  assert class_of(f, "backends/python/runtime.py") == "floor"
+  assert class_of(f, "backends/go/placement_runner/x/y_test.go") == "floor-test"
+  assert class_of(f, "backends/go/placement_runner/helper.py") == "debt"
+  assert class_of(f, "tests/test_selfhost_lexer.py") == "oracle"
+  assert class_of(f, "src/revl/lexer.py") == "reference"
+  assert class_of(f, "src/revl/cli.py") == "debt"
+  assert class_of(f, "forks/stc-go/x.py") == "vendored"
+}
+
+test "generated globs are anchored to the real directories" {
+  let f = tiny_floor()
+  assert class_of(f, "backends/rust/golden/a.rs") == "generated"
+  assert class_of(f, "src/revl/emitted/helper.py") == "debt"
+  assert class_of(f, "tools/golden/run.py") == "debt"
+}
+
+test "host files: wider suffixes, any file by its shebang" {
+  let f = tiny_floor()
+  assert is_host_text(f, "a/b.cjs", "")
+  assert is_host_text(f, "a/b.tsx", "")
+  assert is_host_text(f, "a/b.pyi", "")
+  assert is_host_text(f, "tools/run", "#!/usr/bin/env python3")
+  assert is_host_text(f, "tools/newtool.command", "#!/bin/sh")
+  assert is_host_text(f, "tools/newtool.in", "#!/usr/bin/env python3")
+  assert !is_host_text(f, "tools/README", "plain text")
+  assert !is_host_text(f, "stdlib/x.rvl", "#!x")
+  let cs = [add("tools/run", 2)]
+  assert !ok_of(cs, with_texts(cs, 0, "", lines_of(2, "#!/bin/sh")))
+  let cmd = [add("tools/newtool.command", 2)]
+  assert !ok_of(cmd, with_texts(cmd, 0, "", lines_of(2, "#!/bin/sh")))
+  assert needs_text(f, add("tools/newtool.in", 2))
+  assert !needs_text(f, add("tools/new.py", 2))
+}
+
+test "an added file counts its lines, a deleted one counts its removal" {
+  let added = judge(tiny_floor(), [add("backends/python/revl_listed.py", 60)], no_facts())
+  var floor_added = 0
+  for (r of added.rows) { if (r.cls == "floor") { floor_added += r.added } }
+  assert floor_added == 60
+  assert !added.ok
+  let gone = judge(tiny_floor(), [ch("D", "", "src/revl/_childproc.py", 0, 66)], no_facts())
+  assert gone.ok
+  assert gone.notes[0] == "debt host lines went down by 66"
+  assert !ok_of([add("a/b.cjs", 60), add("a/c.tsx", 60), add("a/d.pyi", 60)], no_facts())
+}
+
+test "a new generated file must be listed by exact path" {
+  assert !ok_of([add("backends/python/golden/helper.py", 3)], no_facts())
+  assert class_of(tiny_floor(), "tree-sitter-revl/src/tree_sitter/helper.py") == "debt"
+}
+
+test "a raised debt count fails" {
+  let v = judge(tiny_floor(), [mod("src/revl/cli.py", 5, 2)], no_facts())
+  assert !v.ok
+  assert v.failures[0] == "debt host lines rose by 3"
+}
+
+test "a raised floor-test count fails" {
+  assert !ok_of([mod("backends/go/placement_runner/x_test.go", 4, 0)], no_facts())
+  assert ok_of([mod("backends/go/placement_runner/x_test.go", 0, 4)], no_facts())
+}
+
+test "a new host file outside the floor fails" {
+  let bad = judge(tiny_floor(), [add("tools/new_tool.py", 0)], no_facts())
+  assert !bad.ok
+  assert bad.failures[0].startsWith("new host file outside the floor: tools/new_tool.py")
+}
+
+test "a new floor or oracle file passes only when listed by exact name" {
+  assert !ok_of([add("backends/python/revl_x.py", 40), mod("src/revl/cli.py", 0, 40)], no_facts())
+  assert !ok_of([add("backends/go/placement_runner/new.go", 5), mod("src/revl/cli.py", 0, 5)], no_facts())
+  assert !ok_of([add("tests/test_selfhost_x.py", 40)], no_facts())
+  assert ok_of([add("backends/python/revl_listed.py", 40), mod("src/revl/cli.py", 0, 40)], no_facts())
+}
+
+test "a lowered count passes and says so" {
+  let v = judge(tiny_floor(), [mod("src/revl/cli.py", 1, 30)], no_facts())
+  assert v.ok
+  assert v.notes[0] == "debt host lines went down by 29"
+  assert report(v, "b", "h").endsWith("host-line ratchet: OK")
+}
+
+test "floor growth needs at least as many debt lines removed" {
+  assert !ok_of([mod("backends/python/runtime.py", 10, 0)], no_facts())
+  assert ok_of([mod("backends/python/runtime.py", 10, 0), mod("src/revl/cli.py", 0, 10)], no_facts())
+}
+
+test "lines moved into an extern body are counted" {
+  assert weight(extern_body_size("fn f() -> Int = 1")) == 0
+  assert extern_body_size(py_body(2)).lines == 2
+  assert weight(extern_body_size("extern pure fn h() -> Int = @py { return 1 }")) == 1
+  let cs = [mod("src/revl/m.py", 0, 1), mod("stdlib/m.rvl", 4, 1)]
+  let v = judge(tiny_floor(), cs, with_texts(cs, 1, "fn f() -> Int = 1", py_body(2)))
+  assert !v.ok
+  assert v.failures[0] == "floor plus extern-body lines rose by 2, more than the 1 debt lines removed"
+}
+
+test "a one-line body counts by its bytes" {
+  let stmts = lines_of(60, "x = 1; ").split(nl()).join("")
+  let src = `extern pure fn g() -> Int = @py { exec("${stmts}"); return 1 }`
+  let s = extern_body_size(src)
+  assert s.lines == 1
+  assert weight(s) >= 5
+}
+
+test "only fixtures, testdata and tier scenarios are exempt test inputs" {
+  let f = tiny_floor()
+  assert !extern_counted(f, "tests/fixtures/m.rvl")
+  assert !extern_counted(f, "backends/go/scenarios/m.rvl")
+  assert extern_counted(f, "tests/big_body.rvl")
+  let big = [mod("tests/big_body.rvl", 63, 0)]
+  assert !ok_of(big, with_texts(big, 0, "", py_body(61)))
+  let fixture = [mod("tests/fixtures/m.rvl", 63, 0)]
+  assert ok_of(fixture, with_texts(fixture, 0, "", py_body(61)))
+  let moved = [ren("tests/fixtures/m.rvl", "stdlib/m.rvl")]
+  assert !ok_of(moved, with_texts(moved, 0, py_body(61), py_body(61)))
+}
+
+test "a reference file grows only with its twin" {
+  assert !ok_of([mod("src/revl/lexer.py", 3, 0)], no_facts())
+  assert ok_of([mod("src/revl/lexer.py", 3, 0), mod("selfhost/lexer.rvl", 3, 0)], no_facts())
+}
+
+test "a rename inside one class is not a new file" {
+  let cs = [ren("src/revl/a.py", "tools/a.py")]
+  assert ok_of(cs, with_texts(cs, 0, lines_of(50, "x"), lines_of(50, "x")))
+}
+
+test "a rename out of a class moves its lines" {
+  let cs = [ren("backends/python/revl_a.py", "src/revl/a.py")]
+  let v = judge(tiny_floor(), cs, with_texts(cs, 0, lines_of(50, "x"), lines_of(50, "x")))
+  assert !v.ok
+  assert v.failures.indexOf("debt host lines rose by 50") != 0 - 1
+}
+
+test "a rename of debt into floor or oracle is refused" {
+  let into = [ren("src/revl/a.py", "backends/python/revl_a.py")]
+  assert !ok_of(into, with_texts(into, 0, lines_of(50, "x"), lines_of(50, "x")))
+  let oracle = [ren("src/revl/childproc.py", "tests/test_selfhost_childproc.py")]
+  assert !ok_of(oracle, with_texts(oracle, 0, lines_of(50, "x"), lines_of(50, "x")))
+}
+
+test "a .rvl renamed to a host path counts the host side in full" {
+  let cs = [ren("stdlib/kdf.rvl", "backends/python/revl_moved.py")]
+  let v = judge(tiny_floor(), cs, with_texts(cs, 0, lines_of(60, "x"), lines_of(60, "x")))
+  assert !v.ok
+  var floor_added = 0
+  for (r of v.rows) { if (r.cls == "floor") { floor_added += r.added } }
+  assert floor_added == 60
+}
+
+test "a host file renamed to .rvl leaves its class and the body is counted" {
+  let cs = [ren("backends/python/revl_a.py", "stdlib/a.rvl")]
+  let v = judge(tiny_floor(), cs, with_texts(cs, 0, lines_of(3, "x = 1"), py_body(3)))
+  assert v.ok
+  var ext = 0
+  for (r of v.rows) { ext += r.extern_delta }
+  assert ext == 3
+}
+
+test "a binary change to a host file is refused" {
+  let bin = { status: "M", old: "", path: "demo.ts", old_mode: "100644",
+              new_mode: "100644", added: 0, removed: 0, binary: true }
+  let v = judge(tiny_floor(), [bin], no_facts())
+  assert !v.ok
+  assert v.failures[0] == "binary change to a host file: demo.ts; list it or revert"
+  let img = { status: "A", old: "", path: "docs/a.png", old_mode: "000000",
+              new_mode: "100644", added: 0, removed: 0, binary: true }
+  assert ok_of([img], no_facts())
+}
+
+test "host code renamed to a non-host suffix is refused, a deletion is credited" {
+  let cs = [ren("src/revl/_childproc.py", "src/revl/_childproc.txt")]
+  let v = judge(tiny_floor(), cs, with_texts(cs, 0, lines_of(66, "x = 1"), lines_of(65, "x = 1")))
+  assert !v.ok
+  assert v.failures.indexOf(
+    "host code moved to a non-host suffix: src/revl/_childproc.py -> src/revl/_childproc.txt; delete it, or port it to revl") != 0 - 1
+  assert ok_of([ch("D", "", "src/revl/_childproc.py", 0, 66)], no_facts())
+}
+
+test "a hand-written file inside a generated directory takes its real class" {
+  assert class_of(tiny_floor(), "backends/wasm/golden/regen_canonical.py") == "debt"
+  assert class_of(tiny_floor(), "backends/wasm/golden/other.py") == "generated"
+  assert !ok_of([mod("backends/wasm/golden/regen_canonical.py", 5, 0)], no_facts())
+}
+
+test "a host path may not be a symbolic link" {
+  let link = { status: "T", old: "", path: "src/revl/a.py", old_mode: "100644",
+               new_mode: "120000", added: 1, removed: 65, binary: false }
+  assert !ok_of([link], no_facts())
+}
+
+test "the floor is ungated only while the base ref has none" {
+  assert establishing("")
+  assert !establishing("tools/host_floor.json")
+}
+
+test "git's -z raw and numstat parse, renames included" {
+  let z = nul()
+  let t = tab()
+  let raw = ":100644 100644 aaa bbb M".concat(z).concat("a.py").concat(z)
+    .concat(":100644 100644 aaa bbb R090").concat(z).concat("b.py").concat(z).concat("c.py").concat(z)
+    .concat(":000000 120000 000 bbb A").concat(z).concat("d.py").concat(z)
+  let st = "3".concat(t).concat("1").concat(t).concat("a.py").concat(z)
+    .concat("2").concat(t).concat("0").concat(t).concat(z).concat("b.py").concat(z).concat("c.py").concat(z)
+    .concat("-").concat(t).concat("-").concat(t).concat("d.py").concat(z)
+  let cs = parse_changes(raw, st)
+  assert cs.length() == 3
+  assert cs[0].path == "a.py" && cs[0].added == 3 && cs[0].removed == 1
+  assert cs[1].status == "R" && cs[1].old == "b.py" && cs[1].path == "c.py" && cs[1].added == 2
+  assert cs[2].status == "A" && cs[2].added == 0 && cs[2].new_mode == "120000"
+}
+
+test "shebang listing keeps line-1 scripts only" {
+  let m = script_paths("HEAD:tools/run:1:#!/bin/sh".concat(nl()).concat("HEAD:tools/x:7:#!no"))
+  assert m.has("tools/run")
+  assert !m.has("tools/x")
+}
+
+// ------------------------------------------------------------- the live check
+
+// The one place that touches the tree: it reads git through the emission
+// externs, then hands everything to the pure judge above.
+test "the tree keeps host lines from rising against its merge base" {
+  let head = env_or("REVL_RATCHET_HEAD", "HEAD").trim()
+  let base_ref = env_or("REVL_RATCHET_BASE", "origin/main").trim()
+  let base = git_out(["merge-base", head, base_ref]).trim()
+  let fr = read_floor(git_out(["show", `${head}:tools/host_floor.json`]))
+  let why = match fr {
+    Ok(_) => "",
+    Err(e) => `tools/host_floor.json does not read as a floor: ${e.path} expected ${e.expected}, found ${e.found}`,
+  }
+  assert why == "" || !say("FAIL: ".concat(why))
+  let floor = match fr {
+    Ok(fl) => fl,
+    Err(_) => tiny_floor(),
+  }
+  let changes = parse_changes(git_out(["diff", "-z", "-M", "--raw", base, head]),
+                              git_out(["diff", "-z", "-M", "--numstat", base, head]))
+  var facts: Map[Str, Facts] = Map.empty()
+  for (c of changes) {
+    if (needs_text(floor, c)) {
+      let bt = (c.status == "A") ? "" : git_out(["show", `${base}:${base_path(c)}`])
+      let ht = (c.status == "D") ? "" : git_out(["show", `${head}:${c.path}`])
+      facts = facts.set(c.path, facts_from(floor, c, bt, ht))
+    }
+  }
+  let v = judge(floor, changes, facts)
+  assert say(totals(floor, git_out(["grep", "-I", "-c", "", head]),
+                    git_out(["grep", "-I", "-n", "-e", "^#!", head])))
+  assert say(report(v, base.slice(0, 12), head))
+  let est = establishing(git_out(["ls-tree", "--name-only", base_ref, "tools/host_floor.json"]))
+  assert !est || say("note: the base ref has no tools/host_floor.json; this change establishes the floor, so the verdict above is reported and not gated")
+  assert v.ok || est
+}

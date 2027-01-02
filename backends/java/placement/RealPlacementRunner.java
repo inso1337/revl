@@ -237,7 +237,7 @@ public final class RealPlacementRunner {
 
     @SuppressWarnings("unchecked")
     static void run(String[] argv) throws Exception {
-        Map<String, Object> spec = (Map<String, Object>) Json.parse(Files.readString(Path.of(argv[0])));
+        Map<String, Object> spec = (Map<String, Object>) Estop.Json.parse(Files.readString(Path.of(argv[0])));
         name = (String) spec.get("name");
         String container = (String) spec.getOrDefault("module", "revl.Components");
         bindSecretRegistry(container); // before the first line is printed
@@ -591,12 +591,6 @@ public final class RealPlacementRunner {
         }
     }
 
-    // A refusal decided by this runner, not raised by the provider: its text is
-    // the whole reply, with no exception class in front of it.
-    static final class SeamRefusal extends RuntimeException {
-        SeamRefusal(String message) { super(message); }
-    }
-
     // Runs ON THE MAIN THREAD. The allowlists, the key's resolution and the
     // method's run all touch the context, which cordis4j confines to it.
     @SuppressWarnings("unchecked")
@@ -611,18 +605,19 @@ public final class RealPlacementRunner {
             }
             Object service = resolveKey(serveCtx, iface, call.key());
             Method m = findMethod(iface, call.method(), call.args().size());
+            Object[] args = SeamCodec.decodeArgs(m, call.args());
             // Recorded as in flight WHILE the method runs: a crossing still
             // executing when the latch trips is the AMBIGUOUS one the halt
             // inventory names (item 440). Cleared in a finally.
             long seq = Estop.beginCrossing(call.key(), call.method(), "accept");
             Object result;
             try {
-                result = m.invoke(service, coerceArgs(m, call.args()));
+                result = m.invoke(service, args);
             } finally {
                 Estop.endCrossing(seq);
             }
             reply.put("ok", true);
-            reply.put("value", BridgeCodec.encode(result));
+            reply.put("value", SeamCodec.encode(result));
         } catch (SeamRefusal refused) {
             reply.put("ok", false);
             reply.put("error", redactSecrets(refused.getMessage()));
@@ -739,7 +734,7 @@ public final class RealPlacementRunner {
                     Map<String, Object> reply;
                     List<Object> args = List.of();
                     try {
-                        Map<String, Object> req = (Map<String, Object>) Json.parse(line);
+                        Map<String, Object> req = (Map<String, Object>) Estop.Json.parse(line);
                         String key = (String) req.get("key");
                         String method = (String) req.get("method");
                         args = (List<Object>) req.getOrDefault("args", List.of());
@@ -749,7 +744,7 @@ public final class RealPlacementRunner {
                         reply.put("ok", false);
                         reply.put("error", seamFailure(t, args));
                     }
-                    w.write(Json.write(reply)); w.write("\n"); w.flush();
+                    w.write(Estop.Json.write(reply)); w.write("\n"); w.flush();
                 }
             } catch (Exception ignored) {}
         }
@@ -860,21 +855,12 @@ public final class RealPlacementRunner {
             String key = expr.substring(0, dot).trim();
             String method = expr.substring(dot + 1, open).trim();
             String argStr = expr.substring(open + 1, close).trim();
-            List<Object> args = new ArrayList<>();
-            if (!argStr.isEmpty()) {
-                for (String piece : splitArgs(argStr)) {
-                    String t = piece.trim();
-                    if ((t.startsWith("'") && t.endsWith("'")) || (t.startsWith("\"") && t.endsWith("\"")))
-                        args.add(t.substring(1, t.length() - 1));
-                    else if (t.equals("true") || t.equals("false")) args.add(Boolean.parseBoolean(t));
-                    else args.add(Long.parseLong(t));
-                }
-            }
+            List<String> args = SeamCodec.splitArgs(argStr);
             Class<?> iface = Class.forName((String) ifaces.get(key));
             Object service = resolveKey(ctx, iface, key);
             Method m = findMethod(iface, method, args.size());
-            Object value = m.invoke(service, coerceArgs(m, args));
-            log("probe", expr, "=> " + render(value));
+            Object value = m.invoke(service, SeamCodec.probeArgs(m, args));
+            log("probe", expr, "=> " + SeamCodec.render(value));
         } catch (Exception ex) {
             // The probe dispatches reflectively, so without the unwrap every
             // failure read "ERROR null". `log` funnels the text through the
@@ -885,23 +871,6 @@ public final class RealPlacementRunner {
             }
             log("probe", expr, "ERROR " + failure.getClass().getSimpleName() + ": " + failure.getMessage());
         }
-    }
-
-    static List<String> splitArgs(String s) {
-        List<String> out = new ArrayList<>();
-        int depth = 0, start = 0;
-        boolean inStr = false;
-        char q = 0;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (inStr) { if (c == q) inStr = false; }
-            else if (c == '\'' || c == '"') { inStr = true; q = c; }
-            else if (c == '(' || c == '[') depth++;
-            else if (c == ')' || c == ']') depth--;
-            else if (c == ',' && depth == 0) { out.add(s.substring(start, i)); start = i + 1; }
-        }
-        out.add(s.substring(start));
-        return out;
     }
 
     // --- reflection helpers -------------------------------------------------
@@ -937,13 +906,6 @@ public final class RealPlacementRunner {
         throw new RuntimeException("no method " + name + "/" + arity + " on " + iface.getName());
     }
 
-    static Object[] coerceArgs(Method m, List<Object> args) {
-        Class<?>[] types = m.getParameterTypes();
-        Object[] out = new Object[args.size()];
-        for (int i = 0; i < args.size(); i++) out[i] = coerce(args.get(i), types[i]);
-        return out;
-    }
-
     static Object coerce(Object value, Class<?> type) {
         if (value == null) return null;
         if (type == long.class || type == Long.class) return ((Number) value).longValue();
@@ -952,13 +914,6 @@ public final class RealPlacementRunner {
         if (type == boolean.class || type == Boolean.class) return value;
         if (type == String.class) return value.toString();
         return value;
-    }
-
-    static String render(Object v) {
-        if (v == null) return "null";
-        if (v instanceof java.util.Optional<?> o) return o.isPresent() ? render(o.get()) : "None";
-        if (v instanceof String) return "\"" + v + "\"";
-        return String.valueOf(v);
     }
 
     // --- the generic consumer-side proxy ------------------------------------
@@ -980,22 +935,10 @@ public final class RealPlacementRunner {
             List<Object> callArgs = new ArrayList<>();
             // issue #1627: encoded as a reply is, so an Optional crosses as
             // its value or `null`, never as its `toString()`
-            if (args != null) for (Object a : args) callArgs.add(BridgeCodec.encode(a));
-            return BridgeCodec.decode(client.call(key, toContractMethod.apply(method.getName()), callArgs), method.getGenericReturnType());
+            if (args != null) for (Object a : args) callArgs.add(SeamCodec.encode(a));
+            return SeamCodec.decodeReply(method, client.call(key, toContractMethod.apply(method.getName()), callArgs));
         }
 
-        Object coerceReturn(Object value, Class<?> ret) {
-            if (ret == void.class || ret == Void.class) return null;
-            if (ret == long.class || ret == Long.class) return value == null ? 0L : ((Number) value).longValue();
-            if (ret == int.class || ret == Integer.class) return value == null ? 0 : ((Number) value).intValue();
-            if (ret == boolean.class || ret == Boolean.class) return Boolean.TRUE.equals(value);
-            if (ret == String.class) return value == null ? null : value.toString();
-            if (java.util.Optional.class.isAssignableFrom(ret))
-                return java.util.Optional.ofNullable(value == null ? null : value.toString());
-            if (java.util.List.class.isAssignableFrom(ret))
-                return value instanceof List ? value : new ArrayList<>();
-            return value;
-        }
     }
 
     // --- transport: a blocking JSON-over-unix-socket client -----------------
@@ -1031,11 +974,11 @@ public final class RealPlacementRunner {
                         BufferedReader r = new BufferedReader(new InputStreamReader(Channels.newInputStream(ch), StandardCharsets.UTF_8));
                         Map<String, Object> req = new LinkedHashMap<>();
                         req.put("key", key); req.put("method", method); req.put("args", args);
-                        w.write(Json.write(req)); w.write("\n"); w.flush();
+                        w.write(Estop.Json.write(req)); w.write("\n"); w.flush();
                         String line = r.readLine();
                         if (line == null) throw new RuntimeException("bridge peer closed the connection");
                         @SuppressWarnings("unchecked")
-                        Map<String, Object> reply = (Map<String, Object>) Json.parse(line);
+                        Map<String, Object> reply = (Map<String, Object>) Estop.Json.parse(line);
                         if (!Boolean.TRUE.equals(reply.get("ok"))) throw new RuntimeException(String.valueOf(reply.get("error")));
                         return reply.get("value");
                     } catch (java.io.IOException io) {
@@ -1047,308 +990,6 @@ public final class RealPlacementRunner {
             } finally {
                 Estop.endCrossing(seq);
             }
-        }
-    }
-
-    // --- a minimal JSON encoder/decoder (no dependencies) -------------------
-
-    static final class Json {
-        final String s;
-        int i;
-        Json(String s) { this.s = s; }
-
-        static Object parse(String s) { Json j = new Json(s); j.ws(); return j.value(); }
-
-        Object value() {
-            ws();
-            char c = s.charAt(i);
-            switch (c) {
-                case '{': return object();
-                case '[': return array();
-                case '"': return string();
-                case 't': i += 4; return Boolean.TRUE;
-                case 'f': i += 5; return Boolean.FALSE;
-                case 'n': i += 4; return null;
-                default: return number();
-            }
-        }
-
-        Map<String, Object> object() {
-            Map<String, Object> m = new LinkedHashMap<>();
-            i++; ws();
-            if (s.charAt(i) == '}') { i++; return m; }
-            while (true) {
-                ws();
-                String k = string();
-                ws(); i++; // ':'
-                m.put(k, value());
-                ws();
-                if (s.charAt(i) == ',') { i++; continue; }
-                i++; // '}'
-                return m;
-            }
-        }
-
-        List<Object> array() {
-            List<Object> a = new ArrayList<>();
-            i++; ws();
-            if (s.charAt(i) == ']') { i++; return a; }
-            while (true) {
-                a.add(value());
-                ws();
-                if (s.charAt(i) == ',') { i++; continue; }
-                i++; // ']'
-                return a;
-            }
-        }
-
-        String string() {
-            StringBuilder b = new StringBuilder();
-            i++;
-            while (true) {
-                char c = s.charAt(i++);
-                if (c == '"') break;
-                if (c == '\\') {
-                    char e = s.charAt(i++);
-                    switch (e) {
-                        case 'n': b.append('\n'); break;
-                        case 't': b.append('\t'); break;
-                        case 'r': b.append('\r'); break;
-                        case 'b': b.append('\b'); break;
-                        case 'f': b.append('\f'); break;
-                        case '/': b.append('/'); break;
-                        case '"': b.append('"'); break;
-                        case '\\': b.append('\\'); break;
-                        case 'u': b.append((char) Integer.parseInt(s.substring(i, i + 4), 16)); i += 4; break;
-                        default: b.append(e);
-                    }
-                } else {
-                    b.append(c);
-                }
-            }
-            return b.toString();
-        }
-
-        Object number() {
-            int start = i;
-            while (i < s.length() && "+-0123456789.eE".indexOf(s.charAt(i)) >= 0) i++;
-            String n = s.substring(start, i);
-            if (n.contains(".") || n.contains("e") || n.contains("E")) return Double.parseDouble(n);
-            return Long.parseLong(n);
-        }
-
-        void ws() { while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++; }
-
-        static String write(Object v) {
-            StringBuilder b = new StringBuilder();
-            writeTo(v, b);
-            return b.toString();
-        }
-
-        static void writeTo(Object v, StringBuilder b) {
-            if (v == null) { b.append("null"); return; }
-            if (v instanceof String str) { b.append('"'); esc(str, b); b.append('"'); return; }
-            if (v instanceof Boolean || v instanceof Number) { b.append(v); return; }
-            if (v instanceof Map<?, ?> m) {
-                b.append('{');
-                boolean first = true;
-                for (Map.Entry<?, ?> e : m.entrySet()) {
-                    if (!first) b.append(',');
-                    first = false;
-                    b.append('"'); esc(String.valueOf(e.getKey()), b); b.append("\":");
-                    writeTo(e.getValue(), b);
-                }
-                b.append('}');
-                return;
-            }
-            if (v instanceof List<?> list) {
-                b.append('[');
-                for (int k = 0; k < list.size(); k++) { if (k > 0) b.append(','); writeTo(list.get(k), b); }
-                b.append(']');
-                return;
-            }
-            b.append('"'); esc(v.toString(), b); b.append('"');
-        }
-
-        static void esc(String s, StringBuilder b) {
-            for (int k = 0; k < s.length(); k++) {
-                char c = s.charAt(k);
-                switch (c) {
-                    case '"': b.append("\\\""); break;
-                    case '\\': b.append("\\\\"); break;
-                    case '\n': b.append("\\n"); break;
-                    case '\t': b.append("\\t"); break;
-                    case '\r': b.append("\\r"); break;
-                    default: b.append(c);
-                }
-            }
-        }
-    }
-
-    // Canonical ADT/Result wire codec (docs/interop-bridge.md "Canonical value
-    // encoding"): scalars/List/records/Map/Opt are plain JSON; a user ADT or
-    // Result value is {"$kind":"<Case>","$value":<payload>} ($value omitted for
-    // a nullary case). Decode is type-directed (rebuilds the native value from
-    // the method's generic return type), so encode stays type-free. Inlined
-    // (not a shared file) so the single-file javac builds pick it up.
-    static final class BridgeCodec {
-        private BridgeCodec() {}
-        private static final Object NO_PAYLOAD = new Object();
-
-        static Object encode(Object v) {
-            if (v == null || v instanceof Boolean || v instanceof Number || v instanceof String) return v;
-            if (v instanceof java.util.Optional<?> o) return o.isPresent() ? encode(o.get()) : null;
-            if (v instanceof java.util.List<?> list) {
-                java.util.List<Object> out = new java.util.ArrayList<>();
-                for (Object e : list) out.add(encode(e));
-                return out;
-            }
-            if (v instanceof java.util.Map<?, ?> m) {
-                java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
-                for (java.util.Map.Entry<?, ?> e : m.entrySet()) out.put(String.valueOf(e.getKey()), encode(e.getValue()));
-                return out;
-            }
-            Class<?> cls = v.getClass();
-            if (isAdtVariant(cls)) {
-                java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
-                out.put("$kind", cls.getSimpleName());
-                Object payload = singlePayload(v, cls);
-                if (payload != NO_PAYLOAD) out.put("$value", encode(payload));
-                return out;
-            }
-            java.util.Map<String, Object> rec = new java.util.LinkedHashMap<>();
-            try {
-                if (cls.isRecord()) {
-                    for (java.lang.reflect.RecordComponent rc : cls.getRecordComponents())
-                        rec.put(rc.getName(), encode(rc.getAccessor().invoke(v)));
-                } else {
-                    for (java.lang.reflect.Field f : dataFields(cls)) { f.setAccessible(true); rec.put(f.getName(), encode(f.get(v))); }
-                }
-            } catch (ReflectiveOperationException ex) {
-                throw new RuntimeException("encode " + cls.getName() + ": " + ex.getMessage(), ex);
-            }
-            return rec;
-        }
-
-        static boolean isAdtVariant(Class<?> cls) {
-            for (Class<?> i : cls.getInterfaces()) if (i.isSealed()) return true;
-            return false;
-        }
-
-        static Object singlePayload(Object v, Class<?> cls) {
-            try {
-                if (cls.isRecord()) {
-                    java.lang.reflect.RecordComponent[] rc = cls.getRecordComponents();
-                    return rc.length == 0 ? NO_PAYLOAD : rc[0].getAccessor().invoke(v);
-                }
-                java.util.List<java.lang.reflect.Field> fields = dataFields(cls);
-                if (fields.isEmpty()) return NO_PAYLOAD;
-                fields.get(0).setAccessible(true);
-                return fields.get(0).get(v);
-            } catch (ReflectiveOperationException ex) {
-                throw new RuntimeException("payload of " + cls.getName() + ": " + ex.getMessage(), ex);
-            }
-        }
-
-        static java.util.List<java.lang.reflect.Field> dataFields(Class<?> cls) {
-            java.util.List<java.lang.reflect.Field> out = new java.util.ArrayList<>();
-            for (java.lang.reflect.Field f : cls.getDeclaredFields())
-                if (!java.lang.reflect.Modifier.isStatic(f.getModifiers()) && !f.isSynthetic()) out.add(f);
-            return out;
-        }
-
-        static Object decode(Object json, java.lang.reflect.Type target) {
-            Class<?> raw = rawClass(target);
-            if (raw == java.util.Optional.class)
-                return java.util.Optional.ofNullable(json == null ? null : decode(json, typeArg(target, 0)));
-            if (json == null) return null;
-            if (java.util.List.class.isAssignableFrom(raw) && json instanceof java.util.List<?> list) {
-                java.lang.reflect.Type elem = typeArg(target, 0);
-                java.util.List<Object> out = new java.util.ArrayList<>();
-                for (Object e : list) out.add(decode(e, elem));
-                return out;
-            }
-            if (json instanceof java.util.Map<?, ?> jm) {
-                if (jm.containsKey("$kind")) return decodeAdt(jm, raw, target);
-                if (java.util.Map.class.isAssignableFrom(raw)) {
-                    java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
-                    for (java.util.Map.Entry<?, ?> e : jm.entrySet()) out.put(String.valueOf(e.getKey()), e.getValue());
-                    return out;
-                }
-                return decodeRecord(jm, raw);
-            }
-            return coerceScalar(json, raw);
-        }
-
-        static Object decodeAdt(java.util.Map<?, ?> jm, Class<?> raw, java.lang.reflect.Type target) {
-            String kind = (String) jm.get("$kind");
-            Object payloadJson = jm.get("$value");
-            try {
-                Class<?> variant = Class.forName(raw.getName() + "$" + kind);
-                java.lang.reflect.Constructor<?> ctor = variant.getDeclaredConstructors()[0];
-                ctor.setAccessible(true);
-                if (ctor.getParameterCount() == 0) return ctor.newInstance();
-                java.lang.reflect.Type payloadType = raw.getSimpleName().equals("RevlResult")
-                        ? typeArg(target, kind.equals("Err") ? 1 : 0)
-                        : ctor.getGenericParameterTypes()[0];
-                return ctor.newInstance(decode(payloadJson, payloadType));
-            } catch (ReflectiveOperationException ex) {
-                throw new RuntimeException("decode ADT " + raw.getName() + "." + kind + ": " + ex.getMessage(), ex);
-            }
-        }
-
-        static Object decodeRecord(java.util.Map<?, ?> jm, Class<?> raw) {
-            try {
-                if (raw.isRecord()) {
-                    java.lang.reflect.RecordComponent[] rc = raw.getRecordComponents();
-                    Class<?>[] types = new Class<?>[rc.length];
-                    Object[] args = new Object[rc.length];
-                    for (int i = 0; i < rc.length; i++) {
-                        types[i] = rc[i].getType();
-                        args[i] = decode(jm.get(rc[i].getName()), rc[i].getGenericType());
-                    }
-                    java.lang.reflect.Constructor<?> ctor = raw.getDeclaredConstructor(types);
-                    ctor.setAccessible(true);
-                    return ctor.newInstance(args);
-                }
-                java.util.List<java.lang.reflect.Field> fields = dataFields(raw);
-                java.lang.reflect.Constructor<?> ctor = raw.getDeclaredConstructors()[0];
-                ctor.setAccessible(true);
-                java.lang.reflect.Type[] pts = ctor.getGenericParameterTypes();
-                Object[] args = new Object[fields.size()];
-                for (int i = 0; i < fields.size(); i++) {
-                    java.lang.reflect.Type t = i < pts.length ? pts[i] : fields.get(i).getGenericType();
-                    args[i] = decode(jm.get(fields.get(i).getName()), t);
-                }
-                return ctor.newInstance(args);
-            } catch (ReflectiveOperationException ex) {
-                throw new RuntimeException("decode record " + raw.getName() + ": " + ex.getMessage(), ex);
-            }
-        }
-
-        static Object coerceScalar(Object v, Class<?> type) {
-            if (type == void.class || type == Void.class) return null;
-            if (v == null) return null;
-            if ((type == long.class || type == Long.class) && v instanceof Number n) return n.longValue();
-            if ((type == int.class || type == Integer.class) && v instanceof Number n) return n.intValue();
-            if ((type == double.class || type == Double.class) && v instanceof Number n) return n.doubleValue();
-            if (type == boolean.class || type == Boolean.class) return Boolean.TRUE.equals(v);
-            if (type == String.class) return v.toString();
-            return v;
-        }
-
-        static Class<?> rawClass(java.lang.reflect.Type t) {
-            if (t instanceof Class<?> c) return c;
-            if (t instanceof java.lang.reflect.ParameterizedType p) return (Class<?>) p.getRawType();
-            return Object.class;
-        }
-
-        static java.lang.reflect.Type typeArg(java.lang.reflect.Type t, int i) {
-            if (t instanceof java.lang.reflect.ParameterizedType p) {
-                java.lang.reflect.Type[] args = p.getActualTypeArguments();
-                if (i < args.length) return args[i];
-            }
-            return Object.class;
         }
     }
 

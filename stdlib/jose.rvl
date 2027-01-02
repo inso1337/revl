@@ -107,18 +107,19 @@
 // ------------------------------------------------------------- tier status
 // The parsing, key selection and claim checks above are PURE REVL, so they
 // lower on every tier. The two signature verifications are `extern pure fn`
-// bodies in Python ONLY (`backends/python/emit.py` embeds the body), built on
-// that host's integer arithmetic and `hashlib` and nothing else: no third-party
-// package, no network, no clock, no state. A tier without a body refuses the
+// bodies on py and ts only: the py body is built on that host's integer
+// arithmetic and `hashlib`, the ts body on node:crypto, and neither uses a
+// third-party package, the network, a clock or state. A tier without a body refuses the
 // module AT EMIT TIME by naming the extern, never by silently skipping a
 // signature check (for example `extern `rs256_verify` has no @rs body`).
 //
 //   * py - RS256 and ES256 implemented in integers, executed by the test suite
 //          against the published vectors named at the bottom of this header.
-//   * ts - DEFERRED. WebCrypto's `subtle.verify` is async, so a portable ts
-//          body needs an async extern and an async verification door; landing
-//          it half-way (a sync wrapper that cannot await) would be a lie. The
-//          deferral is stated so no caller assumes ts verification works.
+//   * ts - RS256 and ES256 through node:crypto's SYNCHRONOUS `verify`, reached
+//          via `process.getBuiltinModule` (the emitted-ts runtime contract, as
+//          stdlib/kdf.rvl does), so the externs and the verification door stay
+//          sync on both tiers. WebCrypto's `subtle.verify` is async and is not
+//          used. The test suite runs the same published vectors on this tier.
 //   * rs / go / java / wasm - DEFERRED; each adds its own body beside the
 //          signature when a caller needs that tier, and until then the emit
 //          refusal above keeps a missing check from shipping.
@@ -1334,6 +1335,31 @@ pub extern pure fn rs256_verify(n_b64: Str, e_b64: Str, signing_input: Str, sig_
     expected = b"\x00\x01" + b"\xff" * (k - len(t) - 3) + b"\x00" + t
     return hmac.compare_digest(em, expected)
   }
+  = @ts {
+    // node:crypto via the emitted-ts runtime contract (process.getBuiltinModule,
+    // never a bare import), as stdlib/kdf.rvl does. Its `verify` is SYNCHRONOUS,
+    // so this extern stays sync like the py body; WebCrypto's `subtle.verify`
+    // would have forced an async verification door. The key material, the
+    // widths and the canonical base64url are checked in pure revl before this
+    // body runs; anything node refuses here (an unparseable key, a signature
+    // that does not verify) is a false verdict, never an exception.
+    try {
+      const nodeCrypto = (process as any).getBuiltinModule('node:crypto');
+      const { Buffer } = (process as any).getBuiltinModule('node:buffer');
+      // the same exponent floor as the py body: e = 1 would make every
+      // encoded message its own signature
+      const eHex = Buffer.from(e_b64, 'base64url').toString('hex');
+      if (eHex === '') return false;
+      if (BigInt('0x' + eHex) < BigInt(3)) return false;
+      const key = nodeCrypto.createPublicKey({
+        key: { kty: 'RSA', n: n_b64, e: e_b64 }, format: 'jwk' });
+      return nodeCrypto.verify('sha256', new TextEncoder().encode(signing_input),
+        { key: key, padding: nodeCrypto.constants.RSA_PKCS1_PADDING },
+        Buffer.from(sig_b64, 'base64url')) === true;
+    } catch (_e) {
+      return false;
+    }
+  }
 
 // ECDSA P-256 with SHA-256 (ES256), signature as the JOSE fixed 64-byte
 // `r || s`. Pure: public key (base64url x and y, already validated as canonical
@@ -1407,6 +1433,25 @@ pub extern pure fn es256_verify(x_b64: Str, y_b64: Str, signing_input: Str, sig_
     if X is None:
         return False
     return X[0] % group_n == r
+  }
+  = @ts {
+    // node:crypto via the emitted-ts runtime contract, synchronous like the
+    // RS256 body above. `dsaEncoding: 'ieee-p1363'` reads the signature as the
+    // JOSE fixed 64-byte `r || s`, not DER. node's JWK import refuses a point
+    // that is not on P-256, and its verify refuses an out-of-range `r`/`s`;
+    // either is a false verdict here, never an exception.
+    try {
+      const nodeCrypto = (process as any).getBuiltinModule('node:crypto');
+      const { Buffer } = (process as any).getBuiltinModule('node:buffer');
+      const sig = Buffer.from(sig_b64, 'base64url');
+      if (sig.length !== 64) return false;
+      const key = nodeCrypto.createPublicKey({
+        key: { kty: 'EC', crv: 'P-256', x: x_b64, y: y_b64 }, format: 'jwk' });
+      return nodeCrypto.verify('sha256', new TextEncoder().encode(signing_input),
+        { key: key, dsaEncoding: 'ieee-p1363' }, sig) === true;
+    } catch (_e) {
+      return false;
+    }
   }
 
 // Verify `signature` over `signing_input` with the selected key. The key

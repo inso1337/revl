@@ -1,0 +1,5 @@
+// A list holding an arrow, handed to a parameter the body never reads.
+fn listed(a: Int) -> Int {
+  let keep = (n, unused) => n
+  return keep(a, [(m: Int) => m + 1])
+}

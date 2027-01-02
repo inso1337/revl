@@ -66,6 +66,8 @@ def repo(tmp_path, monkeypatch):
     (root / "docs").mkdir()
     shutil.copyfile(ROOT / "tools" / "affected_tests.py",
                     root / "tools" / "affected_tests.py")
+    shutil.copyfile(ROOT / "tools" / "selfhost_oracle_tests.json",
+                    root / "tools" / "selfhost_oracle_tests.json")
     (root / "src" / "revl" / "__init__.py").write_text("", encoding="utf-8")
     (root / "src" / "revl" / "foo.py").write_text("VALUE = 1\n", encoding="utf-8")
     (root / "src" / "revl" / "lexer.py").write_text("TOKEN = 1\n", encoding="utf-8")
@@ -224,6 +226,8 @@ def test_selector_refreshes_tree_caches_between_calls(tmp_path, monkeypatch):
     (root / "tests").mkdir()
     shutil.copyfile(ROOT / "tools" / "affected_tests.py",
                     root / "tools" / "affected_tests.py")
+    shutil.copyfile(ROOT / "tools" / "selfhost_oracle_tests.json",
+                    root / "tools" / "selfhost_oracle_tests.json")
     (root / "src" / "revl" / "__init__.py").write_text("", encoding="utf-8")
     (root / "src" / "revl" / "fresh.py").write_text("VALUE = 1\n", encoding="utf-8")
     (root / "tests" / "test_fresh.py").write_text(

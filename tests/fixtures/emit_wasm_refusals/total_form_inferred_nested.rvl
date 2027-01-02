@@ -1,0 +1,52 @@
+// Total forms the reference refuses because lowering the value around them
+// infers a type over the call ("unsupported builtin method"): the operand of a
+// unary minus, the receiver of a method or an index read, the iterable of a
+// `for`, an item of a list no type pins, a branch of an `if` expression, a
+// field of a literal no record type flowed into, the base of a functional
+// update, the payload of a `Some` with no expected type, and the first arm of
+// a `match` no type pins. The port names each one. The same calls lower where nothing is inferred over them (corpus
+// checked_div.rvl).
+type Outcome = { q: Result[Int, Str], n: Int }
+type Batch = { qs: List[Result[Int, Str]], n: Int }
+
+fn negated(a: Int, b: Int) -> Int {
+  return -(match a.checked_div_trunc(b) { Ok(v) => v, Err(e) => 0 })
+}
+
+fn counted(a: Int, b: Int) -> Int { return [a.checked_mod(b)].length() }
+
+fn indexed(a: Int, b: Int) -> Result[Int, Str] { return [a.checked_div_floor(b)][0] }
+
+fn looped(a: Int, b: Int) -> Int {
+  var n = 0
+  for (x of [a.checked_div_euclid(b), a.checked_add(b)]) { n = n + 1 }
+  return n
+}
+
+fn second_item(a: Int, b: Int, r: Result[Int, Str]) -> Int {
+  let xs = [r, a.checked_mod(b)]
+  return 1
+}
+
+fn branch(c: Bool, a: Int, b: Int, r: Result[Int, Str]) -> Result[Int, Str] {
+  return if (c) { r } else { a.checked_div_trunc(b) }
+}
+
+fn list_field(a: Int, b: Int) -> Int {
+  let r = { qs: [a.checked_mod(b)], n: 1 }
+  return r.n
+}
+
+fn update_base(a: Int, b: Int) -> Outcome {
+  return { { q: a.checked_sub(b), n: 1 } | n = 2 }
+}
+
+fn bare_some(a: Int, b: Int) -> Int {
+  Some(a.checked_mul(b))
+  return 1
+}
+
+fn first_arm(o: Opt[Int], b: Int) -> Int {
+  match o { Some(v) => v.checked_mod(b), None => Err("none") }
+  return 0
+}

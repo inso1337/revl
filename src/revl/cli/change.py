@@ -766,7 +766,7 @@ def _recover_config(args) -> dict:
     from ..run import _load_config  # noqa: PLC0415
     try:
         return _load_config(getattr(args, "config", None))
-    except (RevlError, OSError) as error:
+    except (RevlError, OSError, ValueError) as error:
         raise RecoveryError(f"cannot read config {args.config}: {error}") from None
 
 

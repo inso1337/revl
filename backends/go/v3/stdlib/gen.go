@@ -143,6 +143,49 @@ func revlStrIndexOf(s, sub string) int64 {
 	return -1
 }
 
+// revlStrIndexFrom is revlStrIndexOf from code point `from` (issue #3512).
+// `from` clamps into [0, length]; an empty needle answers the clamped index.
+// The start is walked once over the bytes (an invalid byte is one step, as in
+// `[]rune`), then the search runs on the tail with no copy. Invalid UTF-8 on
+// either side keeps the `[]rune` scan.
+func revlStrIndexFrom(s, sub string, from int64) int64 {
+	if from < 0 {
+		from = 0
+	}
+	if utf8.ValidString(s) && utf8.ValidString(sub) {
+		b := 0
+		k := int64(0)
+		for k < from && b < len(s) {
+			_, w := utf8.DecodeRuneInString(s[b:])
+			b += w
+			k++
+		}
+		at := strings.Index(s[b:], sub)
+		if at < 0 {
+			return -1
+		}
+		return k + int64(utf8.RuneCountInString(s[b:b+at]))
+	}
+	rs := []rune(s)
+	rn := []rune(sub)
+	if from > int64(len(rs)) {
+		from = int64(len(rs))
+	}
+	for i := int(from); i+len(rn) <= len(rs); i++ {
+		ok := true
+		for j := range rn {
+			if rs[i+j] != rn[j] {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return int64(i)
+		}
+	}
+	return -1
+}
+
 func revlStrConcat(a, b string) string { return a + b }
 
 // revlStrSplit's empty-separator branch walks bytes and hands out substrings,
@@ -267,6 +310,20 @@ func revlListIndexOf[T comparable](xs []T, x T) int64 {
 	for i, v := range xs {
 		if v == x {
 			return int64(i)
+		}
+	}
+	return -1
+}
+
+// revlListIndexFrom is revlListIndexOf from element index `from`, clamped
+// into [0, length] (issue #3512).
+func revlListIndexFrom[T comparable](xs []T, x T, from int64) int64 {
+	if from < 0 {
+		from = 0
+	}
+	for i := from; i < int64(len(xs)); i++ {
+		if xs[i] == x {
+			return i
 		}
 	}
 	return -1

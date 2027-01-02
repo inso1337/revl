@@ -100,6 +100,43 @@ def _reply_header(headers: list, name: str):
     return None
 
 
+_CHUNKED = [("Transfer-Encoding", "chunked")]
+
+#: path -> (status, headers, bytes after the headers), sent as written.
+RAW_REPLIES = {
+    "/empty": (200, [("Content-Length", "0")], b""),
+    "/no-content": (204, [], b""),
+    # a 304 may declare the length of the body it does not send
+    "/not-modified": (304, [("Content-Length", "40")], b""),
+    "/no-length": (200, [], b"until close"),
+    "/chunked": (200, _CHUNKED, b"5\r\nhello\r\n0\r\n\r\n"),
+    "/chunked-cut-inside": (200, _CHUNKED, b"a\r\nhello"),
+    "/chunked-cut-between": (200, _CHUNKED, b"5\r\nhello\r\n"),
+    "/chunked-cut-big": (200, _CHUNKED, b"1388\r\n" + b"x" * 200),
+    "/length-twice-equal": (200, [("Content-Length", "5")] * 2, b"hello"),
+    "/chunked-bad-length": (200, [*_CHUNKED, ("Content-Length", "abc")],
+                            b"5\r\nhello\r\n0\r\n\r\n"),
+    # a complete body whose last character is incomplete
+    "/bad-tail": (200, [("Content-Length", "4")], b"012\xc3"),
+}
+
+#: Content-Length values that are not one decimal length, each with a body.
+BAD_LENGTHS = {
+    "negative": ["-5"],
+    "word": ["abc"],
+    "blank": [""],
+    "huge": ["9" * 5000],
+    "long": ["9" * 20],
+    "list": ["5, 40"],
+    "conflict": ["5", "40"],
+    "plus": ["+5"],
+    "underscore": ["0_5"],
+}
+RAW_REPLIES.update({
+    "/bad-length-" + name: (200, [("Content-Length", v) for v in values], b"hello")
+    for name, values in BAD_LENGTHS.items()})
+
+
 class _Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -158,6 +195,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             pass
         self.close_connection = True
 
+    def _send_raw(self, status: int, headers, body: bytes = b"") -> None:
+        """Exactly these headers and bytes, then the connection ends: nothing
+        is added to make the response complete."""
+        try:
+            self.send_response(status)
+            for name, value in headers:
+                self.send_header(name, value)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        self.close_connection = True
+
     def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler spelling
         self._dispatch()
 
@@ -173,6 +224,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             "headers": dict(self.headers.items()),
             "body": body,
         })
+        path = path.partition("?")[0]
         if path == "/json":
             self._send(201, b'{"received":true}',
                        [("Content-Type", "application/json"),
@@ -189,6 +241,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self._send(200, b"x" * 5000)
         elif path == "/redirect":
             self._send(302, b"moved", [("Location", "/target")])
+        elif path == "/redirect-external":
+            # a 3xx whose Location names a non-loopback host: the client must
+            # return it as data and never open a second connection.
+            self._send(302, b"moved", [("Location", "http://example.com/target")])
         elif path == "/target":
             self._send(200, b"reached")
         elif path == "/stream":
@@ -204,6 +260,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self._send_cut(b"0123456789", declared=40)
         elif path == "/cut-empty":
             self._send_cut(b"", declared=40)
+        elif path == "/cut-char":
+            # the cut falls inside a two-byte character
+            self._send_cut(b"012\xc3", declared=40)
+        elif path == "/cut-big":
+            self._send_cut(b"x" * 200, declared=5000)
+        elif path in RAW_REPLIES:
+            self._send_raw(*RAW_REPLIES[path])
         else:
             self._send(200, b"hello")
 
@@ -213,6 +276,61 @@ class _TLSServer(http.server.ThreadingHTTPServer):
 
     def handle_error(self, request, client_address):
         pass  # a timed-out client's broken pipe is not a test failure
+
+
+class _PlainServer(http.server.ThreadingHTTPServer):
+    """The same handler without TLS: the loopback plain-http stand-in."""
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        pass
+
+
+class _PlainServerV6(_PlainServer):
+    address_family = socket.AF_INET6
+
+
+class _Plain:
+    """Two plain-http loopback servers: 127.0.0.1 and, when the host has it,
+    ::1 (so the IPv6 literal path is exercised end to end)."""
+
+    def __init__(self, port: int, port6: int | None):
+        self.port = port
+        self.port6 = port6
+        self.host = "127.0.0.1"
+
+    def url(self, path: str) -> str:
+        return f"http://127.0.0.1:{self.port}{path}"
+
+    def url6(self, path: str) -> str:
+        assert self.port6 is not None
+        return f"http://[::1]:{self.port6}{path}"
+
+
+@pytest.fixture(scope="module")
+def plain_loopback():
+    RECORDS.clear()
+    v4 = _PlainServer(("127.0.0.1", 0), _Handler)
+    try:
+        v6 = _PlainServerV6(("::1", 0), _Handler)
+        port6 = v6.server_address[1]
+    except OSError:
+        v6 = None
+        port6 = None  # no IPv6 loopback on this host; the ::1 test skips
+    servers = [v4] + ([v6] if v6 is not None else [])
+    threads = []
+    for server in servers:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        threads.append(thread)
+    try:
+        yield _Plain(v4.server_address[1], port6)
+    finally:
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+        for thread in threads:
+            thread.join(timeout=5)
 
 
 class _Loopback:
@@ -449,6 +567,120 @@ def live_stream(loopback, tmp_path_factory):
 
 
 # ---------------------------------------------------------------------------
+# the loopback allowance: plain http to a LITERAL loopback host only
+# ---------------------------------------------------------------------------
+
+def _plain_consumer() -> str:
+    return '''\
+use "stdlib/http.rvl" { Header }
+use "stdlib/net.rvl" {
+  NetError, NetOptions, NetResponse,
+  get, get_loopback, post_json_loopback,
+}
+
+fn options() -> NetOptions {
+  return { timeout_ms: 2000, max_bytes: 1000000, ca_file: None }
+}
+
+// the allowance ON: plain http, accepted only for a literal loopback host.
+pub fn local_get(host: Str, url: Str, headers: List[Header])
+    -> Result[NetResponse, NetError] {
+  return get_loopback(host, url, headers, options())
+}
+
+pub fn local_post_json(host: Str, url: Str, body: Str, headers: List[Header])
+    -> Result[NetResponse, NetError] {
+  return post_json_loopback(host, url, body, headers, options())
+}
+
+// the allowance OFF: the ordinary surface, plain http refused.
+pub fn plain_get(host: Str, url: Str, headers: List[Header])
+    -> Result[NetResponse, NetError] {
+  return get(host, url, headers, options())
+}
+'''
+
+
+@pytest.fixture(scope="module")
+def live_plain(plain_loopback, tmp_path_factory):
+    directory = tmp_path_factory.mktemp("net_plain")
+    path, ir = _compile_app(directory, _plain_consumer())
+    return plain_loopback, path, ir, _exec_python(ir)
+
+
+def test_loopback_http_get_succeeds(live_plain):
+    plain, _path, _ir, ns = live_plain
+    mark = len(RECORDS)
+    reply = _ok(ns, ns["local_get"]("127.0.0.1", plain.url("/status"), []))
+    assert reply["status"] == 418
+    assert reply["body"] == "teapot"
+    assert _reply_header(reply["headers"], "X-Reply") == "teapot"
+    (record,) = RECORDS[mark:]
+    assert record["method"] == "GET"
+    assert record["path"] == "/status"
+
+
+def test_loopback_http_post_json_arrives_with_headers_and_body(live_plain):
+    plain, _path, _ir, ns = live_plain
+    mark = len(RECORDS)
+    result = ns["local_post_json"](
+        "127.0.0.1", plain.url("/json"), '{"hello":"world"}',
+        [{"name": "Authorization", "value": "Bearer local-token-1"}])
+    reply = _ok(ns, result)
+    assert reply["status"] == 201
+    assert reply["body"] == '{"received":true}'
+    (record,) = RECORDS[mark:]
+    assert record["method"] == "POST"
+    assert record["body"] == b'{"hello":"world"}'
+    assert _header(record["headers"], "content-type") == "application/json"
+    assert _header(record["headers"], "authorization") == "Bearer local-token-1"
+
+
+def test_loopback_http_over_ipv6_literal_succeeds(live_plain):
+    plain, _path, _ir, ns = live_plain
+    if plain.port6 is None:
+        pytest.skip("no IPv6 loopback on this host")
+    mark = len(RECORDS)
+    reply = _ok(ns, ns["local_get"]("::1", plain.url6("/status"), []))
+    assert reply["status"] == 418
+    (record,) = RECORDS[mark:]
+    assert record["path"] == "/status"
+
+
+def test_plain_http_names_and_non_loopback_hosts_are_refused(live_plain):
+    plain, _path, _ir, ns = live_plain
+    mark = len(RECORDS)
+    cases = [
+        ("localhost", f"http://localhost:{plain.port}/x"),   # needs a lookup
+        ("example.com", "http://example.com/x"),
+        ("10.0.0.1", f"http://10.0.0.1:{plain.port}/x"),       # not loopback
+    ]
+    for host, url in cases:
+        refusal = _err(ns, ns["local_get"](host, url, []))
+        assert refusal["code"] == "insecure_scheme", (host, refusal)
+    assert len(RECORDS) == mark  # every refusal happened before a socket opened
+
+
+def test_plain_http_loopback_is_refused_without_the_flag(live_plain):
+    plain, _path, _ir, ns = live_plain
+    mark = len(RECORDS)
+    refusal = _err(ns, ns["plain_get"]("127.0.0.1", plain.url("/x"), []))
+    assert refusal["code"] == "insecure_scheme"
+    assert len(RECORDS) == mark
+
+
+def test_a_loopback_redirect_to_a_non_loopback_host_is_not_followed(live_plain):
+    plain, _path, _ir, ns = live_plain
+    mark = len(RECORDS)
+    reply = _ok(ns, ns["local_get"]("127.0.0.1", plain.url("/redirect-external"), []))
+    assert reply["status"] == 302
+    assert _reply_header(reply["headers"], "Location") == "http://example.com/target"
+    # the 3xx is data: exactly one request was made, the redirect was not
+    # followed to the non-loopback host.
+    assert len(RECORDS) == mark + 1
+
+
+# ---------------------------------------------------------------------------
 # the module: classification, destination and surface
 # ---------------------------------------------------------------------------
 
@@ -660,6 +892,69 @@ def test_oversized_response_is_refused(live):
     assert refusal["code"] == "response_too_large"
 
 
+@pytest.mark.parametrize("path", [
+    "/cut", "/cut-empty", "/cut-char",
+    "/chunked-cut-inside", "/chunked-cut-between"])
+def test_a_body_cut_short_is_a_protocol_error(live, path):
+    """Issue #4197: a body that ends before its declared end is a refusal, not
+    an `Ok` carrying the part that arrived."""
+    loopback, _path, _ir, ns = live
+    url = loopback.url(path + "?token=DO-NOT-LEAK")
+    refusal = _err(ns, ns["do_get"](loopback.host, url, []))
+    assert refusal["code"] == "protocol_error"
+    assert loopback.host in refusal["message"]
+    for hidden in ("DO-NOT-LEAK", path, "012", "hello", str(loopback.port)):
+        assert hidden not in refusal["message"]
+
+
+@pytest.mark.parametrize("name", BAD_LENGTHS)
+def test_a_malformed_length_is_a_protocol_error(live, name):
+    loopback, _path, _ir, ns = live
+    refusal = _err(ns, ns["do_get"](
+        loopback.host, loopback.url("/bad-length-" + name), []))
+    assert refusal["code"] == "protocol_error"
+
+
+def test_a_complete_body_with_a_cut_character_is_not_utf8(live):
+    loopback, _path, _ir, ns = live
+    refusal = _err(ns, ns["do_get"](loopback.host, loopback.url("/bad-tail"), []))
+    assert refusal["code"] == "response_not_utf8"
+
+
+def test_a_post_reply_cut_short_is_a_protocol_error(live):
+    loopback, _path, _ir, ns = live
+    refusal = _err(ns, ns["do_post_json"](
+        loopback.host, loopback.url("/cut"), "{}", []))
+    assert refusal["code"] == "protocol_error"
+    refusal = _err(ns, ns["do_post_form"](
+        loopback.host, loopback.url("/cut"), [], []))
+    assert refusal["code"] == "protocol_error"
+
+
+@pytest.mark.parametrize("path, status, body", [
+    ("/", 200, "hello"),
+    ("/empty", 200, ""),
+    ("/no-content", 204, ""),
+    ("/not-modified", 304, ""),
+    ("/no-length", 200, "until close"),
+    ("/chunked", 200, "hello"),
+    ("/length-twice-equal", 200, "hello"),
+    ("/chunked-bad-length", 200, "hello"),
+])
+def test_a_complete_body_stays_ok(live, path, status, body):
+    loopback, _path, _ir, ns = live
+    reply = _ok(ns, ns["do_get"](loopback.host, loopback.url(path), []))
+    assert (reply["status"], reply["body"]) == (status, body)
+
+
+@pytest.mark.parametrize("path", ["/cut-big", "/chunked-cut-big"])
+def test_an_oversized_body_cut_short_is_still_too_large(live, path):
+    loopback, _path, _ir, ns = live
+    refusal = _err(ns, ns["do_get_with"](
+        loopback.host, loopback.url(path), [], ns["tiny_bound"]()))
+    assert refusal["code"] == "response_too_large"
+
+
 def test_redirect_is_returned_not_followed(live):
     loopback, _path, _ir, ns = live
     mark = len(RECORDS)
@@ -768,6 +1063,46 @@ def test_mid_body_close_is_a_distinguishable_error(live_stream):
     assert empty["bytes"] == 0
     assert empty["chunks"] == []
     assert cut["code"] != empty["code"]
+
+
+@pytest.mark.parametrize("path", ["/chunked-cut-inside", "/chunked-cut-between"])
+def test_a_streamed_chunked_body_cut_short_is_truncated(live_stream, path):
+    loopback, _path, _ir, ns = live_stream
+    cut = _err(ns, ns["stream_get"](
+        loopback.host, loopback.url(path), 2000, 10000, 1000000))
+    assert cut["code"] == "body_truncated"
+    assert cut["chunks"] == ["hello"]
+
+
+@pytest.mark.parametrize("name", BAD_LENGTHS)
+def test_a_streamed_malformed_length_is_a_protocol_error(live_stream, name):
+    loopback, _path, _ir, ns = live_stream
+    refusal = _err(ns, ns["stream_get"](
+        loopback.host, loopback.url("/bad-length-" + name), 2000, 10000, 1000000))
+    assert refusal["code"] == "protocol_error"
+    assert (refusal["bytes"], refusal["chunks"]) == (0, [])
+
+
+def test_a_stream_cut_inside_a_character_is_truncated(live_stream):
+    loopback, _path, _ir, ns = live_stream
+    cut = _err(ns, ns["stream_get"](
+        loopback.host, loopback.url("/cut-char"), 2000, 10000, 1000000))
+    assert (cut["code"], cut["bytes"], cut["chunks"]) == ("body_truncated", 4, ["012"])
+    # the whole declared body arrived, so the fault is its text
+    whole = _err(ns, ns["stream_get"](
+        loopback.host, loopback.url("/bad-tail"), 2000, 10000, 1000000))
+    assert whole["code"] == "response_not_utf8"
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/empty", ""), ("/no-content", ""), ("/not-modified", ""),
+    ("/no-length", "until close"), ("/chunked", "hello"),
+    ("/length-twice-equal", "hello"), ("/chunked-bad-length", "hello")])
+def test_a_streamed_complete_body_stays_ok(live_stream, path, body):
+    loopback, _path, _ir, ns = live_stream
+    reply = _ok(ns, ns["stream_get"](
+        loopback.host, loopback.url(path), 2000, 10000, 1000000))
+    assert reply["body"] == body
 
 
 def test_streamed_call_shares_the_preflight_rules(live_stream):

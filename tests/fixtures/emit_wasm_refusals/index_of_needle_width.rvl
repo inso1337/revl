@@ -1,0 +1,4 @@
+// An Int32 needle looked up in a List[Int]: the slot comparison is on the i64
+// pattern, and the reference refuses a needle that is not the List's element
+// type rather than widen it. The port names the call.
+fn where_is(xs: List[Int], x: Int32) -> Int { return xs.indexOf(x) }

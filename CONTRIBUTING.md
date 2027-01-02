@@ -74,7 +74,14 @@ whole suite: it runs a defined core subset (`CORE_TESTS` in
 wall-clock ceiling (`REVL_HOOK_FULL_BUDGET`, default 60s), and says the full
 suite did not run. If that subset fails, passes no test, or exceeds the
 ceiling, the commit is refused with the selector's reason and the
-`--no-verify` instruction. The hook never escalates to the whole suite. An
+`--no-verify` instruction. The affected selection has its own wall-clock
+ceiling (`REVL_HOOK_AFFECTED_BUDGET`, default 300s): a run past it is killed
+and the commit is refused with the selector line (`FULL 0 <reason>`), the
+staged paths and the budget, exactly like a failing affected run. The hook
+never escalates to the whole suite, silently or otherwise; running it is an
+explicit escalation (`make pre-merge`), and a commit made past the hook with
+`--no-verify` carries the selector line the hook printed in its message, so
+the reason for the escalation is recorded. An
 affected selection whose every test skips (a machine without a backend's
 toolchain) does not block the commit, but the step prints `SKIPPED` and the
 hook ends with "ok, but the affected tests verified nothing". The full suite
@@ -440,6 +447,22 @@ Describe validation precisely:
 
 Read the job's `if:` and the workflow's `on:` before claiming that a check
 ran before merge. A skipped job is not evidence of a pass.
+
+## Host-language lines only go down
+
+The compiler is being rewritten in revl. Host-language code (Python,
+TypeScript, JavaScript, Go, Rust, Java, shell and the like, plus host code
+inside `.rvl` extern bodies) may only shrink, except for the floor: the tier
+runtime libraries emitted programs import at run time and the engines behind
+stdlib extern bodies. `revl test tools/host_ratchet.rvl` checks a change
+against its merge base, and `tools/pre_merge.sh` runs it. It refuses a new
+host file outside the floor, a debt file renamed into another class, and any
+rise in debt lines or in floor plus extern-body lines beyond the debt the same
+change removes. The classes are globs in `tools/host_floor.json`; a new floor
+file must be listed there by exact path, with the reason in the PR body. No
+total is recorded, so there is nothing to update when lines go down: fill in
+"Host lines removed" and ".rvl lines added" in the PR description from the
+block the check prints. docs/host-ratchet.md has the rules.
 
 ## Adding or changing a backend tier
 

@@ -1,0 +1,4 @@
+// A document with nothing to lower: one service declaration, no component.
+// The reference refuses it ("IR document has no components"); the port
+// answered with an empty module and now names it.
+service Archive { fn keep(row: Str) -> Int }

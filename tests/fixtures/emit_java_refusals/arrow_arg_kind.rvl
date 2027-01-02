@@ -1,0 +1,7 @@
+// A parameter used twice, given an argument that is not safe to evaluate
+// twice: a builtin call. The reference asks for the argument to be bound with
+// `let` first.
+fn doubled(xs: List[Int]) -> Int {
+  let twice = (n: Int) => n + n
+  return twice(xs.length())
+}

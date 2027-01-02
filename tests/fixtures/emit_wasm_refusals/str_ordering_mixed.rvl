@@ -1,0 +1,4 @@
+// A Str ordered against an Int. Str ordering compares two Str values by bytes;
+// the reference refuses any other pairing with a Str by name, and the port
+// names the comparison.
+fn before(a: Str, n: Int) -> Bool { return a < n }

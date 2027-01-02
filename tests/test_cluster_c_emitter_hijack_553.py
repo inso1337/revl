@@ -1002,7 +1002,10 @@ _A3_PLAIN_DIGEST = {
     # driver, is unchanged.
     # issue #3499 made a failing assert name its source line, so every
     # test-bearing module moves; this fixture carries two tests.
-    "typescript": "157c0a333e96cd7938a90924816999d0318ddcd36af65969b53b662b5bdb5390",
+    # issue #3513 (#3981) gave a lifecycle test's assert the same source-line
+    # prefix (the file name and line before `assert`); that one message is the only
+    # change in this fixture's emitted module.
+    "typescript": "aca6a75152dd96a1b14c889038002ab63f383cb14525939a193f84f65449c47c",
     "java": "954352a27d29f3ce72adbad77ae1ff2921899db6c2255d91a4f454c165149310",
 }
 

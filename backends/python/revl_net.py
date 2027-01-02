@@ -30,7 +30,13 @@ name only.
 
 # Deliberate limits (documented in the module header as well)
 
-  * HTTPS only. Plain `http://` is refused before a socket is opened.
+  * HTTPS only, with one narrow allowance: a call whose record sets
+    `loopback_http` may use plain `http://` when the URL's host is a LITERAL
+    loopback address (127.0.0.0/8 or ::1, judged by `ipaddress`, never by a
+    DNS lookup). `http://localhost`, `http://example.com` and any other
+    name or non-loopback address are refused before a socket is opened,
+    exactly as before. The streamed `NetStreamCall` carries no such flag,
+    so the streamed variant stays HTTPS-only.
   * URLs carrying userinfo (`https://user:pass@host/`) are refused: the module
     will not put a secret in a URL even when the caller does.
   * No redirect following. `http.client` never follows, so a 3xx is returned as
@@ -83,6 +89,7 @@ from __future__ import annotations
 
 import codecs
 import http.client
+import ipaddress
 import re
 import socket
 import ssl
@@ -114,6 +121,10 @@ MAX_WHOLE_MS = 3_600_000
 #: as soon as the server's flush arrives (the chunk boundary is observable),
 #: large enough that a fast stream is not read one byte at a time.
 STREAM_READ_SIZE = 65536
+
+#: One Content-Length value: ASCII digits, at most 19 (past any real body), so
+#: a hostile value is refused before it is converted.
+_LENGTH = re.compile(r"[0-9]{1,19}")
 
 #: Headers the module computes itself. Setting one from the caller would let a
 #: request smuggle a mismatched transport claim past the caller's own intent,
@@ -186,32 +197,55 @@ def _stream_err(code, message, status=0, headers=None, chunks=None, total=0):
     }
 
 
-def _host_of(url):
-    """`(host, port, path_query)` for an https URL, or `(None, None, reason)`.
+def _is_literal_loopback(host):
+    """Whether `host` is a literal loopback address (127.0.0.0/8 or ::1).
+
+    `ipaddress.ip_address` accepts only literals and never resolves a name,
+    so `localhost`, a resolvable name and any other non-literal are refused
+    here without a lookup ever happening."""
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _host_of(url, allow_loopback_http=False):
+    """`(scheme, host, port, path_query)` for a URL, or `(None, None, None, reason)`.
 
     Parsing lives here and nowhere else so every refusal precedes the socket.
     The reason strings are the only text derived from the URL that can reach a
     message, and none of them carries the URL itself.
-    """
+
+    `https` is always accepted. `http` is accepted ONLY when
+    `allow_loopback_http` is set AND the host is a literal loopback address
+    (127.0.0.1, any 127.0.0.0/8 literal, ::1): a name that would need a DNS
+    lookup, including `localhost`, is refused with `insecure_scheme`."""
     try:
         parts = urlsplit(url)
     except ValueError:
-        return None, None, "url_not_parseable"
-    if parts.scheme.lower() != "https":
-        return None, None, "insecure_scheme"
+        return None, None, None, "url_not_parseable"
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https"):
+        return None, None, None, "insecure_scheme"
     if parts.username is not None or parts.password is not None:
-        return None, None, "credentials_in_url"
+        return None, None, None, "credentials_in_url"
     try:
         host = parts.hostname
         port = parts.port
     except ValueError:
-        return None, None, "url_not_parseable"
+        return None, None, None, "url_not_parseable"
     if not host:
-        return None, None, "url_not_parseable"
+        return None, None, None, "url_not_parseable"
+    if scheme == "http":
+        if not (allow_loopback_http and _is_literal_loopback(host)):
+            return None, None, None, "insecure_scheme"
+        default_port = 80
+    else:
+        default_port = 443
     path = parts.path or "/"
     if parts.query:
         path = path + "?" + parts.query
-    return host, port or 443, path
+    return scheme, host, port or default_port, path
 
 
 def _headers_of(rows):
@@ -330,9 +364,17 @@ def _preflight(call, expected_host):
     if not isinstance(url, str) or not url:
         return _err("url_not_parseable",
                     "net: the url must be a non-empty string"), None
-    host, port, target = _host_of(url)
+    allow_loopback = bool(call.get("loopback_http"))
+    scheme, host, port, target = _host_of(url, allow_loopback)
     if host is None:
         if target == "insecure_scheme":
+            if allow_loopback and url.lower().startswith("http:"):
+                return _err(
+                    "insecure_scheme",
+                    "net: plain http is only sent to a literal loopback address "
+                    "(127.0.0.1 or ::1); this request was refused before a "
+                    "connection was opened",
+                ), None
             return _err(
                 "insecure_scheme",
                 "net: only https URLs are sent; this request was refused "
@@ -408,23 +450,28 @@ def _preflight(call, expected_host):
     header_pairs["Accept-Encoding"] = "identity"
 
     ca_file = call.get("ca_file")
-    if ca_file is not None and not isinstance(ca_file, str):
-        return _err("invalid_request",
-                    "net: ca_file must be a path or absent"), None
-    try:
-        context = ssl.create_default_context(cafile=ca_file)
-    except (OSError, ssl.SSLError):
-        return _err(
-            "ca_file_unreadable",
-            "net: the cafile could not be read; the request was not sent",
-        ), None
-    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    # The TLS trust story applies to https only; a plain-http loopback call
+    # has no certificate to verify, so ca_file is not consulted for it.
+    context = None
+    if scheme == "https":
+        if ca_file is not None and not isinstance(ca_file, str):
+            return _err("invalid_request",
+                        "net: ca_file must be a path or absent"), None
+        try:
+            context = ssl.create_default_context(cafile=ca_file)
+        except (OSError, ssl.SSLError):
+            return _err(
+                "ca_file_unreadable",
+                "net: the cafile could not be read; the request was not sent",
+            ), None
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
 
     body_bytes = body.encode("utf-8") if method == "POST" and body else None
     if method == "POST" and body == "" and content_type:
         body_bytes = b""
 
     prepared = {
+        "scheme": scheme,
         "method": method,
         "host": host,
         "port": port,
@@ -435,6 +482,23 @@ def _preflight(call, expected_host):
         "max_bytes": max_bytes,
     }
     return None, prepared
+
+
+def _length_is_malformed(response):
+    """Whether the response declares its length as anything but one decimal
+    number (issue #4197). `http.client` turns a value it cannot read into "no
+    length" and takes the first of several headers, so a cut body would look
+    complete. Repeated equal headers are one length. The header does not frame
+    a chunked body or a status that has no body, so it is not judged there."""
+    if response.chunked or response.status in (204, 304):
+        return False
+    lengths = set()
+    for value in response.headers.get_all("Content-Length", []):
+        value = value.strip(" \t")
+        if not _LENGTH.fullmatch(value):
+            return True
+        lengths.add(int(value))
+    return len(lengths) > 1
 
 
 def _perform(call, expected_host):
@@ -456,16 +520,36 @@ def _perform(call, expected_host):
     host = prep["host"]
     connection = None
     try:
-        connection = http.client.HTTPSConnection(
-            host, prep["port"], timeout=timeout_ms / 1000, context=prep["context"])
+        if prep["scheme"] == "http":
+            connection = http.client.HTTPConnection(
+                host, prep["port"], timeout=timeout_ms / 1000)
+        else:
+            connection = http.client.HTTPSConnection(
+                host, prep["port"], timeout=timeout_ms / 1000,
+                context=prep["context"])
         connection.request(prep["method"], prep["target"], body=prep["body_bytes"],
                            headers=prep["header_pairs"])
         response = connection.getresponse()
+        if _length_is_malformed(response):
+            return _err(
+                "protocol_error",
+                "net: the response from " + host + " was not valid HTTP",
+            )
         data = response.read(prep["max_bytes"] + 1)
         if len(data) > prep["max_bytes"]:
             return _err(
                 "response_too_large",
                 "net: the response body from " + host + " exceeded max_bytes",
+            )
+        # A sized `read` returns what arrived when the connection ends early and
+        # leaves the undelivered part of Content-Length in `length` (issue
+        # #4197). It is None for a chunked body, whose early end raises
+        # IncompleteRead below, and for one that ends when the connection does.
+        if response.length:
+            return _err(
+                "protocol_error",
+                "net: the connection to " + host + " ended before the response "
+                "body was complete",
             )
         try:
             text = data.decode("utf-8")
@@ -551,14 +635,25 @@ def _perform_streamed(call, expected_host):
     deadline = time.monotonic() + whole_ms / 1000.0
     connection = None
     try:
-        connection = http.client.HTTPSConnection(
-            host, prep["port"], timeout=idle_ms / 1000, context=prep["context"])
+        if prep["scheme"] == "http":
+            connection = http.client.HTTPConnection(
+                host, prep["port"], timeout=idle_ms / 1000)
+        else:
+            connection = http.client.HTTPSConnection(
+                host, prep["port"], timeout=idle_ms / 1000,
+                context=prep["context"])
         connection.request(prep["method"], prep["target"], body=prep["body_bytes"],
                            headers=prep["header_pairs"])
         response = connection.getresponse()
         headers = [
             {"name": name, "value": value} for name, value in response.getheaders()
         ]
+        if _length_is_malformed(response):
+            return _stream_err(
+                "protocol_error",
+                "net: the response from " + host + " was not valid HTTP",
+                status=response.status, headers=headers,
+            )
         chunks, total, failure = _read_streamed_body(
             response, connection, idle_ms, deadline, prep["max_bytes"], host)
         if failure is not None:
@@ -684,6 +779,11 @@ def _read_streamed_body(response, connection, idle_ms, deadline, max_bytes, host
         if text:
             chunks.append(text)
 
+    # A known Content-Length that the connection did not satisfy means the
+    # server closed mid-body; `read1` alone returns a short read silently.
+    # Checked before the tail: a cut inside a character is a truncation.
+    if getattr(response, "length", None):
+        return chunks, total, _truncated()
     try:
         tail = decoder.decode(b"", True)
     except UnicodeDecodeError:
@@ -693,8 +793,4 @@ def _read_streamed_body(response, connection, idle_ms, deadline, max_bytes, host
         }
     if tail:
         chunks.append(tail)
-    # A known Content-Length that the connection did not satisfy means the
-    # server closed mid-body; `read1` alone returns a short read silently.
-    if getattr(response, "length", None):
-        return chunks, total, _truncated()
     return chunks, total, None

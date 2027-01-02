@@ -14,33 +14,36 @@
 import net from 'node:net'
 import fs from 'node:fs'
 
-import { serve, encodeValue, decodeValue } from '../backends/typescript/bridge.ts'
+import { serve, encodeAs, decodeAs } from '../backends/typescript/bridge.ts'
 
 // the emitter's runtime ADT form is `{ kind, value? }`; records are plain objects
-const hit = { kind: 'Hit', value: { id: 1, name: 'ada' } }
-const missing = { kind: 'Missing' }
-const ok = { kind: 'Ok', value: { id: 1, name: 'ada' } }
+const hit = { kind: 'Hit', value: { id: 1n, name: 'ada' } }
+const ok = { kind: 'Ok', value: { id: 1n, name: 'ada' } }
+const types = {
+  Row: { kind: 'record', fields: { id: 'Int', name: 'Str' } },
+  Found: { kind: 'variant', cases: [{ name: 'Hit', payload: 'Row' }, { name: 'Missing' }] },
+}
+const signatures = { dir: {
+  lookup: { params: ['Int'], returns: 'Found' }, check: { params: ['Int'], returns: 'Result[Row, Str]' },
+} }
+const HIT = '{"$kind":"Hit","$value":{"id":1,"name":"ada"}}'
 
 let failures = 0
 const check = (name: string, ok_: boolean, detail = '') => {
   console.log(`  ${ok_ ? 'PASS' : 'FAIL'}  ${name.padEnd(22)} ${detail}`)
   if (!ok_) failures++
 }
-const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
-// unit: encode / decode / round-trip / passthrough
-check('encode-adt', eq(encodeValue(hit), { $kind: 'Hit', $value: { id: 1, name: 'ada' } }))
-check('encode-nullary', eq(encodeValue(missing), { $kind: 'Missing' }))
-check('decode-adt', eq(decodeValue({ $kind: 'Hit', $value: { id: 1, name: 'ada' } }), hit))
-check('roundtrip-adt', eq(decodeValue(encodeValue(hit)), hit))
-check('scalars-passthrough', encodeValue(1) === 1 && decodeValue('x') === 'x' && eq(encodeValue([1, 2]), [1, 2]))
-check('record-passthrough', eq(encodeValue({ id: 1, name: 'ada' }), { id: 1, name: 'ada' }))
-check('nested-adt-in-record', eq(encodeValue({ best: hit }), { best: { $kind: 'Hit', $value: { id: 1, name: 'ada' } } }))
+// unit: encode / round-trip, by the declared type
+check('encode-adt', encodeAs(hit, 'Found', types) === HIT)
+check('encode-nullary', encodeAs({ kind: 'Missing' }, 'Found', types) === '{"$kind":"Missing"}')
+check('roundtrip-adt', encodeAs(decodeAs(JSON.parse(HIT), 'Found', types), 'Found', types) === HIT)
+check('nested-adt', encodeAs([hit], 'List[Found]', types) === `[${HIT}]`)
 
 // real socket: serve a service returning native ADTs, read the raw wire
 const sock = `/tmp/revl_tsadt_${process.pid}.sock`
 const fakeCtx: any = { dir: { lookup: () => hit, check: () => ok } }
-const server = await serve(fakeCtx, ['dir'], sock)
+const server = await serve(fakeCtx, ['dir'], sock, { types, signatures })
 
 const call = (method: string): Promise<string> =>
   new Promise((resolve, reject) => {
@@ -62,7 +65,7 @@ const lookupWire = await call('lookup')
 console.log('  lookup wire:', lookupWire)
 check('serve-encodes', lookupWire.includes('"$kind":"Hit"') && lookupWire.includes('"name":"ada"'),
   'serve put {$kind,$value} on the wire')
-check('wire-decodes', eq(decodeValue(JSON.parse(lookupWire).value), hit), 'decode(wire) -> native Hit(Row)')
+check('wire-form', lookupWire === `{"ok":true,"value":${HIT}}`, 'the reply line, byte for byte')
 const checkWire = await call('check')
 check('result-encodes', checkWire.includes('"$kind":"Ok"'), 'Result Ok crosses as {$kind:"Ok"}')
 

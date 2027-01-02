@@ -4,9 +4,8 @@
 // Token parity is with src/revl/lexer.py, canonicalized as
 // { kind, text, line } records (ints render as their digits; template
 // parts serialize as "t:<text>" / "v:<name>" joined by "|"; the template
-// token's line is the END line, matching the reference lexer). Host
-// bodies (@backend { ... }) are not yet lexed — none of the corpus needs
-// them.
+// token's line is the END line, matching the reference lexer). A host
+// body (@backend { ... }) is one `hostbody` token, text `<backend>{<body>`.
 //
 // revl plain strings carry no escapes, so unprintable characters are
 // matched by code point: 9 tab, 10 newline, 13 CR, 32 space, 34 quote,
@@ -387,23 +386,109 @@ fn trim(s: Str) -> Str {
 // "{") ... }` closes at the string's brace and the rest of the host source
 // then lexes as revl garbage. PORTED HERE: the `"` span, escape-aware, which
 // every host language and revl itself share, plus (for a revl interpolation,
-// which is real revl source) the backtick and the `//` line comment. NOT yet
-// ported: the per-backend trivia the reference also skips — `'` char/rune
-// literals (go/java/rust), `'` strings (py/ts), `/* */` and wasm `(; ;)` block
-// comments, and Python triple quotes (`_HOST_TRIVIA`).
+// which is real revl source) the backtick and the `//` line comment. A host
+// body skips its backend's trivia (`_HOST_TRIVIA`, see `skip_host_trivia`).
 
 // Index just past a `"`-delimited string opening at `j` (`source[j]` is `"`),
 // honouring the `\"`/`\\` escapes. An unterminated string consumes to the end.
 fn skip_dquote(source: Str, j: Int, n: Int) -> Int {
+  return skip_escaped(source, j, n, 34)
+}
+
+// The reference `_skip_trivia` "escape" mode for the quote code point `q`
+// opening at `j`: `\` skips the next character, and the span ends just past
+// the closing quote or AT a newline (single-line strings), else at the end.
+fn skip_escaped(source: Str, j: Int, n: Int, q: Int) -> Int {
   var k = j + 1
   while (k < n) {
     let cc = source.codepoint_at(k)
     if (cc == 92) { k += 2 } else {
-      if (cc == 34) { return k + 1 }
+      if (cc == q) { return k + 1 }
+      if (cc == 10) { return k }
       k += 1
     }
   }
   return n
+}
+
+fn starts_at(source: Str, j: Int, s: Str) -> Bool {
+  return source.slice(j, j + s.length()) == s
+}
+
+// The reference `_char_literal_end`: `source[j]` is `'`. Index just past a
+// well-formed char/rune literal (`'x'`, `'\n'`, `'\u{1F600}'`), or `j` when
+// it does not look like one (a Rust lifetime `'a`), so `'` is plain text.
+fn skip_char_lit(source: Str, j: Int, n: Int) -> Int {
+  var k = j + 1
+  if (k >= n || source.codepoint_at(k) == 10) { return j }
+  if (source.codepoint_at(k) == 92) {
+    k += 2
+    while (k < n && source.codepoint_at(k) != 39 && source.codepoint_at(k) != 10) { k += 1 }
+    if (k < n && source.codepoint_at(k) == 39) { return k + 1 }
+    return j
+  }
+  if (source.codepoint_at(k) != 39 && k + 1 < n && source.codepoint_at(k + 1) == 39) {
+    return k + 2
+  }
+  return j
+}
+
+// Index just past a block comment opening at `j`, closed by `closer`; an
+// unterminated one consumes to the end.
+fn skip_block(source: Str, j: Int, n: Int, closer: Str) -> Int {
+  var k = j + 2
+  while (k < n) {
+    if (starts_at(source, k, closer)) { return k + closer.length() }
+    k += 1
+  }
+  return n
+}
+
+// A Python triple-quoted span opening at `j` (`triple` is its opener).
+fn skip_triple(source: Str, j: Int, n: Int, triple: Str) -> Int {
+  var k = j + 3
+  while (k < n && !starts_at(source, k, triple)) {
+    if (source.codepoint_at(k) == 92) { k += 1 }
+    k += 1
+  }
+  if (k < n) { return k + 3 }
+  return n
+}
+
+// The reference `_HOST_TRIVIA` family for a `@backend` name: "c" (rust, go,
+// java and any unknown name, the reference default), "ts", "py" or "wasm".
+fn host_family(backend: Str) -> Str {
+  if (backend == "ts" || backend == "typescript" || backend == "node" || backend == "js") {
+    return "ts"
+  }
+  if (backend == "py" || backend == "python") { return "py" }
+  if (backend == "wasm") { return "wasm" }
+  return "c"
+}
+
+// The reference `_skip_trivia` over a host trivia family: the index just past
+// a string, char literal or block comment opening at `j`, or `j` when none
+// does. Host bodies skip no line comments (the importers emit `@ts { // ... }`
+// with the terminator on the comment's own line).
+fn skip_host_trivia(source: Str, j: Int, n: Int, fam: Str) -> Int {
+  let cc = source.codepoint_at(j)
+  if (fam == "c" || fam == "ts") {
+    if (starts_at(source, j, "/*")) { return skip_block(source, j, n, "*/") }
+  }
+  if (fam == "wasm") {
+    if (starts_at(source, j, "(;")) { return skip_block(source, j, n, ";)") }
+  }
+  if (fam == "py") {
+    if (starts_at(source, j, "\"\"\"")) { return skip_triple(source, j, n, "\"\"\"") }
+    if (starts_at(source, j, "'''")) { return skip_triple(source, j, n, "'''") }
+  }
+  if (cc == 34) { return skip_escaped(source, j, n, 34) }
+  if (cc == 39) {
+    if (fam == "c") { return skip_char_lit(source, j, n) }
+    if (fam == "ts" || fam == "py") { return skip_escaped(source, j, n, 39) }
+  }
+  if (cc == 96 && (fam == "c" || fam == "ts")) { return skip_backtick(source, j, n) }
+  return j
 }
 
 // Index just past a backtick-delimited raw span opening at `j`. Issue #3503:
@@ -548,31 +633,33 @@ fn count_nl(s: Str) -> Int {
 // The `@backend { <verbatim, brace-balanced> }` host body (reference lexer's
 // `hostbody`): k is the opening `{`. Returns j = index just past the closing
 // `}`, out = the verbatim body between the braces. j = -1 unterminated.
-// Depth counting only: a host body whose host STRING or COMMENT carries a `}`
-// (e.g. `@py { s = "}" }`) is the reference matcher's trivia-aware case and is
-// not exercised by the covered corpus. The whole `@backend { … }` becomes ONE
-// token — the body is host text, not revl, so it is never tokenized as revl.
-fn scan_host_body(source: Str, k: Int) -> Scan {
+// Braces are counted outside the backend's strings, char literals and block
+// comments (reference `_match_brace` with `_HOST_TRIVIA`), so a `}` in a host
+// string or comment (`@py { s = "}" }`, a rust `'"'`) does not close early.
+// The whole `@backend { … }` becomes ONE token: the body is host text, not
+// revl, so it is never tokenized as revl.
+fn scan_host_body(source: Str, k: Int, backend: Str) -> Scan {
   var j = k + 1
   let n = source.length()
+  let fam = host_family(backend)
   var depth = 1
   while (j < n) {
     let cc = source.codepoint_at(j)
-    // a `"` string is the one trivia form EVERY host language shares, and it
-    // is the one that actually bites: `@ts { if (c === "{") ... }` used to
-    // close at the string's brace. Line comments are deliberately NOT skipped
-    // here — the reference leaves them in for host bodies (the importers emit
-    // `@ts { // ... }` with the terminator on the comment's own line).
-    if (cc == 34) { j = skip_dquote(source, j, n) } else {
-      if (cc == 123) { depth += 1 }
+    if (cc == 123) {
+      depth += 1
+      j += 1
+    } else {
       if (cc == 125) {
         depth -= 1
         if (depth == 0) {
           let jj = j
           return { j: jj + 1, out: source.slice(k + 1, jj), nl: 0 }
         }
+        j += 1
+      } else {
+        let t = skip_host_trivia(source, j, n, fam)
+        j = t > j ? t : j + 1
       }
-      j += 1
     }
   }
   return { j: 0 - 1, out: "", nl: 0 }
@@ -769,7 +856,7 @@ fn step(source: Str, i: Int, line: Int) -> Step {
       var kb = jb
       while (kb < n1 && is_py_space(source.charAt(kb), source.codepoint_at(kb))) { kb += 1 }
       if (kb < n1 && source.charAt(kb) == "{") {
-        let hb = scan_host_body(source, kb)
+        let hb = scan_host_body(source, kb, backend)
         if (hb.j == 0 - 1) {
           return { i: source.length(), line: line,
                    tok: { kind: "error", text: "unterminated host body", line: line } }

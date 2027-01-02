@@ -1,0 +1,102 @@
+// Tagged-cell READS: `match` over Opt / Result / user variants and `??` over Opt.
+type Shape = Circle(Int) | Square(Int) | Empty
+type Pt = { x: Int, y: Int }
+
+fn area(s: Shape) -> Int {
+  return match s { Circle(r) => r * r * 3, Square(w) => w * w, Empty => 0 }
+}
+
+fn unwrap_or(o: Opt[Int], d: Int) -> Int { return o ?? d }
+
+fn name_or(o: Opt[Str]) -> Str { return o ?? "anon" }
+
+fn flag(o: Opt[Bool]) -> Bool { return o ?? false }
+
+fn small(o: Opt[Int32], d: Int32) -> Int32 { return o ?? d }
+
+fn lit_some() -> Int { return Some(4) ?? 0 }
+
+fn boxed(o: Opt[Int]) -> Pt { return { x: o ?? 1, y: Some(2) ?? 3 } }
+
+fn res_len(r: Result[Int, Str]) -> Int {
+  return match r { Ok(v) => v, Err(e) => e.length() }
+}
+
+fn res_msg(r: Result[Int, Str]) -> Str {
+  let m = match r { Ok(v) => v.to_str(), Err(e) => e }
+  return m
+}
+
+fn is_some(o: Opt[Int]) -> Bool {
+  return match o { Some(_) => true, None => false }
+}
+
+fn wild(s: Shape) -> Int {
+  return match s { Circle(r) => r, _ => 9 }
+}
+
+fn wild_first(s: Shape) -> Int {
+  return match s { _ => 1 }
+}
+
+fn nested(o: Opt[Opt[Int]]) -> Int {
+  return match o { Some(inner) => match inner { Some(v) => v, None => 0 - 1 }, None => 0 - 2 }
+}
+
+fn in_loop(xs: List[Opt[Int]]) -> Int {
+  var total = 0
+  for (x of xs) {
+    total = total + match x { Some(v) => v, None => 0 }
+  }
+  return total
+}
+
+fn in_cond(o: Opt[Int]) -> Int {
+  if (match o { Some(v) => v > 3, None => false }) { return 1 }
+  return 0
+}
+
+fn shared_bind(o: Opt[Int]) -> Int {
+  let v = 5
+  let w = match o { Some(v) => v, None => 0 }
+  return v + w
+}
+
+fn twice(a: Opt[Int], b: Opt[Int]) -> Int {
+  let x = match a { Some(v) => v, None => 0 }
+  let y = match b { Some(v) => v, None => 0 }
+  return x + y + (a ?? 0) + (b ?? 0)
+}
+
+fn many(o: Opt[Int]) -> Int {
+  let a1 = match o { Some(v) => v, None => 1 }
+  let a2 = match o { Some(v) => v, None => 2 }
+  let a3 = match o { Some(v) => v, None => 3 }
+  let a4 = match o { Some(v) => v, None => 4 }
+  let a5 = match o { Some(v) => v, None => 5 }
+  let a6 = match o { Some(v) => v, None => 6 }
+  let a7 = match o { Some(v) => v, None => 7 }
+  let a8 = match o { Some(v) => v, None => 8 }
+  let a9 = match o { Some(v) => v, None => 9 }
+  let a10 = match o { Some(v) => v, None => 10 }
+  let a11 = match o { Some(v) => v, None => 11 }
+  return a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11
+}
+
+fn with_total(a: Int, b: Int, o: Opt[Int]) -> Int {
+  return match a.checked_add(b) { Ok(v) => v + (o ?? 0), Err(e) => e.length() }
+}
+
+fn rec_payload(o: Opt[Pt]) -> Int {
+  return match o { Some(p) => p.x + p.y, None => 0 }
+}
+
+fn make_and_read(n: Int) -> Int {
+  return match Some(n) { Some(v) => v + 1, None => 0 }
+}
+
+fn float_arms(o: Opt[Int]) -> Float {
+  return match o { Some(v) => 0.5, None => 2.5 }
+}
+
+fn float_default(o: Opt[Float]) -> Float { return o ?? 1.5 }

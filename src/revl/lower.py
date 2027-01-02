@@ -191,6 +191,7 @@ from .parser import (
     RouteStmt,
     ServiceDecl,
     SpawnExpr,
+    StartExpr,
     StreamIterStmt,
     StreamMergeExpr,
     SubscribeExpr,
@@ -330,8 +331,32 @@ def _stdlib_fn_pointer(method: str, recv_t: str | None) -> str | None:
     return f"use `{call}` from {mod}"
 
 
+# The verbs of a `Task[T]` handle (issue #3968). They take the builtin row
+# only on a receiver whose static type is the applied `Task[...]`; on any
+# other receiver (a service op of the same name reached through a spawned
+# instance or a service-typed arrow parameter, a user type named `Task`) the
+# call falls through to the dispatch it had before the handle existed.
+_TASK_METHODS = frozenset({"done", "result", "cancel"})
+
+
+def _is_task_type(type_name) -> bool:
+    head, targs = parse_type(type_name)[:2] if type_name else (None, [])
+    return head == "Task" and bool(targs)
+
+
+def _takes_builtin_row(method: str, recv_t) -> bool:
+    """Whether `method` on a receiver of static type `recv_t` is a builtin
+    call. Every stdlib verb is, except a Task verb on a non-Task receiver."""
+    return method in _BUILTIN_METHODS and (
+        method not in _TASK_METHODS or _is_task_type(recv_t))
+
+
 _BUILTIN_METHODS = {
     "length": 0, "push": 1, "slice": 2, "charAt": 1,
+    # `Task[T]` (issue #3968, docs/stdlib-2.0.md §Task): the handle of a
+    # started call. `done` and `result` read it, `cancel` stops it; none
+    # takes an argument.
+    "done": 0, "result": 0, "cancel": 0,
     "charCodeAt": 1, "codepoint_at": 1, "concat": 1,
     "split": 1, "join": 1, "repeat": 1,
     # A `(min, max)` row takes an optional trailing argument: `indexOf(v)` or
@@ -1710,6 +1735,32 @@ def _validate_delegate_service(filename: str, line: int, ptype: str | None,
         )
 
 
+def _refuse_task_crossing(filename: str, line: int, type_name, where: str) -> None:
+    """A `Task[T]` handle (issue #3968) is owned by the activation frame that
+    started it; it does not cross a service boundary or a handoff. (The
+    component's own `Map` can hold it between calls: same activation.)
+    Through a signature another component could cancel the task, and the
+    tiers disagree on what a returned handle is (ts unwraps a thenable, py
+    hands over the handle)."""
+    if type_name is None:
+        return
+    def walk(t) -> bool:
+        head, targs = parse_type(t)[:2]
+        # the handle is the APPLIED `Task[T]`; a bare `Task` is a user's
+        # record, variant or service of that name and keeps its own meaning
+        if head == "Task" and targs:
+            return True
+        return any(walk(a) for a in targs)
+    if walk(type_name):
+        raise RevlError(
+            filename, line,
+            f"`{render_type(type_name)}` in {where}: a started task's handle "
+            "does not cross a service boundary",
+            hint="await the handle or read `result()` there and pass the value; "
+                 "the task is cancelled with its frame (docs/stdlib-2.0.md §Task)",
+        )
+
+
 def _validate_declared_types(program: Program, filename: str) -> None:
     """Reject malformed type annotations (bare builtin generics like `Opt`,
     `List[]`) at every declaration site before checking begins — otherwise a
@@ -1737,12 +1788,21 @@ def _validate_declared_types(program: Program, filename: str) -> None:
                                       allow_delegate_param=True)
                 _validate_delegate_service(filename, m.line, ptype,
                                            service_names)
+                _refuse_task_crossing(filename, m.line, ptype,
+                                      f"a parameter of `{svc.name}.{m.name}`")
             check_type_wellformed(filename, m.line, m.returns)
+            _refuse_task_crossing(filename, m.line, m.returns,
+                                  f"the return of `{svc.name}.{m.name}`")
     for decl in program.type_decls:
         for field in decl.fields:
             check_type_wellformed(filename, field.line, field.type)
+            # a record is data a signature may carry; a handle is not (#3968)
+            _refuse_task_crossing(filename, field.line, field.type,
+                                  f"the field `{decl.name}.{field.name}`")
         for case in decl.cases:
             check_type_wellformed(filename, case.line, case.payload)
+            _refuse_task_crossing(filename, case.line, case.payload,
+                                  f"the payload of `{decl.name}.{case.name}`")
     # item 378: a config value is injected as static data at plug/spawn/load
     # time, so a config field's declared type must be built, transitively, out of
     # data, never an arrow type (a live callable) or a `service` (a capability).
@@ -5187,9 +5247,9 @@ def _codec_offender(type_name: str, types: dict) -> tuple[str, str, str]:
 # issue #3611: the binders of the body being lowered whose WRITTEN type mentions
 # `Secret` (a parameter `xs: List[Secret[Str]]`, and a `let` that reads one),
 # name -> written type. The taint pass strips the qualifier off a parameter
-# before lowering and mints taint for the OUTERMOST `Secret[T]` alone, so a
-# nested secret reaches `encode` with no other trace; `_codec_secret_operand`
-# reads this table instead. Set per fn / provide-method body.
+# before lowering, so a secret declared in the binder's type reaches `encode`
+# with no trace in the lowered type; `_codec_secret_operand` reads this table
+# instead. Set per fn / provide-method body.
 _CODEC_SECRET_BINDERS: contextvars.ContextVar[dict] = contextvars.ContextVar(
     "codec_secret_binders", default={})
 
@@ -6366,6 +6426,12 @@ def _lower_externs(program: Program, filename: str, types: dict,
             # IR is byte-identical.
             **({"config": [_ir_config_field(f) for f in decl.config]}
                if decl.config else {}),
+            # the declared host packages, `[{"name", "spec"}]`. Absent unless the
+            # author wrote `packages [...]`, so every existing extern's IR is
+            # byte-identical. The driver and `revl doctor` check them before boot.
+            **({"packages": [{"name": n, "spec": s}
+                             for n, s in decl.packages]}
+               if getattr(decl, "packages", ()) else {}),
             # item 257: the `validated` flag and the derived response schema, a
             # compile-time-constant dict the emit-side validate seam checks the
             # completion against, plus item 513's derived decoding grammar, the
@@ -6907,11 +6973,16 @@ def _lower_tests(program: Program, filename: str, types: dict,
             # recorded and the next test is still lowered.
             lifecycle_body = _recover(errors, _lower_lifecycle_body, decl, program,
                                       services or {}, decl_file, callables, types)
-            tests.append({
+            unit = {
                 "name": decl.name,
                 "lifecycle": True,
                 "body": [] if lifecycle_body is _REFUSED else lifecycle_body,
-            })
+            }
+            # issue #3449: a lifecycle test takes the same `skip` modifier
+            skip = _recover(errors, _lower_test_skip, decl, callables, decl_file, types)
+            if skip is not _REFUSED and skip is not None:
+                unit["skip"] = skip
+            tests.append(unit)
             continue
         scope: dict[str, bool] = {}
         type_env: dict[str, str] = {}
@@ -6919,9 +6990,30 @@ def _lower_tests(program: Program, filename: str, types: dict,
         if _recover(errors, check_list_index_bounds, decl.body, decl_file) is not _REFUSED:
             _lower_pure_body(decl.body, scope, callables, {}, body, decl_file,
                              type_env, types, errors=errors)
-        tests.append({"name": decl.name, "body": body})
+        unit = {"name": decl.name, "body": body}
+        skip = _recover(errors, _lower_test_skip, decl, callables, decl_file, types)
+        if skip is not _REFUSED and skip is not None:
+            unit["skip"] = skip
+        tests.append(unit)
     return tests
 
+
+def _lower_test_skip(decl, callables: set, filename: str, types: dict):
+    """issue #3449: a test's `skip "reason"` / `skip when <expr> "reason"`
+    modifier as the unit's `skip` member: `{"reason": str}` plus `"when"`, the
+    lowered pure `Bool` condition, when the skip is conditional. The condition
+    is checked in a fresh scope: it is evaluated before the body runs, so no
+    body binding is in scope for it."""
+    if getattr(decl, "skip", None) is None:
+        return None
+    cond, reason = decl.skip
+    skip: dict = {"reason": reason}
+    if cond is not None:
+        type_env: dict[str, str] = {}
+        _bool_cond(cond, type_env, types, filename, "skip when")
+        skip["when"] = _lower_pure_expr(cond, {}, callables, {}, filename,
+                                        type_env, types)
+    return skip
 
 # ---------------------------------------------------------------- prop tests
 #
@@ -8742,7 +8834,7 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
                                         callables, alias_fns, filename,
                                         type_env, types)
             recv_t = _expr_static_type(expr.callee.target, type_env, types)
-            arity = _BUILTIN_METHODS.get(method)
+            arity = _BUILTIN_METHODS.get(method) if _takes_builtin_row(method, recv_t) else None
             if arity is None:
                 hint = ("records carry data, not methods; call functions as `f(x)`, "
                         "and call arrows through a `let` binding")
@@ -9228,6 +9320,80 @@ def _validate_default_params(program: Program, types: dict,
             if dt is not None and not compatible(p.type, dt, types):
                 raise mismatch(decl_file, p.line,
                                f"default for parameter `{p.name}`", p.type, dt)
+
+
+def _skip_cond_callees(node, out: set) -> None:
+    """Collect the name of every var-headed CALL anywhere inside a `skip when`
+    condition (issue #3449, PR #4241 review concern 2: the condition must be
+    pure, so `_validate_test_skip_conditions` refuses an effectful callee in
+    it).
+
+    This is a COMPLETE walk over every child node, unlike
+    `_default_expr_callees` (the item-187 walker this is modelled on), which
+    does not descend into arrow bodies, match arms or block arms: an
+    effectful call hidden in `(n => send(n))(1)` or `match 1 { _ => send(1) }`
+    would otherwise run from a condition the author reads as a plain Bool
+    check. Only var-headed call callees are collected, because an effectful
+    operation is always a named extern/fn; the collection is syntactic, so an
+    arrow body that is never called is still refused, which is the right
+    reading of a purity claim. The walk follows the generic
+    `dataclasses.fields` pattern `_codec_secret_reads` uses, so a node type
+    added tomorrow cannot open a new hiding place silently.
+    """
+    if isinstance(node, (list, tuple)):
+        for item in node:
+            _skip_cond_callees(item, out)
+        return
+    if not dataclasses.is_dataclass(node) or isinstance(node, type):
+        return
+    if isinstance(node, ExprCall) and isinstance(node.callee, ExprVar):
+        out.add(node.callee.name)
+    for field in dataclasses.fields(node):
+        _skip_cond_callees(getattr(node, field.name, None), out)
+
+
+def _validate_test_skip_conditions(program: Program, types: dict,
+                                   emitting_fns: set) -> None:
+    """issue #3449 (PR #4241 design-alignment review, concern 2): a `skip when
+    <expr>` condition must be PURE: the design doc specifies `skip when <pure
+    Bool expr>` and the review asks that the condition be evaluated in a
+    restricted context, so a skip condition cannot itself perform side effects
+    or be used to exfiltrate.
+
+    The parser reads the condition with `pure_expr()` and `_lower_test_skip`
+    type-checks it as `Bool`, but `pure_expr()` is the full expression ladder
+    and still parses CALLS, so the effect-freedom is enforced here, with the
+    same mechanism as the item-187 default-parameter check above: collect the
+    var-headed callees the condition reaches (an effectful operation is
+    always a named extern/fn) and refuse any that is an effectful extern (a
+    non-`pure` classification) or an emitting fn. Checked once the emission
+    fixed point is known, beside `_validate_default_params`.
+    """
+    effectful = {ext.name for ext in program.externs
+                 if ext.classification != "pure"} | set(emitting_fns or ())
+    for decl in program.tests:
+        skip = getattr(decl, "skip", None)
+        if not skip:
+            continue
+        cond, _reason = skip
+        if cond is None:
+            continue
+        # a test merged in from an imported module carries its own file
+        # (roadmap 312's rule, as `_lower_tests` applies it)
+        decl_file = program.decl_files.get(id(decl), program.filename)
+        reached: set = set()
+        _skip_cond_callees(cond, reached)
+        bad = sorted(reached & effectful)
+        if bad:
+            raise RevlError(
+                decl_file, getattr(cond, "line", decl.line),
+                f"`skip when` condition of test `{decl.name}` calls `{bad[0]}`, "
+                "which is effectful",
+                hint="a skip condition must be a pure Bool expression: it is "
+                     "evaluated before the test body on every run, and an "
+                     "effect there would be invisible in the source",
+                code="G6", category="purity",
+            )
 
 
 def _component_header_stub(comp: ComponentDecl, filename: str) -> dict:
@@ -10431,6 +10597,10 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
         # here, once the emission fixed point is known, so an effectful default is
         # refused before any call site expands it.
         _validate_default_params(program, types, emitting_fns)
+
+        # issue #3449: a `skip when` condition must be pure, same mechanism and
+        # same point in the pipeline (PR #4241 design-alignment review).
+        _validate_test_skip_conditions(program, types, emitting_fns)
 
         # phase-2 async coloring (docs/design/async-extern.md §3): the async twin
         # of the emission fixed point above. Seed = async externs; a module `fn`
@@ -11802,7 +11972,12 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
                              "marked `emit` (G4/G6)",
                     )
                 return _component_req_call(env, root, method, args, line)
-            if method in _BUILTIN_METHODS:
+            if method in _BUILTIN_METHODS and (
+                    method not in _TASK_METHODS
+                    or _is_task_type(infer_ir(
+                        _lower_component_pure_expr(expr.callee.target, env, scope,
+                                                   callables, pure_only),
+                        env.type_env, env.types, env.services))):
                 # The stdlib-named-method sliver (roadmap 75(b)), same rule as
                 # a `fn` body: only a receiver the checker can *prove* is a
                 # stdlib value may take the builtin table. A local of unknown
@@ -11920,7 +12095,12 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
                             .get(name) == "acquire"):
                         raise _acquire_call_refusal(name, filename, line)
                 return node
-        if isinstance(expr.callee, ExprField) and expr.callee.name in _BUILTIN_METHODS:
+        if isinstance(expr.callee, ExprField) and expr.callee.name in _BUILTIN_METHODS \
+                and (expr.callee.name not in _TASK_METHODS
+                     or _is_task_type(infer_ir(
+                         _lower_component_pure_expr(expr.callee.target, env, scope,
+                                                    callables, pure_only),
+                         env.type_env, env.types, env.services))):
             method = expr.callee.name
             # the same sliver guard as the var-root path above: a non-var
             # receiver of unknown type (e.g. `open_pool("pg://").remove(k)`)
@@ -12508,6 +12688,13 @@ def _reached_async_req_ops(node, env, acc: list) -> None:
     if isinstance(node, dict):
         if node.get("kind") == "arrow":
             return
+        if node.get("kind") == "start":
+            # issue #3968: the started call's own suspension is the TASK's,
+            # not the body's; its arguments are evaluated (and awaited) by the
+            # body before the task starts, so they are the body's.
+            for value in (node.get("inner") or {}).values():
+                _reached_async_req_ops(value, env, acc)
+            return
         hit = _async_service_op(node, env)
         if hit is not None:
             acc.append(hit)
@@ -12573,7 +12760,7 @@ def _first_suspension(node, env) -> str | None:
     if stream_next is not None:
         return stream_next
     called: set = set()
-    _calls_in(node, called, stop_async_arrows=True)
+    _calls_in(node, called, stop_async_arrows=True, stop_starts=True)
     hit = sorted(called & (getattr(env, "async_callables", None) or set()))
     if hit:
         return hit[0]
@@ -15545,7 +15732,12 @@ def _b1_witnessed_check(acquire, env: "Env", filename: str, line: int) -> None:
 # The admitted positions are a whitelist, not a blacklist: a handle is READ and
 # not retained as the receiver of a host method call (`w.dispose()`) and as the
 # base of a provision read (`w.task.run(..)`), which are the two things the
-# instance surface is for. Every other occurrence is refused.
+# instance surface is for, and it is STORED into the component's own activation
+# state as an argument of a host method call on an activation-scope host local
+# (`cells.insert("k", w)`) — the owner pool, admitted by issue #3974 because the
+# frame-adopted safety net lives exactly as long as that state, which is what
+# lets a provide method replace a held resource. Every other occurrence is
+# refused.
 
 #: How an escaping instance handle got out, for the diagnostic.
 _F9_ESCAPE = "may not leave the provide method that spawned it"
@@ -15554,10 +15746,13 @@ _F9_HINT = (
     "a spawned instance is a child fiber — its own nested teardown scope — so "
     "it is reclaimed when the request ends (`effect w.dispose() undo "
     "w.dispose()`), or by the activation frame's safety net at the latest. A "
-    "holder outside the method would outlive that scope. Hand out a VALUE read "
-    "off the instance instead, or spawn at ACTIVATION scope and lend the "
-    "instance per call (the owner pool pattern, which the owner carve-out "
-    "admits)")
+    "holder outside the method would outlive that scope — except the "
+    "component's OWN activation state, whose lifetime is the frame's, so "
+    "storing the handle there (`cells.insert(\"k\", w)` on the activation's "
+    "own `Map`) is the owner pool and is admitted (issue #3974). Hand out a "
+    "VALUE read off the instance instead, or spawn at ACTIVATION scope and "
+    "lend the instance per call (the owner pool pattern, which the owner "
+    "carve-out admits)")
 
 
 def _f9_spawn_binds(steps) -> set:
@@ -15573,25 +15768,40 @@ def _f9_spawn_binds(steps) -> set:
     return binds
 
 
-def _f9_reads_not_retains(node) -> str | None:
-    """The child slot in which `node` READS a handle without being able to keep
-    it, or None. A host method call's receiver (`w.dispose()`) and a provision
-    read's base (`w.task`) both consume the handle on the spot; every other slot
-    may leave a second holder, so the default is "retains"."""
+def _f9_reads_not_retains(node, env: "Env") -> set:
+    """The child slots in which `node` READS a handle without being able to
+    keep it. A host method call's receiver (`w.dispose()`) and a provision
+    read's base (`w.task`) both consume the handle on the spot; every other
+    slot may leave a second holder, so the default is "retains".
+
+    One more slot retains WITHOUT escaping, and is admitted for it (issue
+    #3974): the ARGUMENTS of a host method call whose receiver is an
+    ACTIVATION-scope host local (`cells.insert("k", w)` on the activation's
+    own `Map`). That is the owner-pool store — the handle moves into the
+    component's own state, where the frame-adopted safety net
+    (`Frame.acquire`'s `lambda w: w.dispose()`) lives exactly as long as the
+    holder, so the instance cannot outlive it. That is what lets a provide
+    method REPLACE a held resource: release the pooled handle early, spawn the
+    replacement, and park the new handle in the pool."""
     kind = node.get("kind")
     if kind == "instance-get":
-        return "target"
+        return {"target"}
     if kind == "call" and node.get("method") and isinstance(node.get("target"), dict):
-        return "target"
-    return None
+        skip = {"target"}
+        recv = _node_local_name(node.get("target"))
+        if recv is not None and recv in (getattr(env, "host_locals", None) or {}):
+            skip.add("args")
+        return skip
+    return set()
 
 
 def _f9_walk(node, binds: set, env: "Env", filename: str, line: int,
              captured: bool = False) -> None:
-    """Refuse any occurrence of a method-scope spawn handle outside the two
-    slots that read it without retaining it.
+    """Refuse any occurrence of a method-scope spawn handle outside the slots
+    that read it without retaining it (or store it into the activation's own
+    owner state, issue #3974).
 
-    `captured` is set once the walk is INSIDE an arrow body, where the two
+    `captured` is set once the walk is INSIDE an arrow body, where the
     read-only slots stop being read-only: an arrow's type (`() -> Int`) erases
     what it closes over, so a closure reading the instance carries it wherever
     the closure goes. That is B1 clause 2's reasoning, and clause 2's outright
@@ -15617,12 +15827,21 @@ def _f9_walk(node, binds: set, env: "Env", filename: str, line: int,
             navigate=_nav.ownership_navigate(
                 kind="f9", mode="owned", binding=name,
                 profile=(_UntrustedMark if env.untrusted else None)))
-    skip = None if captured else _f9_reads_not_retains(node)
+    skip = set() if captured else _f9_reads_not_retains(node, env)
     for key, child in node.items():
-        if key == skip:
+        if key in skip:
             # the receiver/base itself is fine; anything NESTED under it (an
             # argument, an index) is not, so recurse past only the bare name
             if _node_local_name(child) in binds:
+                continue
+            if key == "args" and isinstance(child, list):
+                # owner-pool store: a bare handle argument moves into the
+                # activation's own state (admitted, issue #3974); a handle
+                # nested in a carrier argument still escapes and is refused
+                for item in child:
+                    if _node_local_name(item) in binds:
+                        continue
+                    _f9_walk(item, binds, env, filename, line, captured)
                 continue
         _f9_walk(child, binds, env, filename, line, captured)
 
@@ -16288,6 +16507,8 @@ def _lower_component(comp: ComponentDecl, services: dict[str, ServiceDecl], file
             # session boundary, so an `Approval[C]` may not be its shape. The
             # general type well-formedness rule refuses it (with `Async` etc.).
             check_type_wellformed(filename, stmt.line, stmt.state_type)
+            _refuse_task_crossing(filename, stmt.line, stmt.state_type,
+                                  f"the hand-off state of `{stmt.key}`")
             # item 308, B1 clause 7: a resource-tainted handoff type re-seats the
             # predecessor's live handle vector on the successor while the
             # predecessor's teardown closes it — the successor starts warm with a
@@ -17579,6 +17800,12 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
             called: set = set()
             values: set = set()
             _calls_in(mbody, called, values=values)
+            # issue #3968: a call a `start` node hands to the frame suspends
+            # the task, not this body, so it does not colour the method.
+            # Walked again without the started subtrees for the A1 verdict
+            # below; the first-class-reference check above keeps the full walk.
+            direct: set = set()
+            _calls_in(mbody, direct, stop_starts=True)
 
             def _async_kind(name: str) -> str:
                 return "extern" if name in env.async_externs else "function"
@@ -17608,7 +17835,7 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                          "through it (A1)",
                     code="A1", category="async-propagation",
                 )
-            called_async = sorted(called & env.async_callables)
+            called_async = sorted(direct & env.async_callables)
             if called_async and not decl.async_:
                 culprit = called_async[0]
                 cfile, cline = _async_locate(culprit)
@@ -18967,7 +19194,7 @@ def _is_record_type(ty, types: dict) -> bool:
 # is a host value, and `_refuse_value_method` stands aside for those
 # (issue #1968).
 _VALUE_METHOD_HEADS = frozenset(
-    {"List", "Str", "Bytes", "Int", "Int32", "Float", "Bool", "Map"})
+    {"List", "Str", "Bytes", "Int", "Int32", "Float", "Bool", "Map", "Task"})
 
 
 def _refuse_value_method(method, recv_t, filename: str, line: int,
@@ -18985,7 +19212,13 @@ def _refuse_value_method(method, recv_t, filename: str, line: int,
     apart (issue #1968)."""
     if not method or method in _BUILTIN_METHODS or not recv_t or host_handle:
         return
-    if parse_type(recv_t)[0] not in _VALUE_METHOD_HEADS:
+    head, targs = parse_type(recv_t)[:2]
+    if head not in _VALUE_METHOD_HEADS:
+        return
+    if head == "Task" and not targs:
+        # issue #3968: the builtin head is the applied `Task[T]` a `start`
+        # binds; a bare `Task` is a user service or type of that name, whose
+        # methods are its own
         return
     raise RevlError(
         filename, line,
@@ -19549,9 +19782,78 @@ def _lower_expr(expr, env: Env, mode: str):
         env._emit_arg_mode = saved_arg_mode
 
 
+def _start_label(node: dict) -> str:
+    """The trace label of a started call: `w.turn` for a req-target op,
+    `Job.run` for a host verb, the callee name otherwise."""
+    if node.get("kind") == "call":
+        target = node.get("target")
+        if isinstance(target, dict) and target.get("kind") == "req":
+            return f"{target.get('name')}.{node.get('method')}"
+        callee = node.get("callee")
+        if isinstance(callee, dict) and callee.get("kind") == "field":
+            recv = callee.get("target")
+            if isinstance(recv, dict) and recv.get("kind") == "instance-get":
+                return f"{recv.get('key')}.{callee.get('name')}"
+            return str(callee.get("name"))
+        if isinstance(callee, dict) and callee.get("kind") == "var":
+            return str(callee.get("name"))
+        return str(node.get("method"))
+    if node.get("kind") in ("host", "fn"):
+        return str(node.get("fn") or node.get("name"))
+    return "task"
+
+
+def _lower_start(expr: StartExpr, env: Env, mode: str) -> dict:
+    """`let t = start <call>` (issue #3968, docs/design/3968-task-start.md).
+
+    The call lowers through the ordinary expression path, so it is checked
+    exactly as the awaited call would be: the same req-target resolution, the
+    same grant lookup, the same emission reach (`_method_emissions` walks
+    into the node). What changes is only who awaits it: the `start` node
+    hands the awaitable to the method's Frame, which runs it as a task the
+    handle observes and the frame cancels on disposal."""
+    filename = env.filename
+    if not getattr(env, "in_provide_method", False):
+        raise RevlError(
+            filename, expr.line,
+            "`start` is only allowed in a provide method body",
+            hint="an activation body awaits; a task that outlives the statement "
+                 "belongs to a provide method (A1)",
+        )
+    inner = _lower_expr(expr.expr, env, mode)
+    # the task IS the call: a value computed from one (`w.long("a").length()`,
+    # `w.long("a") == "a"`, `c ? w.long("a") : w.short("b")`) is awaited by
+    # the body and hands the frame a plain value, which the two tiers would
+    # then treat differently (py fails the task, ts resolves it)
+    if inner.get("kind") not in ("call", "fn", "host"):
+        raise RevlError(
+            filename, expr.line,
+            f"`start` on a `{inner.get('kind', 'value')}` expression, not a "
+            "call: the started expression must be the call itself",
+            hint="start the call and compute from the handle's `result()`, or "
+                 "await the call and compute in the body",
+        )
+    is_job = inner.get("kind") == "host" and inner.get("fn") == "Job.run"
+    # the CALLEE itself must suspend: a suspension found only in an argument
+    # (`start w.plain(w.get("k"))`) is the body's await, not a task
+    head_only = dict(inner)
+    head_only["args"] = []
+    if not is_job and _first_suspension(head_only, env) is None:
+        raise RevlError(
+            filename, expr.line,
+            f"`start` on {_node_desc(inner)}, which is not an async call",
+            hint="only an `async fn` service operation, an async extern or "
+                 "`Job.run` can run as a task; a plain value needs no `start`, "
+                 "and an async call in an argument is awaited by the body",
+        )
+    return {"kind": "start", "inner": inner, "label": _start_label(inner)}
+
+
 def _lower_expr_in_mode(expr, env: Env, mode: str):
     if isinstance(expr, SpawnExpr):
         return _lower_spawn(expr, env, mode)
+    if isinstance(expr, StartExpr):
+        return _lower_start(expr, env, mode)
     if isinstance(expr, Lit):
         if expr.value is None:
             raise null_error(env.filename, expr.line)
@@ -19742,6 +20044,8 @@ def _node_desc(node: dict) -> str:
                 # the provision access rather than "a call to <method>"
                 return f"`{recv.get('key')}.{callee.get('name')}`"
             return f"a call to `{callee.get('name')}`"
+        if isinstance(callee, dict) and callee.get("kind") in ("var", "name"):
+            return f"a call to `{callee.get('name') or callee.get('id')}`"
         return f"a call to `{node.get('method')}`"
     return f"a {node.get('kind', 'value')} expression"
 
@@ -21154,6 +21458,59 @@ def _spawn_base_with_model(base: dict, components: list[dict], services: dict,
             for name, caps in base.items()}
 
 
+def _check_fallback_ceilings(comp: dict, actions: dict, roles: dict,
+                              where: str) -> None:
+    """A fallback runs within what the primary has left (issue #1193).
+
+    The reach fold strips ceilings (decision 6), so it never compares a
+    budget. A fallback in an item-515 ordered set is the HEAD's substitute,
+    so for every cone the head reaches it may bind no larger `calls`/`size`
+    budget and no later `time` deadline, and may not drop a ceiling the head
+    declares (a missing ceiling is unbounded, hence wider). The comparison is
+    `_ceiling_attenuation_check`, the item-260 rule, with the head on the left
+    in place of a spawner. A council placement is not a candidate set (its
+    `candidates` are members asked together), so it is skipped."""
+    for action in sorted(actions):
+        for origin in sorted(actions[action]):
+            placement = actions[action][origin]
+            if placement.get("council") is not None:
+                continue
+            candidates = placement.get("candidates") or ()
+            if len(candidates) < 2:
+                continue
+            head = roles[candidates[0]]
+            head_reach = _model_reach_caps(head)
+            for name in candidates[1:]:
+                bad = _ceiling_attenuation_check(
+                    head_reach, _model_reach_caps(roles[name]))
+                if not bad:
+                    continue
+                bad.sort(key=lambda v: (v["cap"].to_str(), v["param"]))
+                offending = ", ".join(
+                    (f"`{v['cap'].to_str()}` drops the `{v['param']}` "
+                     f"ceiling of {v['parent']} that `{head.name}` binds"
+                     if v["child"] is None else
+                     f"`{v['cap'].to_str()}` binds `{v['param']}` to "
+                     f"{v['child']} over `{head.name}`'s {v['parent']}")
+                    for v in bad)
+                raise RevlError(
+                    where, placement.get("line", comp.get("line", 1)),
+                    f"`{comp['name']}` routes `{action}` ({origin}) to "
+                    f"`{head.name}` with fallback `{name}`, which runs with "
+                    f"more than the primary has left: {offending} - a "
+                    f"fallback may only narrow the primary's budget and "
+                    f"deadline (G-MODEL-PLACE)",
+                    hint=f"a fallback is the primary's substitute, so its "
+                         f"`calls`/`size` budget and `time` deadline must be "
+                         f"at or below `{head.name}`'s, and a ceiling the "
+                         f"primary binds may not be dropped (a missing "
+                         f"ceiling is unbounded). Narrow `{name}`'s "
+                         f"`reaches [...]` ceilings, or widen `{head.name}`'s "
+                         f"(docs/design/541-model-in-attenuation.md)",
+                    code=_model_route.CODE,
+                    category="capability-attenuation",
+                )
+
 def _check_model_attenuation(components: list[dict], services: dict,
                              roles: dict, routes: dict,
                              filename: str,
@@ -21213,6 +21570,7 @@ def _check_model_attenuation(components: list[dict], services: dict,
         if not edges:
             continue
         where = comp.get("source") or filename
+        _check_fallback_ceilings(comp, actions, roles, where)
         held_str = _model_held_str(held)
         for edge in edges:
             role = roles[edge["role"]]

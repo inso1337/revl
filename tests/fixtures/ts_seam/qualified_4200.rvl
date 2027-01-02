@@ -1,0 +1,39 @@
+// A value under a qualifier is coded as its base type (issue #4200). An extern
+// builds the value, so nothing but the bridge converts it.
+//=py,ts ops.o(3) => 1
+//=py,ts ops.u(3) => 1
+//=py,ts ops.h(3) => 1
+type Acc = Pro(Int) | Sta
+type Kept = { o: Untrusted[Opt[Acc]], u: Secret[Acc] }
+type Hid = Hide(Secret[Acc]) | Open
+extern pure fn mk(k: Int) -> Kept
+  = @py { return {"o": None, "u": Pro(k)} }
+  = @ts { return { o: undefined, u: { kind: "Pro", value: k } } as any }
+extern pure fn hid(k: Int) -> Hid
+  = @py { return Hide(Pro(k)) }
+  = @ts { return { kind: "Hide", value: { kind: "Pro", value: k } } as any }
+fn yes(n: Int) -> Int { if (n == 3) { return 1 } else { return 0 - 1 } }
+service S {
+  fn o(a: Kept) -> Int
+  fn u(a: Kept) -> Int
+  fn h(a: Hid) -> Int
+}
+service Ops {
+  fn o(k: Int) -> Int
+  fn u(k: Int) -> Int
+  fn h(k: Int) -> Int
+}
+component P provides s: S {
+  provide s {
+    fn o(a) { return match a.o { Some(v) => 0 - 1, None => 1 } }
+    fn u(a) { return match a.u { Pro(v) => yes(v), Sta => 0 - 1 } }
+    fn h(a) { return match a { Hide(x) => match x { Pro(v) => yes(v), Sta => 0 - 1 }, Open => 0 - 1 } }
+  }
+}
+component C requires s: S provides ops: Ops {
+  provide ops {
+    fn o(k) { return s.o(mk(k)) }
+    fn u(k) { return s.u(mk(k)) }
+    fn h(k) { return s.h(hid(k)) }
+  }
+}

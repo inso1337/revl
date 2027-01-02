@@ -1,0 +1,249 @@
+Changes to a composition that incremental and whole admission must answer alike.
+Read by tests/test_composition_layers.py. A case is `=== <name>: <verdict>`, then
+each file it writes over the project there, after a `--- <path>` line.
+
+=== an added file declares the name of a base component: refuses duplicate component `SqliteDatabase` (also declared
+--- layers/change.rvl
+layer Change for Demo {
+  add row @m from "../new.rvl" provides metrics
+}
+--- new.rvl
+use "services.rvl" { }
+component SqliteDatabase provides metrics: Metrics {
+  provide metrics { fn tick() = 7 }
+}
+
+=== an added file declares the name of a base component with a host body: refuses duplicate component `SqliteDatabase` (also declared
+--- layers/change.rvl
+layer Change for Demo {
+  add row @m from "../new.rvl" provides metrics
+}
+--- sqlite.rvl
+use "services.rvl" { }
+extern pure fn host_query(q: Str) -> Str = @py { return q }
+component SqliteDatabase provides db: Database {
+  config { url: Str, pool: Int = 4 }
+  provide db { fn query(sql) = host_query(sql) }
+}
+--- new.rvl
+use "services.rvl" { }
+component SqliteDatabase provides metrics: Metrics {
+  provide metrics { fn tick() = 7 }
+}
+
+=== the site layer adds a file that declares the name of a base component: refuses duplicate component `SqliteDatabase` (also declared
+--- layers/site.rvl
+layer Change for Demo {
+  add row @m from "../new.rvl" provides metrics
+}
+--- new.rvl
+use "services.rvl" { }
+component SqliteDatabase provides metrics: Metrics {
+  provide metrics { fn tick() = 7 }
+}
+
+=== a component no row names has the name of a base component: refuses duplicate component `MemCache` (also declared
+--- layers/change.rvl
+layer Change for Demo {
+  add row @m from "../new.rvl" provides metrics component LocalMetrics
+}
+--- new.rvl
+use "services.rvl" { }
+component LocalMetrics provides metrics: Metrics {
+  provide metrics { fn tick() = 7 }
+}
+component MemCache {
+}
+
+=== a replacement has the name of an earlier row that stays: refuses duplicate component `SqliteDatabase` (also declared
+--- layers/change.rvl
+layer Change for Demo {
+  replace key("cache") with row @cache from "../new.rvl" provides cache
+}
+--- new.rvl
+use "services.rvl" { }
+component SqliteDatabase provides cache: Cache {
+  provide cache { fn get(key) = key }
+}
+
+=== a replacement has the name of a later row that stays: refuses duplicate component `MemCache` (also declared
+--- layers/change.rvl
+layer Change for Demo {
+  replace key("db") with row @db from "../new.rvl" provides db
+}
+--- new.rvl
+use "services.rvl" { }
+component MemCache provides db: Database {
+  provide db { fn query(sql) = sql }
+}
+
+=== two incoming files declare one name: refuses duplicate component `Same` (also declared
+--- layers/change.rvl
+layer Change for Demo {
+  add row @m from "../new.rvl" provides metrics
+  replace key("cache") with row @cache from "../second.rvl" provides cache
+}
+--- new.rvl
+use "services.rvl" { }
+component Same provides metrics: Metrics {
+  provide metrics { fn tick() = 7 }
+}
+--- second.rvl
+use "services.rvl" { }
+component Same provides cache: Cache {
+  provide cache { fn get(key) = key }
+}
+
+=== a file stays through another of its rows: refuses duplicate component `SqliteDatabase` (also declared
+--- base.rvl
+composition Demo {
+  use "services.rvl"
+  row @db from "sqlite.rvl" provides db component SqliteDatabase
+  row @m from "sqlite.rvl" provides metrics component LocalMetrics
+  row @cache from "cache.rvl" provides cache
+  stack "layers/change.rvl"
+}
+--- layers/change.rvl
+layer Change for Demo {
+  remove key("db")
+  add row @db2 from "../new.rvl" provides db
+}
+--- sqlite.rvl
+use "services.rvl" { }
+component SqliteDatabase provides db: Database {
+  provide db { fn query(sql) = sql }
+}
+component LocalMetrics provides metrics: Metrics {
+  provide metrics { fn tick() = 7 }
+}
+--- new.rvl
+use "services.rvl" { }
+component SqliteDatabase provides db: Database {
+  provide db { fn query(sql) = sql }
+}
+
+=== an added file declares a service of the base: refuses duplicate service `Metrics` (also declared
+--- layers/change.rvl
+layer Change for Demo {
+  add row @m from "../new.rvl" provides metrics
+}
+--- new.rvl
+service Metrics { fn tick() -> Int }
+component LocalMetrics provides metrics: Metrics {
+  provide metrics { fn tick() = 7 }
+}
+
+=== an added file imports a service of the base from another file: refuses duplicate service `Metrics` (also declared
+--- layers/change.rvl
+layer Change for Demo {
+  add row @m from "../new.rvl" provides metrics
+}
+--- other.rvl
+service Metrics { fn tick() -> Int }
+--- new.rvl
+use "other.rvl" { Metrics }
+component LocalMetrics provides metrics: Metrics {
+  provide metrics { fn tick() = 7 }
+}
+
+=== an added row claims a key of the base: refuses already claims in composition Demo
+--- layers/change.rvl
+layer Change for Demo {
+  add row @db2 from "../new.rvl" provides db
+}
+--- new.rvl
+use "services.rvl" { }
+component Other provides db: Database {
+  provide db { fn query(sql) = sql }
+}
+
+=== an added file declares new names: admits LocalMetrics/metrics MemCache/cache SqliteDatabase/db
+--- layers/change.rvl
+layer Change for Demo {
+  add row @m from "../new.rvl" provides metrics
+}
+--- new.rvl
+use "services.rvl" { }
+component LocalMetrics provides metrics: Metrics {
+  provide metrics { fn tick() = 7 }
+}
+
+=== an alias import does not declare the service: admits LocalMetrics/metrics MemCache/cache SqliteDatabase/db
+--- layers/change.rvl
+layer Change for Demo {
+  add row @m from "../new.rvl" provides metrics
+}
+--- other.rvl
+service Metrics { fn tick() -> Int }
+--- new.rvl
+use "other.rvl" as other
+use "services.rvl" { }
+component LocalMetrics provides metrics: Metrics {
+  provide metrics { fn tick() = 7 }
+}
+
+=== a base file is added again for its second component: admits LocalMetrics/metrics MemCache/cache SqliteDatabase/db
+--- base.rvl
+composition Demo {
+  use "services.rvl"
+  row @db from "sqlite.rvl" provides db component SqliteDatabase
+  row @cache from "cache.rvl" provides cache
+  stack "layers/change.rvl"
+}
+--- layers/change.rvl
+layer Change for Demo {
+  add row @m from "../sqlite.rvl" provides metrics component LocalMetrics
+}
+--- sqlite.rvl
+use "services.rvl" { }
+component SqliteDatabase provides db: Database {
+  provide db { fn query(sql) = sql }
+}
+component LocalMetrics provides metrics: Metrics {
+  provide metrics { fn tick() = 7 }
+}
+
+=== a replacement keeps the name of the row it replaces: admits MemCache/cache SqliteDatabase/db
+--- layers/change.rvl
+layer Change for Demo {
+  replace key("db") with row @db from "../new.rvl" provides db
+}
+--- new.rvl
+use "services.rvl" { }
+component SqliteDatabase provides db: Database {
+  provide db { fn query(sql) = sql }
+}
+
+=== a replacement brings a new name: admits MemCache/cache PgDatabase/db
+--- layers/change.rvl
+layer Change for Demo {
+  replace key("db") with row @db from "../postgres.rvl" provides db
+    config { url: "postgres://primary:5432/app" }
+}
+
+=== a name moves to an added row when its own is removed: admits MemCache/cache SqliteDatabase/metrics
+--- layers/change.rvl
+layer Change for Demo {
+  remove key("db")
+  add row @m from "../new.rvl" provides metrics
+}
+--- new.rvl
+use "services.rvl" { }
+component SqliteDatabase provides metrics: Metrics {
+  provide metrics { fn tick() = 7 }
+}
+
+=== a layer only configures: admits MemCache/cache SqliteDatabase/db
+--- layers/change.rvl
+layer Change for Demo {
+  configure @db with { pool: 32 }
+}
+
+=== a composition with no layer has no delta: admits MemCache/cache SqliteDatabase/db
+--- base.rvl
+composition Demo {
+  use "services.rvl"
+  row @db from "sqlite.rvl" provides db
+    config { url: "sqlite://local" }
+  row @cache from "cache.rvl" provides cache
+}

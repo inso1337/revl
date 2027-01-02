@@ -1,0 +1,780 @@
+// The admission kernel and the evaluator as capabilities: the enumerations and
+// the folds of src/revl/kernel_boundary.py (issue #84, wave 2).
+//
+// What is here: the evaluator enumeration and its three views (`kernel`,
+// `authority`, `held_out`), the kernel and evaluator capability sets, the
+// namespace tests, the undeclared-reach test, the two folds (`offending`,
+// `evaluator_offending`), the unenumerated-token scans, the reading of a
+// model-reach record into fold elements, and the decision half of the protocol
+// digest: the empty-list refusal, the tracked-file listing with its
+// missing-member refusal, and the per-file frame the digest hashes.
+//
+// The reference stays the one that runs until the reference is deleted;
+// tests/test_selfhost_kernel_boundary.py holds the two equal on every input,
+// refusals included.
+//
+// A fold element is `Elem`: the capability's token and its canonical spelling
+// (`Cap.token` and `Cap.to_str()` in the reference). The folds read nothing
+// else of a capability: the token decides, the spelling orders.
+//
+// Not here, and why:
+//   * reading a stored capability spelling (`cap_order.parse_stored_cap`): the
+//     capability order has its own twin, and a second reader of the same
+//     spelling is a second thing that can disagree. `StoredCap` carries the
+//     result of that one call: the token and canonical spelling, or `ok: false`
+//     where the reference raises `CapError`;
+//   * `git ls-files`, reading the files and the sha256 itself
+//     (`protocol_digest`, `_evaluator_files`): a subprocess, the disk and a
+//     digest over bytes. `evaluator_files` takes the finished process's exit
+//     code and output; `digest_frame` gives the text hashed before each
+//     file's bytes.
+//
+// No `use`: the three list helpers below are the ones stdlib/list.rvl has
+// (`str_lt`, `list_contains`, `list_sort`), kept here so the file emits on
+// every tier. Importing that file brings its generic and function-typed
+// declarations with it, which the java and wasm tiers refuse.
+
+// `a < b` by code point, the shorter of a shared prefix first: Python's `<`
+// on `str`.
+fn str_lt(a: Str, b: Str) -> Bool {
+  let la = a.length()
+  let lb = b.length()
+  var i = 0
+  while (i < la && i < lb) {
+    let ca = a.charCodeAt(i)
+    let cb = b.charCodeAt(i)
+    if (ca < cb) { return true }
+    if (ca > cb) { return false }
+    i += 1
+  }
+  return la < lb
+}
+
+fn list_contains(xs: List[Str], x: Str) -> Bool {
+  for (e of xs) { if (e == x) { return true } }
+  return false
+}
+
+// `sorted(xs)`: ascending by code point, stable.
+fn list_sort(xs: List[Str]) -> List[Str] {
+  var out: List[Str] = []
+  for (x of xs) {
+    var next: List[Str] = []
+    var placed = false
+    for (y of out) {
+      if (!placed && str_lt(x, y)) {
+        next = next.push(x)
+        placed = true
+      }
+      next = next.push(y)
+    }
+    if (!placed) { next = next.push(x) }
+    out = next
+  }
+  return out
+}
+
+// ------------------------------------------------------------ the evaluator
+
+// `KERNEL_NAMESPACE`: the head of a token that names the admission kernel.
+pub fn kernel_namespace() -> Str { return "kernel" }
+
+// `EVALUATOR_NAMESPACE`: the head of a token that names the judge of the
+// evolution loop.
+pub fn evaluator_namespace() -> Str { return "evaluator" }
+
+// One row of `_EVALUATOR`: a tree path, matched segment-wise as a prefix, and
+// the refusals it drives.
+pub type Row = { path: Str, refusals: List[Str] }
+
+// `_EVALUATOR`, in enumeration order. A path that drives two refusals appears
+// once and carries both tags.
+pub fn evaluator_rows() -> List[Row] {
+  return [
+    { path: "src/revl/admission.py", refusals: ["kernel"] },
+    { path: "src/revl/admit_profile.py", refusals: ["kernel"] },
+    { path: "src/revl/attest.py", refusals: ["kernel"] },
+    { path: "src/revl/taint.py", refusals: ["kernel"] },
+    { path: "src/revl/retention.py", refusals: ["kernel"] },
+    { path: "src/revl/kernel_boundary.py", refusals: ["kernel", "held_out"] },
+    { path: "crates/revl-gate", refusals: ["kernel"] },
+    { path: "formal", refusals: ["kernel"] },
+    { path: "tools/gate_reference_census.py", refusals: ["kernel", "held_out"] },
+    { path: "tools/gate_reference_census_baseline.json", refusals: ["kernel", "held_out"] },
+    { path: "tools/heldout_scoring.py", refusals: ["held_out", "authority"] },
+    { path: "tests/test_heldout_scoring.py", refusals: ["held_out", "authority"] },
+    { path: "tools/build_gate_crate.py", refusals: ["held_out", "authority"] },
+    { path: "tests/test_selfhost_lower.py", refusals: ["held_out", "authority"] },
+    { path: "tools/evolution_controller.py", refusals: ["authority"] },
+    { path: "tests/test_evolution_controller.py", refusals: ["authority"] },
+    { path: "tools/evolution_reward.py", refusals: ["authority"] },
+    { path: "tests/test_evolution_reward.py", refusals: ["authority"] },
+    { path: "tools/evolution_progress.py", refusals: ["authority"] },
+    { path: "tests/test_evolution_progress.py", refusals: ["authority"] },
+    { path: "tools/evaluator_protocol.py", refusals: ["held_out", "authority"] },
+    { path: "tests/test_evaluator_protocol.py", refusals: ["authority"] }
+  ]
+}
+
+// `EVALUATOR_PATHS`: every file or tree the evaluator is made of.
+pub fn evaluator_paths() -> List[Str] {
+  var out: List[Str] = []
+  for (row of evaluator_rows()) { out = out.push(row.path) }
+  return out
+}
+
+// `evaluator_fence(name)`: the paths one refusal is driven by, in enumeration
+// order. A name that matches nothing answers the EMPTY list, so a typo narrows
+// a fence to nothing and never widens it to everything.
+pub fn evaluator_fence(name: Str) -> List[Str] {
+  var out: List[Str] = []
+  for (row of evaluator_rows()) {
+    if (list_contains(row.refusals, name)) { out = out.push(row.path) }
+  }
+  return out
+}
+
+// `KERNEL_PATHS`: the kernel view of the enumeration.
+pub fn kernel_paths() -> List[Str] { return evaluator_fence("kernel") }
+
+// ------------------------------------------------------------ the two held sets
+
+// `KernelCap` / `EvaluatorCap`: one member of a held set. `token` is the
+// capability a component would have to hold to reach it, `guarantee` the code
+// a refusal cites, `paths` the enumerated paths the member stands for, `why`
+// the one sentence a reader needs.
+pub type Member = { token: Str, guarantee: Str, paths: List[Str], why: Str }
+
+// `KERNEL_CAPS`: the kernel's own held set, the left side of the kernel fold.
+pub fn kernel_caps() -> List[Member] {
+  return [
+    {
+      token: "kernel.admission", guarantee: "G8",
+      paths: ["src/revl/admission.py",
+              "src/revl/admit_profile.py",
+              "src/revl/kernel_boundary.py"],
+      why: "the admit decider and the profile a candidate is admitted "
+        + "under; a component that reaches it chooses the terms of its "
+        + "own admission"
+    },
+    {
+      token: "kernel.attest", guarantee: "G8",
+      paths: ["src/revl/attest.py"],
+      why: "the attestation chain; a component that reaches it signs its "
+        + "own provenance"
+    },
+    {
+      token: "kernel.taint", guarantee: "G9",
+      paths: ["src/revl/taint.py"],
+      why: "the authority lattice and its declassification rule; a "
+        + "component that reaches it mints its own trust"
+    },
+    {
+      token: "kernel.retention", guarantee: "G-RETAIN",
+      paths: ["src/revl/retention.py"],
+      why: "the retention deadline; a component that reaches it extends "
+        + "the date its own data may be held to, which is an authority "
+        + "change wearing the clothes of a cache setting"
+    },
+    {
+      token: "kernel.gate", guarantee: "G8",
+      paths: ["crates/revl-gate"],
+      why: "the embedded admission gate; a component that reaches it "
+        + "decides what the gate admits"
+    },
+    {
+      token: "kernel.census", guarantee: "G8",
+      paths: ["tools/gate_reference_census.py", "tools/gate_reference_census_baseline.json"],
+      why: "the gate/reference census and its baseline, including the "
+        + "NEVER_BASELINED list; a component that reaches it edits the "
+        + "record of where the gate and the reference disagree"
+    },
+    {
+      token: "kernel.formal", guarantee: "G8",
+      paths: ["formal"],
+      why: "the formal models; a component that reaches them changes what "
+        + "the proofs are about"
+    }
+  ]
+}
+
+// `EVALUATOR_CAPS`: the evaluator's own held set. An evaluator path that is
+// already a kernel member is not repeated here: one path has one capability.
+pub fn evaluator_caps() -> List[Member] {
+  return [
+    {
+      token: "evaluator.reward", guarantee: "G8",
+      paths: ["tools/evolution_reward.py", "tests/test_evolution_reward.py"],
+      why: "the reward conjunction and its retention rule; a component "
+        + "that reaches it chooses which components a trajectory must "
+        + "satisfy to be kept"
+    },
+    {
+      token: "evaluator.progress", guarantee: "G8",
+      paths: ["tools/evolution_progress.py", "tests/test_evolution_progress.py"],
+      why: "the progress counters; a component that reaches them decides "
+        + "what counts as an improvement"
+    },
+    {
+      token: "evaluator.controller", guarantee: "G8",
+      paths: ["tools/evolution_controller.py", "tests/test_evolution_controller.py"],
+      why: "the lifecycle that reduces stage records to one verdict; a "
+        + "component that reaches it is judged by the rule it just wrote"
+    },
+    {
+      token: "evaluator.heldout", guarantee: "G8",
+      paths: ["tools/heldout_scoring.py",
+              "tests/test_heldout_scoring.py",
+              "tools/build_gate_crate.py",
+              "tests/test_selfhost_lower.py"],
+      why: "the held-out scorer and the programs it is scored against; a "
+        + "component that reaches it chooses the draw it is judged on"
+    },
+    {
+      token: "evaluator.protocol", guarantee: "G8",
+      paths: ["tools/evaluator_protocol.py", "tests/test_evaluator_protocol.py"],
+      why: "the loader that puts the evaluator enumeration in front of the "
+        + "tools and the digest that names the protocol a verdict was "
+        + "produced under; a component that reaches it rewrites the "
+        + "identity of its own judge"
+    }
+  ]
+}
+
+// The position of `token` in a held set, -1 when the set has no such member.
+fn member_index(caps: List[Member], token: Str) -> Int {
+  var i = 0
+  for (member of caps) {
+    if (member.token == token) { return i }
+    i += 1
+  }
+  return -1
+}
+
+// `token in BY_TOKEN`.
+pub fn kernel_has(token: Str) -> Bool { return member_index(kernel_caps(), token) >= 0 }
+
+// `token in EVALUATOR_BY_TOKEN`.
+pub fn evaluator_has(token: Str) -> Bool {
+  return member_index(evaluator_caps(), token) >= 0
+}
+
+// `RETENTION`: the retention member, cited by the fold and by the structural
+// refusal of an untrusted author's retention policy.
+pub fn retention() -> Member {
+  let caps = kernel_caps()
+  return caps[member_index(caps, "kernel.retention")]
+}
+
+// ------------------------------------------------------------ fold elements
+
+// A capability as the folds read it: its token and its canonical spelling.
+pub type Elem = { token: Str, text: Str }
+
+// One refusal: the member reached and the element that reaches it.
+pub type Hit = { member: Member, element: Elem }
+
+// The unnameable reach: a host emission or a first-class dispatch that no
+// `requires` key can name.
+pub fn star() -> Elem { return { token: "*", text: "*" } }
+
+fn held_of(caps: List[Member]) -> List[Elem] {
+  var out: List[Elem] = []
+  for (member of caps) { out = out.push({ token: member.token, text: member.token }) }
+  return out
+}
+
+// `kernel_held()`: the kernel's held set as fold elements. A member token is
+// bare, so its canonical spelling is the token itself.
+pub fn kernel_held() -> List[Elem] { return held_of(kernel_caps()) }
+
+// `evaluator_held()`.
+pub fn evaluator_held() -> List[Elem] { return held_of(evaluator_caps()) }
+
+fn in_namespace(token: Str, namespace: Str) -> Bool {
+  return token == namespace || token.startsWith(namespace + ".")
+}
+
+// `is_kernel_token(token)`: matched on the NAMESPACE, not on membership of the
+// held set. A token the enumeration has not caught up with is still a claim on
+// the kernel.
+pub fn is_kernel_token(token: Str) -> Bool {
+  return in_namespace(token, kernel_namespace())
+}
+
+// `is_evaluator_token(token)`.
+pub fn is_evaluator_token(token: Str) -> Bool {
+  return in_namespace(token, evaluator_namespace())
+}
+
+// `cap_order.disjoint` as the folds use it: two capabilities are provably
+// disjoint when their tokens differ, and the unnameable `*` is disjoint from
+// nothing, another `*` included. Same-token pairs are never disjoint.
+pub fn tokens_disjoint(a: Str, b: Str) -> Bool {
+  if (a == "*" || b == "*") { return false }
+  return a != b
+}
+
+// `_undeclared(cap, undeclared)`: `*`, or a token the caller's declarations
+// name as a reach left undeclared. The set is the caller's to supply because
+// the fact is in the declarations, not in the element.
+pub fn is_undeclared(element: Elem, undeclared: List[Str]) -> Bool {
+  return element.token == "*" || list_contains(undeclared, element.token)
+}
+
+// `sorted(effective, key=lambda c: c.to_str())`: ascending by canonical
+// spelling, by code point, and stable.
+pub fn sorted_elems(elements: List[Elem]) -> List[Elem] {
+  var out: List[Elem] = []
+  for (x of elements) {
+    var next: List[Elem] = []
+    var placed = false
+    for (y of out) {
+      if (!placed && str_lt(x.text, y.text)) {
+        next = next.push(x)
+        placed = true
+      }
+      next = next.push(y)
+    }
+    if (!placed) { next = next.push(x) }
+    out = next
+  }
+  return out
+}
+
+// ------------------------------------------------------------ the kernel fold
+
+// `offending(effective, undeclared_reaches_kernel=, undeclared=)`: the kernel
+// members `effective` is NOT provably disjoint from, in held-set order, each
+// with the first element (in canonical order) that reaches it. Empty means
+// admitted.
+//
+// `undeclared_reaches_kernel` decides the undeclared elements and is a scope
+// switch: true for a candidate admitted under the untrusted-author profile,
+// false for the first-party tree. A DECLARED kernel token is refused on both
+// sides. An unenumerated kernel token has no member to compare against and is
+// caught by `unenumerated`.
+pub fn offending(effective: List[Elem], undeclared_reaches_kernel: Bool,
+                 undeclared: List[Str]) -> List[Hit] {
+  let caps = kernel_caps()
+  let ordered = sorted_elems(effective)
+  var hits: List[Hit] = []
+  for (held of kernel_held()) {
+    let member = caps[member_index(caps, held.token)]
+    for (element of ordered) {
+      if (is_undeclared(element, undeclared)) {
+        if (undeclared_reaches_kernel) {
+          hits = hits.push({ member: member, element: element })
+          break
+        }
+        continue
+      }
+      if (is_kernel_token(element.token)) {
+        if (!tokens_disjoint(element.token, held.token)) {
+          hits = hits.push({ member: member, element: element })
+          break
+        }
+      }
+    }
+  }
+  return hits
+}
+
+// `unenumerated(effective)`: declared kernel-namespace elements the held set
+// has no member for, in canonical order. Refused under G8, never read as an
+// ordinary boundary.
+pub fn unenumerated(effective: List[Elem]) -> List[Elem] {
+  var out: List[Elem] = []
+  for (element of effective) {
+    if (is_kernel_token(element.token) && !kernel_has(element.token)) {
+      out = out.push(element)
+    }
+  }
+  return sorted_elems(out)
+}
+
+// ------------------------------------------------------------ the evaluator fold
+
+// `evaluator_offending(effective)`: the evaluator members `effective` DECLARES
+// a claim on, in held-set order. Declared reaches only: the undeclared ones
+// are the kernel fold's.
+pub fn evaluator_offending(effective: List[Elem]) -> List[Hit] {
+  let caps = evaluator_caps()
+  let ordered = sorted_elems(effective)
+  var hits: List[Hit] = []
+  for (held of evaluator_held()) {
+    let member = caps[member_index(caps, held.token)]
+    for (element of ordered) {
+      if (is_evaluator_token(element.token)
+          && !tokens_disjoint(element.token, held.token)) {
+        hits = hits.push({ member: member, element: element })
+        break
+      }
+    }
+  }
+  return hits
+}
+
+// `unenumerated_evaluator(effective)`: declared evaluator-namespace elements
+// the held set has no member for, in canonical order. A bare `evaluator` is in
+// this set: two distinct tokens are disjoint, so the fold alone would pass it.
+pub fn unenumerated_evaluator(effective: List[Elem]) -> List[Elem] {
+  var out: List[Elem] = []
+  for (element of effective) {
+    if (is_evaluator_token(element.token) && !evaluator_has(element.token)) {
+      out = out.push(element)
+    }
+  }
+  return sorted_elems(out)
+}
+
+// ------------------------------------------------------------ model reach
+
+// One stored capability spelling after `cap_order.parse_stored_cap`: its token
+// and canonical spelling, or `ok: false` where that reader refuses it.
+pub type StoredCap = { ok: Bool, token: Str, text: Str }
+
+// One `manifest["model_reach"]` record as this fold reads it. `named` is
+// whether the record carries a component name at all, `comp` that name; `reach_declared` is
+// false when the role wrote no `reaches [...]` clause or the record does not
+// say.
+pub type ReachRow = {
+  named: Bool,
+  comp: Str,
+  reach_declared: Bool,
+  effective: List[StoredCap]
+}
+
+// `effective_from_model_reach(component, manifest)` over the manifest's
+// `model_reach` records: the extra fold elements this component's model edges
+// contribute. An absent clause is not a proof of narrowness, so an undeclared
+// reach contributes `*`, and so does a spelling that cannot be read.
+pub fn effective_from_model_reach(comp: Str, rows: List[ReachRow]) -> List[Elem] {
+  var extra: List[Elem] = []
+  for (row of rows) {
+    if (!row.named || row.comp != comp) { continue }
+    if (!row.reach_declared) {
+      extra = extra.push(star())
+      continue
+    }
+    for (cap of row.effective) {
+      if (cap.ok) {
+        extra = extra.push({ token: cap.token, text: cap.text })
+      } else {
+        extra = extra.push(star())
+      }
+    }
+  }
+  return extra
+}
+
+// ------------------------------------------------------------ protocol digest
+
+// The tracked files a digest covers, or the refusal: `kind` names the
+// reference's exception (`ValueError`, `RuntimeError`, `FileNotFoundError`)
+// and `message` is its text. `ok` is false on every refusal.
+pub type Files = { ok: Bool, kind: Str, message: Str, files: List[Str] }
+
+fn no_strs() -> List[Str] {
+  let none: List[Str] = []
+  return none
+}
+
+fn refuse_files(kind: Str, message: Str) -> Files {
+  return { ok: false, kind: kind, message: message, files: no_strs() }
+}
+
+// `protocol_digest`'s first check: an EMPTY path list names no protocol.
+// `git ls-files` with no pathspec answers with the whole tree, so a typo in a
+// fence name would look like a protocol instead of an empty one.
+pub fn protocol_paths(paths: List[Str]) -> Files {
+  if (paths.length() == 0) {
+    return refuse_files("ValueError",
+      "protocol_digest: an empty path list names no protocol, and "
+        + "`git ls-files` with no pathspec would hash the whole tree")
+  }
+  return { ok: true, kind: "", message: "", files: no_strs() }
+}
+
+// Python's `str.isspace` for one code point, the set `str.strip()` removes.
+pub fn py_space(code: Int) -> Bool {
+  return (code >= 9 && code <= 13) || (code >= 28 && code <= 32) || code == 133
+    || code == 160 || code == 5760 || (code >= 8192 && code <= 8202)
+    || code == 8232 || code == 8233 || code == 8239 || code == 8287
+    || code == 12288
+}
+
+// `text.strip()`.
+pub fn py_strip(text: Str) -> Str {
+  var a = 0
+  var b = text.length()
+  while (a < b && py_space(text.charCodeAt(a))) { a += 1 }
+  while (b > a && py_space(text.charCodeAt(b - 1))) { b -= 1 }
+  return text.slice(a, b)
+}
+
+// `path.rstrip("/")`.
+fn drop_trailing_slashes(path: Str) -> Str {
+  var b = path.length()
+  while (b > 0 && path.charCodeAt(b - 1) == 47) { b -= 1 }
+  return path.slice(0, b)
+}
+
+// Whether some listed file is `path` itself or lies under it.
+fn names_a_file(path: Str, files: List[Str]) -> Bool {
+  let prefix = drop_trailing_slashes(path) + "/"
+  for (file of files) {
+    if (file == path || file.startsWith(prefix)) { return true }
+  }
+  return false
+}
+
+// `_evaluator_files(root, paths)` after `git -C root ls-files -z -- paths`
+// has finished with `returncode`, `stdout` and `stderr` (both decoded): the
+// tracked files under `paths`, sorted, or a refusal. A failed listing refuses.
+// A path that names no tracked file refuses, because a digest that drops a
+// member names a protocol it did not read.
+pub fn evaluator_files(root: Str, paths: List[Str], returncode: Int, stdout: Str,
+                       stderr: Str) -> Files {
+  if (returncode != 0) {
+    return refuse_files("RuntimeError",
+      "protocol_digest: git ls-files failed in " + root + ": " + py_strip(stderr))
+  }
+  var named: List[Str] = []
+  for (piece of stdout.split((0).to_char())) {
+    if (piece != "") { named = named.push(piece) }
+  }
+  let files = list_sort(named)
+  for (path of paths) {
+    if (!names_a_file(path, files)) {
+      return refuse_files("FileNotFoundError",
+        path + " names no tracked file under " + root
+          + ", so the protocol digest would omit a member")
+    }
+  }
+  return { ok: true, kind: "", message: "", files: files }
+}
+
+// What `protocol_digest` hashes before one file's bytes: its path relative to
+// the checkout, NUL, its size in bytes, NUL.
+pub fn digest_frame(rel: Str, size: Int) -> Str {
+  let nul = (0).to_char()
+  return rel + nul + size.to_str() + nul
+}
+
+// `"sha256:" + hexdigest`.
+pub fn digest_label(hex: Str) -> Str { return "sha256:" + hex }
+
+// ------------------------------------------------------------ tests
+
+fn elem(token: Str) -> Elem { return { token: token, text: token } }
+
+fn no_elems() -> List[Elem] {
+  let none: List[Elem] = []
+  return none
+}
+
+fn no_stored() -> List[StoredCap] {
+  let none: List[StoredCap] = []
+  return none
+}
+
+fn no_rows() -> List[ReachRow] {
+  let none: List[ReachRow] = []
+  return none
+}
+
+fn hit_tokens(hits: List[Hit]) -> Str {
+  var out: List[Str] = []
+  for (hit of hits) { out = out.push(hit.member.token + "<" + hit.element.text) }
+  return out.join(" ")
+}
+
+fn elem_texts(elements: List[Elem]) -> Str {
+  var out: List[Str] = []
+  for (element of elements) { out = out.push(element.text) }
+  return out.join(" ")
+}
+
+test "the kernel view is the rows tagged kernel, in enumeration order" {
+  assert kernel_paths().length() == 10
+  assert kernel_paths()[0] == "src/revl/admission.py"
+  assert kernel_paths()[9] == "tools/gate_reference_census_baseline.json"
+  assert evaluator_paths().length() == 22
+  assert evaluator_fence("authority").length() == 12
+  assert evaluator_fence("held_out").length() == 8
+}
+
+test "a fence name that matches nothing is empty, never everything" {
+  assert evaluator_fence("kernal").length() == 0
+  assert evaluator_fence("").length() == 0
+  assert evaluator_fence("Kernel").length() == 0
+}
+
+test "every member path is an enumerated path and one path has one capability" {
+  var seen: List[Str] = []
+  for (member of kernel_caps()) {
+    assert is_kernel_token(member.token)
+    for (path of member.paths) {
+      assert list_contains(kernel_paths(), path)
+      assert !list_contains(seen, path)
+      seen = seen.push(path)
+    }
+  }
+  assert seen.length() == kernel_paths().length()
+  for (member of evaluator_caps()) {
+    assert is_evaluator_token(member.token)
+    for (path of member.paths) {
+      assert list_contains(evaluator_paths(), path)
+      assert !list_contains(seen, path)
+      seen = seen.push(path)
+    }
+  }
+  assert seen.length() == evaluator_paths().length()
+}
+
+test "retention is on the kernel side and cites its own guarantee" {
+  assert retention().token == "kernel.retention"
+  assert retention().guarantee == "G-RETAIN"
+  assert retention().paths.length() == 1
+  assert retention().paths[0] == "src/revl/retention.py"
+}
+
+test "a namespace is matched on the head, not on membership" {
+  assert is_kernel_token("kernel")
+  assert is_kernel_token("kernel.not_enumerated")
+  assert !is_kernel_token("kernelx")
+  assert !is_kernel_token("kernel_x.taint")
+  assert !is_kernel_token("Kernel.taint")
+  assert !is_kernel_token("svc:kernel")
+  assert !is_kernel_token("")
+  assert is_evaluator_token("evaluator")
+  assert is_evaluator_token("evaluator.new")
+  assert !is_evaluator_token("evaluators.reward")
+  assert !is_evaluator_token("kernel.taint")
+}
+
+test "the unnameable star is disjoint from nothing" {
+  assert !tokens_disjoint("*", "kernel.taint")
+  assert !tokens_disjoint("kernel.taint", "*")
+  assert !tokens_disjoint("*", "*")
+  assert tokens_disjoint("kv.write", "kernel.taint")
+  assert !tokens_disjoint("kernel.taint", "kernel.taint")
+}
+
+test "a declared kernel token is refused on both sides" {
+  let effective = [elem("kv.write"), elem("kernel.taint")]
+  assert hit_tokens(offending(effective, false, no_strs())) == "kernel.taint<kernel.taint"
+  assert hit_tokens(offending(effective, true, no_strs())) == "kernel.taint<kernel.taint"
+  assert offending(effective, false, no_strs())[0].member.guarantee == "G9"
+}
+
+test "a parameterized kernel token reaches its member" {
+  let narrowed = { token: "kernel.retention", text: `kernel.retention(path="/x")` }
+  let hits = offending([narrowed], false, no_strs())
+  assert hits.length() == 1
+  assert hits[0].member.guarantee == "G-RETAIN"
+  assert hits[0].element.text == `kernel.retention(path="/x")`
+}
+
+test "a narrow declared reach is admitted" {
+  assert offending([elem("kv.write"), elem("fs.read")], true, no_strs()).length() == 0
+  assert offending(no_elems(), true, no_strs()).length() == 0
+  assert unenumerated([elem("kv.write")]).length() == 0
+}
+
+test "an unnameable reach meets every member for an untrusted candidate only" {
+  assert offending([star()], true, no_strs()).length() == 7
+  assert offending([star()], false, no_strs()).length() == 0
+  assert offending([elem("kv.write"), star()], true, no_strs()).length() == 7
+}
+
+test "an undeclared service reach is refused only when the declarations name it" {
+  let effective = [elem("svc:Kv")]
+  assert offending(effective, true, no_strs()).length() == 0
+  assert offending(effective, true, ["svc:Other"]).length() == 0
+  assert offending(effective, true, ["svc:Kv"]).length() == 7
+  assert offending(effective, false, ["svc:Kv"]).length() == 0
+}
+
+test "the first element in canonical order is the one a refusal names" {
+  let effective = [elem("svc:Kv"), star(), elem("kernel.taint")]
+  let hits = offending(effective, true, ["svc:Kv"])
+  assert hits.length() == 7
+  assert hits[0].element.text == "*"
+  assert hits[2].member.token == "kernel.taint"
+  assert hits[2].element.text == "*"
+  assert elem_texts(sorted_elems(effective)) == "* kernel.taint svc:Kv"
+}
+
+test "an unenumerated kernel token is named, in canonical order" {
+  let effective = [elem("kernel.zeta"), elem("kernel"), elem("kernel.taint"),
+                   elem("kernel.alpha")]
+  assert elem_texts(unenumerated(effective)) == "kernel kernel.alpha kernel.zeta"
+  assert hit_tokens(offending([elem("kernel.zeta"), elem("kernel")], true, no_strs())) == ""
+}
+
+test "the evaluator fold reads declared reaches only" {
+  let effective = [elem("evaluator.reward"), star(), elem("kernel.taint")]
+  assert hit_tokens(evaluator_offending(effective)) == "evaluator.reward<evaluator.reward"
+  assert evaluator_offending([star()]).length() == 0
+  assert evaluator_offending([elem("kv.write")]).length() == 0
+  assert elem_texts(unenumerated_evaluator([elem("evaluator.new"), elem("evaluator"),
+                                            elem("evaluator.reward")]))
+    == "evaluator evaluator.new"
+}
+
+test "an omitted reach clause contributes the unnameable star" {
+  let read = { ok: true, token: "kv.write", text: "kv.write" }
+  let unread = { ok: false, token: "", text: "" }
+  let declared = { named: true, comp: "C", reach_declared: true,
+                   effective: [read, unread] }
+  let omitted = { named: true, comp: "C", reach_declared: false,
+                  effective: [read] }
+  let other = { named: true, comp: "D", reach_declared: false, effective: no_stored() }
+  let unnamed = { named: false, comp: "", reach_declared: false, effective: no_stored() }
+  assert elem_texts(effective_from_model_reach("C", [declared])) == "kv.write *"
+  assert elem_texts(effective_from_model_reach("C", [omitted])) == "*"
+  assert effective_from_model_reach("C", [other, unnamed]).length() == 0
+  assert effective_from_model_reach("", [unnamed]).length() == 0
+  assert effective_from_model_reach("C", no_rows()).length() == 0
+}
+
+test "an empty path list is refused before any listing" {
+  let refused = protocol_paths(no_strs())
+  assert !refused.ok
+  assert refused.kind == "ValueError"
+  assert protocol_paths(["formal"]).ok
+}
+
+test "a path that names no tracked file refuses the listing" {
+  let nul = (0).to_char()
+  let listing = "tools/b.py" + nul + "formal/x/y.lean" + nul + "formal/a.lean" + nul
+  let found = evaluator_files("/r", ["formal", "tools/b.py"], 0, listing, "")
+  assert found.ok
+  assert found.files.join(" ") == "formal/a.lean formal/x/y.lean tools/b.py"
+  assert evaluator_files("/r", ["formal/"], 0, listing, "").ok
+  let missing = evaluator_files("/r", ["formal", "tools/b"], 0, listing, "")
+  assert !missing.ok
+  assert missing.kind == "FileNotFoundError"
+  assert missing.files.length() == 0
+  assert missing.message
+    == "tools/b names no tracked file under /r, so the protocol digest would omit a member"
+  assert !evaluator_files("/r", ["form"], 0, listing, "").ok
+  assert !evaluator_files("/r", ["formal"], 0, "", "").ok
+}
+
+test "a failed listing refuses with the listing's own words" {
+  let failed = evaluator_files("/r", ["formal"], 128, "",
+    " fatal: not a git repository" + (10).to_char())
+  assert !failed.ok
+  assert failed.kind == "RuntimeError"
+  assert failed.message
+    == "protocol_digest: git ls-files failed in /r: fatal: not a git repository"
+}
+
+test "the digest frame is the path, the size and two separators" {
+  let nul = (0).to_char()
+  assert digest_frame("formal/a.lean", 12) == "formal/a.lean" + nul + "12" + nul
+  assert digest_label("ab") == "sha256:ab"
+}

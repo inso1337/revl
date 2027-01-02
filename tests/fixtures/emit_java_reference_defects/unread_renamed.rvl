@@ -1,0 +1,8 @@
+// Issue #4141. `via` reads its parameter once and hands it to `keep`, which
+// never reads its own. The argument that calls a fn reaches `keep` as a name.
+fn bump(a: Int) -> Int { return a + 1 }
+fn handed(a: Int) -> Int {
+  let keep = (n: Int, unused: Int) => n
+  let via = (x: Int) => keep(1, x)
+  return via(bump(a))
+}

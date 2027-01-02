@@ -1,0 +1,7 @@
+// Issue #4141. `f` reads the function's `b`; `g` has a parameter of the same
+// name and calls `f`. `scoped(1, 10)` is 12.
+fn scoped(a: Int, b: Int) -> Int {
+  let f = (n: Int) => n + b
+  let g = (b: Int) => f(b) + b
+  return g(a)
+}

@@ -18,6 +18,7 @@ call — between tool calls the composition is simply idle.
 from __future__ import annotations
 
 import asyncio
+import base64
 import concurrent.futures
 import contextlib
 import contextvars
@@ -26,6 +27,8 @@ import dataclasses
 import functools
 import hashlib
 import io
+import marshal
+import os
 import pickle
 import re
 import sys
@@ -44,10 +47,12 @@ from ..plain import plain as _plain_sentence
 from ..refusal import refusals
 from ..taint import REDACTED_SECRET
 from ..typecheck import compatible
+from ..unit_cache import compiler_digest, has_sources
 from . import arg_check as _arg_check
 from . import operator as _operator
 from . import quorum as _quorum
 from . import identity as _identity
+from .inline_loop import InlineLoop
 from .approval import ApprovalRequired
 from .undo_record import undo_cold_start_note, undo_dropped_state_note
 from .approval import UnencodableTicketArgs
@@ -1011,12 +1016,12 @@ class _RenderCache:
     documents a session loaded or swapped in (issue #3383).
 
     The key is everything the render and the compile read: the document (as
-    `_ir_bytes`), the emitter module and its `emit` function (held, compared by
-    identity, so a reloaded or replaced emitter misses). The compile reads only
-    the text, the file name (renamed on reuse, `run.renamed_code`) and the
-    process's own interpreter flags. Nothing about a generation is kept: each
-    one still gets its own module and namespace, and every gate still runs on
-    every swap.
+    `_ir_bytes`), a digest of the emitter (`_emitter_digest`), and the emitter
+    module and its `emit` function (held, compared by identity, so a reloaded
+    or replaced emitter misses). The compile reads only the text, the file name
+    (renamed on reuse, `run.renamed_code`) and the process's own interpreter
+    flags. Nothing about a generation is kept: each one still gets its own
+    module and namespace, and every gate still runs on every swap.
 
     A class of its own and not a dict, so `_LoadCheckpoint` leaves it as it is:
     what it holds is right for its key whether or not the load that rendered it
@@ -1034,8 +1039,9 @@ class _RenderCache:
         document = _ir_bytes(ir)
         if document is None:
             return None
-        return (hashlib.sha256(document).digest(), emitter,
-                getattr(emitter, "emit", None))
+        emit = getattr(emitter, "emit", None)
+        return (hashlib.sha256(document).digest(),
+                _emitter_digest(emitter, emit), emitter, emit)
 
     def get(self, key: tuple | None) -> tuple[str, object, str | None] | None:
         if key is None:
@@ -1076,8 +1082,29 @@ def _declares_slo(text: str) -> bool:
 
 
 def _same_key(held: tuple, key: tuple) -> bool:
-    return (held[0] == key[0] and held[1] is key[1]
-            and held[2] is key[2])
+    return (held[0] == key[0] and held[1] == key[1]
+            and held[2] is key[2] and held[3] is key[3])
+
+
+@functools.lru_cache(maxsize=4)
+def _emitter_digest(emitter, _emit) -> bytes:
+    """A digest of what a render and its compile read besides the document
+    (issue #3423): the emitter module's text, every `.py` of the revl package
+    with the Python version (`compiler_digest`) and the `-O` level. Without
+    readable sources it is random, so no other process can name it.
+
+    The files are read at first use, once per process (the emitter's text once
+    per `emit` function), so a revl replaced on disk while a process runs is
+    not detected."""
+    try:
+        with open(emitter.__file__, "rb") as handle:
+            text = handle.read()
+    except (AttributeError, OSError, TypeError):
+        text = None
+    if text is None or not has_sources():
+        return os.urandom(32)
+    head = f"{compiler_digest()}\0optimize={sys.flags.optimize}\0"
+    return hashlib.sha256(head.encode() + text).digest()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1418,6 +1445,17 @@ class Session:
     fails at once; a host body that boots one on a worker thread it joins
     lends it the turn (`_lend_turn`). `estop` does not wait."""
 
+    # issue #3417: drive the session on the host's own running loop. True by
+    # default where the page's event loop is always the running one
+    # (`sys.platform == "emscripten"`, Pyodide, no JSPI, no worker thread);
+    # a native host inside its own running loop (a notebook) may set it per
+    # session. When true, `_loop_for_drive` makes an `InlineLoop`: a
+    # selector-less loop that steps the host's running loop aside for as long
+    # as it runs, instead of a loop of its own that `run_until_complete`
+    # would refuse to nest. False keeps the default selector loop and the
+    # refusal under a running loop.
+    inline_loop: bool = sys.platform == "emscripten"
+
     def __init__(self, *, max_text: int | None = None,
                  max_list: int | None = None) -> None:
         # issue #3426: the memory bound a host gives this session — the
@@ -1502,7 +1540,7 @@ class Session:
         # `snapshot` is a persist re-admittable bundle (None when the generation
         # was loaded without sources — an undo to it is then refused, never
         # rehydrated past the gate). See docs/generation-history.md.
-        self._history: list[dict] = []
+        self._history, self._former_realms = [], {}  # #2586: _record_generation
         # the server-side working source an agent edits with `revl_edit`
         # (deltas, not documents — docs/mcp-bridge.md, roadmap item 50). None
         # means "no uncommitted edits": the working source re-derives from
@@ -1943,7 +1981,10 @@ class Session:
             # owner, and the owner reaches back to the session. Made under
             # an empty context, the loop holds no such reference, so a
             # session dropped while loaded can still be collected.
-            self._loop = contextvars.Context().run(asyncio.new_event_loop)
+            # issue #3417: with `inline_loop`, the loop is an `InlineLoop`
+            # that drives itself on the host's running loop instead.
+            make = InlineLoop if self.inline_loop else asyncio.new_event_loop
+            self._loop = contextvars.Context().run(make)
             # a session dropped while still loaded never reaches `_reset`;
             # close its loop when it is collected rather than leave that to
             # the loop's own finalizer and its ResourceWarning (issue #1720)
@@ -2339,11 +2380,7 @@ class Session:
                 f"{summarize_holes(open_holes)}. A hole has a type and no "
                 f"implementation, so it may never enter a running composition; "
                 f"`revl_check` lists them (docs/holes.md)")
-        self._enforce_environment_contract(ir, config)
-        # issue #3484: a host table for a row's component is a value change to
-        # that row (426 §3.1 level 3), typed and recorded in the rows IR, so
-        # what the manifest and the audit report is what runs
-        ir = _configure_rows_from_host(ir, config)
+        ir = self._admit_host_config(ir, config)
         self._enforce_sandbox(ir)
         self._enforce_evidence(ir)
         # item 246, Slice 2: the policy-owned `requires approval` gate. A component
@@ -2420,7 +2457,7 @@ class Session:
         # issue #2690: a fresh load is a fresh unit of work, so the attempt
         # count restarts even though the generation number does not.
         self._load_epoch += 1
-        self._history = []
+        self._history = []  # #4826 research: _former_realms outlives the boot (why at _reset)
         # item 473: a fresh driver has recorded nothing and a fresh session has
         # sealed nothing, so the producer starts at the origin of both
         # populations. Armed here, before activation, because the load's own
@@ -2714,6 +2751,15 @@ class Session:
         if error is not None:
             raise SessionError(str(error).split("\n")[0])
 
+    def _admit_host_config(self, ir: dict, config: dict | None) -> dict:
+        """`ir` with the host's config table checked and folded in. Recovery
+        replaces it: it boots with the table the crashed run booted with."""
+        self._enforce_environment_contract(ir, config)
+        # issue #3484: a host table for a row's component is a value change to
+        # that row (426 §3.1 level 3), typed and recorded in the rows IR, so
+        # what the manifest and the audit report is what runs
+        return _configure_rows_from_host(ir, config)
+
     def _enforce_environment_contract(self, ir: dict, config: dict | None) -> None:
         """Item 350: the `boot` component's environment contract, checked at the
         MCP load seam the same way `revl run --env` checks it at the CLI seam.
@@ -2884,7 +2930,33 @@ class Session:
                              offered=offered)
         return _Rendered(source=self._render_or_refuse(driver, ir), key=key)
 
-    def offer_render(self, ir: dict, source: str, code=None) -> dict:
+    def export_render(self, ir: dict) -> dict | None:
+        """The render this session holds of `ir`, as a JSON-safe bundle another
+        process can hand to its own session's `offer_render` (issue #3423), or
+        None when this session never rendered `ir` or `ir` has no key.
+
+        It carries the module text, the compiled code as base64'd marshal
+        bytes, the hex digests of the document and the emitter (the render
+        cache key's two), and the sha256 the taking generation records.
+
+        Host-only: no MCP tool and no HTTP route reaches this method. The
+        bundle is code, so the host must carry it over a channel nobody else
+        can write to; its digests are not a signature."""
+        key = _RenderCache.key(_backend()[0], ir)
+        held = self._renders.get(key)
+        if held is None:
+            return None
+        source, code, _offered = held
+        return {
+            "source": source,
+            "code": base64.b64encode(marshal.dumps(code)).decode("ascii"),
+            "emitter": key[1].hex(), "document": key[0].hex(),
+            "renderOffered": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+        }
+
+    def offer_render(self, ir: dict, source: str, code=None, *,
+                     emitter: str | None = None,
+                     document: str | None = None) -> dict:
         """Hand this session the text (and code) a host already built for `ir`,
         so the next load or swap of that document skips the render (and, with
         `code`, the compile too) (issue #3597).
@@ -2895,19 +2967,50 @@ class Session:
         Nothing else changes: every admission gate still runs on the load or
         swap that picks it up, and each generation still gets its own module.
         `code`, when None, is `source` compiled here; a source that does not
-        compile is refused and nothing is kept.
+        compile is refused and nothing is kept. `code` may also be the marshal
+        bytes `export_render` carries (decoded from its base64); bytes that do
+        not decode to a code object are refused and nothing is kept.
 
-        The host vouches that `source` is what the py emitter renders for `ir`;
-        the session keys it on the document but does not re-render to check.
+        `emitter` and `document` are the hex digests `export_render` names
+        (issue #3423). One that is given must be this process's own emitter's,
+        or that of `ir`, or the offer is refused before `code` is decoded and
+        nothing is kept. One left None is vouched for by the host, as in an
+        in-process hand-over.
+
+        Host-only: no MCP tool and no HTTP route reaches this method. `code`
+        is executed by the load or swap that picks it up, and marshal is not
+        safe on hostile bytes, so a caller must only offer a render it trusts:
+        whoever can write the bundle can write its digests. The host vouches
+        that `source` is what the py emitter renders for `ir`, and `code` what
+        `source` compiles to. Neither is checked: code of another text is run
+        while the history records `source`.
+
         The generation that runs it records `renderOffered`, the sha256 of
         `source`, in its history entry. Returns that digest and whether `ir`
         had a key (a document that cannot be keyed is not kept)."""
-        if not isinstance(source, str):
-            raise SessionError("offer_render: `source` must be the module text")
-        if code is not None and not isinstance(code, types.CodeType):
-            raise SessionError("offer_render: `code` must be a code object")
+        try:
+            digest = hashlib.sha256(str.encode(source, "utf-8")).hexdigest()
+        except (TypeError, UnicodeEncodeError) as exc:
+            raise SessionError("offer_render: `source` must be the module text "
+                               f"({exc})") from exc
         emit = _backend()[0]
         key = _RenderCache.key(emit, ir)
+        if emitter is not None and emitter != _emitter_digest(
+                emit, getattr(emit, "emit", None)).hex():
+            raise SessionError("offer_render: the render was made by another "
+                               "emitter than this process's own")
+        if document is not None and (key is None or document != key[0].hex()):
+            raise SessionError("offer_render: the render was made of another "
+                               "document than `ir`")
+        if code is not None:
+            if isinstance(code, (bytes, bytearray)):
+                try:
+                    code = marshal.loads(code)
+                except (ValueError, EOFError, TypeError, SystemError) as exc:
+                    raise SessionError("offer_render: `code` is not marshalled "
+                                       f"code ({exc})") from exc
+            if not isinstance(code, types.CodeType):
+                raise SessionError("offer_render: `code` must be a code object")
         if code is None:
             try:
                 code = compile(source, "<revl-run offered>", "exec")
@@ -2915,7 +3018,6 @@ class Session:
                 raise SessionError(
                     f"offer_render: the offered source does not compile "
                     f"({exc})") from exc
-        digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
         self._renders.put(key, source, code, digest)
         return {"renderOffered": digest, "kept": key is not None}
 
@@ -3994,7 +4096,8 @@ class Session:
         from ..errors import RevlError  # noqa: PLC0415
 
         try:
-            check_no_realm_removal(self.ir, target, profile)
+            check_no_realm_removal(self.ir, target, profile, None,
+                                   self._former_realms)
         except RevlError as error:
             message = error.message + (f" ({error.hint})" if error.hint else "")
             raise SessionError(
@@ -4440,6 +4543,12 @@ class Session:
         if offered is not None:
             entry["renderOffered"] = offered
         self._history.append(entry)
+        # issue #2586: each component's realm set as last admitted, kept past
+        # its withdrawal, so a later change cannot add the name back outside
+        # the realms a rule written by realm selected it by. Not bounded by
+        # the retention below: aging out must not reopen the gap.
+        from ..admit_profile import _realm_sets  # noqa: PLC0415 — lazy
+        self._former_realms.update(_realm_sets(self.ir or {}))
         # bounded retention: the oldest generations age out. `undo --to` below
         # the floor is refused (see `undo`) instead of reaching for one gone.
         if len(self._history) > HISTORY_LIMIT:
@@ -4729,7 +4838,8 @@ class Session:
             # refused like any target that no longer admits, before it goes
             # live.
             from ..admit_profile import check_no_realm_removal  # noqa: PLC0415
-            check_no_realm_removal(self.ir, target_ir, profile)
+            check_no_realm_removal(self.ir, target_ir, profile, None,
+                                   self._former_realms)
         except RevlError as error:
             diag = classify(error)
             # nothing ran, so no state was dropped: the lists (`components`
@@ -6470,6 +6580,9 @@ class Session:
         branch._auto_reviewed_sig = {k: dict(v)
                                      for k, v in self._auto_reviewed_sig.items()}
         branch.restore(snap)               # fresh session_id + owner; no approval carry
+        # #4826 research: carry the parent's memory onto the branch, placed AFTER
+        # the restore so the carry does not depend on `_boot` not rebinding it.
+        branch._former_realms = {**self._former_realms, **branch._former_realms}  # the boot refreshed the snapshot's names; branch wins per key
         if self._wal_path:
             # keep the branch's distinct WAL beside the parent's, rather than in
             # the shared per-user state dir, when the parent named an explicit one
@@ -6695,6 +6808,16 @@ class Session:
         # (design 460 §3).
         self._surface_epoch = 0
         self._history = []
+        # #4826 research: the former-realm memory (#2586) does NOT die with the
+        # generation, like the rule-bound review bind and spent budget below.
+        # It belongs to the session, not to one composition: clearing it here
+        # would let `unload`+`load` — an ungated verb pair — forget a name
+        # withdrawn in an earlier committed generation, so the next change
+        # could add that name back outside the realms a realm-scoped rule
+        # selected it by. `_record_generation` refreshes a name's entry on
+        # every admission; only names the running generation no longer holds
+        # are compared against the memory. The reset boundary for this memory
+        # moves from `unload` to a fresh `Session` (process restart).
         # item 246: the class map, the outstanding-ticket table, and the approval
         # ledger are session-scoped — a new session starts with none, so a token
         # minted in one session can never be replayed in a later one over the same

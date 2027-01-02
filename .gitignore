@@ -95,3 +95,6 @@ site/census-artifact/
 # them into a checkout with:
 #   python3 tools/publish_research.py --write
 site/research/
+
+# bench/compilers.rvl scratch: built workers, outputs, results (docs/bench-compilers.md)
+/build/bench-compilers/

@@ -154,7 +154,7 @@ private static final java.util.List<String> revlSecretValues = new java.util.Arr
 //
 // The match in revlRedactText is EXACT, and the text it runs over has already
 // been RENDERED. A value that holds a quote, a backslash or a newline comes
-// back ESCAPED from every encoder this tier has: `PlacementRunner.render`
+// back ESCAPED from every encoder this tier has: `SeamCodec.render`
 // routes a container through `Json.write`, whose `esc` rewrites exactly those
 // characters before any `revlRedactText` sees the line, and the seam wire
 // escapes the same way. The raw bytes then match nothing, so a `Secret[Str]`
@@ -163,7 +163,7 @@ private static final java.util.List<String> revlSecretValues = new java.util.Arr
 // quote was scrubbed everywhere. Registering the encoder's body closes that:
 // two faces of one value, longest first like every other needle.
 //
-// The escape set is kept in step with `PlacementRunner.Json.esc` BY HAND,
+// The escape set is kept in step with `Estop.Json.esc` BY HAND,
 // because that encoder lives in the runner and this block is emitted into the
 // program, which cannot reach it. Same two faces the py tier's
 // `confidential._renderings` registers (raw + json body); the py tier's third
@@ -10639,6 +10639,40 @@ def _refuse_fault_tests(ir) -> None:
         f"module that is not emitted for this tier."
     )
 
+
+def _refuse_skip_tests(ir) -> None:
+    """issue #3449 fail-closed guard (PR #4241 review): a test carrying the
+    `skip` modifier on a tier whose emitter does not implement it is REFUSED
+    by name, never emitted with the modifier dropped. A dropped skip runs the
+    body and counts it as passed, which docs/design/dx/1-test-and-assert.md
+    #3449 forbids ("a skipped unit is never counted as passed on any tier").
+    The py tier implements the modifier (backends/python/emit.py
+    `_emit_tests`); the doc-specified java mechanism (JUnit
+    `Assumptions.assumeFalse` plus the skipped count parsed from the JUnit
+    summary) is the cross-tier port follow-up. Until that lands this tier
+    refuses, naming the tier, the test and the reason, so the gate reports
+    TIER_REFUSED and no runner can silently execute a skipped body. The
+    message deliberately avoids the `lifecycle test` / `not lowerable`
+    wording `src/revl/test.py::_lifecycle_refusal` sniffs for: a skip refusal
+    is a hard failure on this tier, never a downgraded skip verdict."""
+    carrying = [
+        (test.get("name"), (test.get("skip") or {}).get("reason"))
+        for test in (ir or {}).get("tests") or []
+        if test.get("skip")
+    ]
+    if not carrying:
+        return
+    named = ", ".join(
+        f"test {name!r} (reason: {reason!r})" for name, reason in carrying)
+    raise EmitError(
+        f"`skip` on {named}: the java tier does not implement the skip "
+        f"modifier yet, so it refuses the document rather than run a skipped "
+        f"test's body and count it as passed "
+        f"(docs/design/dx/1-test-and-assert.md #3449). Run it on the py tier, "
+        f"or drop the `skip` modifier for this tier."
+    )
+
+
 def _refuse_lifecycle_tests(tests: list) -> None:
     """`lifecycle test` blocks (syntax-2.0 §7.1) on the pre-v3 dialects.
 
@@ -10827,6 +10861,7 @@ def emit(ir: dict, package_name: str = "revl", record: bool = False) -> str:
     _refuse_validated_emissions(ir)
 
     _refuse_fault_tests(ir)
+    _refuse_skip_tests(ir)
 
     global _RECORD_MODE, _JOURNAL_SINK, _LIFECYCLE_MODE, _V3_DECLARED_TYPES, _SECRET_MODE
     global _JOURNAL_MODE

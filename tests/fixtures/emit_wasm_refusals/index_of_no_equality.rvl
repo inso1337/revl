@@ -1,0 +1,4 @@
+// `indexOf` over a List whose element this tier cannot compare. Only Str (by
+// bytes) and Int/Int32/Bool (by the slot's i64 pattern) have an equality here;
+// the reference refuses any other element by name, and the port names the call.
+fn where_is(xs: List[Float], x: Float) -> Int { return xs.indexOf(x) }

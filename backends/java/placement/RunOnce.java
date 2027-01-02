@@ -9,7 +9,7 @@
 // (backends/rust/placement_runner/src/main.rs) and the py driver's
 // registry.size==0 / reflect.store=={} teardown check (src/revl/run.py).
 //
-// It shares PlacementRunner's JSON parser (PlacementRunner.Json) — compile the
+// It shares the runners' JSON parser (Estop.Json) — compile the
 // two together — and carries no composition-specific knowledge: the emitted
 // revl.Components (backends/java/emit.py) supplies the Plugin classes and the
 // service interfaces, looked up reflectively from the spec.
@@ -95,6 +95,25 @@ public final class RunOnce {
         return b.toString();
     }
 
+    /** Whether an activation stopped on a requirement nothing provides yet,
+     *  rather than on its own body (issue #4128). cordis4j has no PENDING state:
+     *  it throws from the `ctx.get` an emitted `apply` reads each requirement
+     *  with. That is the only `ctx.get` an `apply` calls directly, so the throw
+     *  site tells the two apart, for a spawned component as for a loaded one. */
+    static boolean isUnmetRequirement(RuntimeException fault) {
+        StackTraceElement[] at = fault.getStackTrace();
+        return fault instanceof io.cordis4j.core.CordisException
+                && at.length > 1
+                && at[0].getClassName().equals(Context.class.getName())
+                && at[0].getMethodName().equals("get")
+                && at[1].getMethodName().equals("apply");
+    }
+
+    /** Component names are identifiers, so they need no JSON escaping. */
+    static String jsonNames(List<String> names) {
+        return names.isEmpty() ? "[]" : "[\"" + String.join("\", \"", names) + "\"]";
+    }
+
     // The first line of stdin, read a byte at a time (issue #1621).
     private static String readProofToken() throws java.io.IOException {
         StringBuilder token = new StringBuilder();
@@ -107,7 +126,7 @@ public final class RunOnce {
 
     @SuppressWarnings("unchecked")
     public static void main(String[] argv) throws Exception {
-        Map<String, Object> spec = (Map<String, Object>) PlacementRunner.Json.parse(Files.readString(Path.of(argv[0])));
+        Map<String, Object> spec = (Map<String, Object>) Estop.Json.parse(Files.readString(Path.of(argv[0])));
         name = (String) spec.getOrDefault("name", "run");
         // issue #1621: the `--once` runner hands this process a per-run token as
         // the first line of stdin, and the four proof lines (UP, NO-RESIDUE,
@@ -129,6 +148,8 @@ public final class RunOnce {
         List<String> order = new ArrayList<>();
         List<Disposable> fibers = new ArrayList<>();
         List<String> faulted = new ArrayList<>();
+        List<String> failed = new ArrayList<>();  // faulted by their own body
+        List<String> pending = new ArrayList<>(); // faulted on an unmet requirement
         for (Object comp : components) {
             String cname = (String) comp;
             Class<?> cls = Class.forName(container + "$" + cname + "Plugin");
@@ -150,6 +171,7 @@ public final class RunOnce {
                 disposable = plugin.apply(ctx);
             } catch (RuntimeException activationFault) {
                 faulted.add(cname);
+                (isUnmetRequirement(activationFault) ? pending : failed).add(cname);
                 log("load", cname, "load error: " + activationFault.getMessage());
                 continue;
             }
@@ -181,6 +203,12 @@ public final class RunOnce {
             log("provide", label(p), "live [" + simple(iface) + "]");
         }
 
+        // issue #4128: the `--once` driver fails the run on a component that
+        // FAILED and names the ones PENDING behind it, so it is told which.
+        if (Boolean.TRUE.equals(spec.get("proofOnStdin"))) {
+            System.out.println("[" + proofName + "] COMPONENTS {\"failed\": "
+                    + jsonNames(failed) + ", \"pending\": " + jsonNames(pending) + "}");
+        }
         System.out.println("[" + proofName + "] UP");
         System.out.flush();
 

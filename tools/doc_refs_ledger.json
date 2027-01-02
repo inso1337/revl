@@ -5612,6 +5612,30 @@
       "reason": "unresolved as written: shorthand, sibling-relative or moved file; triaged for repair (issue #2844)"
     },
     {
+      "path": "src/revl/__main__.py",
+      "line": 1331,
+      "kind": "stale",
+      "reason": "line past end of file: anchor shifted or file shortened; triaged for repair (issue #2844)"
+    },
+    {
+      "path": "src/revl/__main__.py",
+      "line": 1378,
+      "kind": "stale",
+      "reason": "line past end of file: anchor shifted or file shortened; triaged for repair (issue #2844)"
+    },
+    {
+      "path": "src/revl/__main__.py",
+      "line": 1481,
+      "kind": "stale",
+      "reason": "line past end of file: anchor shifted or file shortened; triaged for repair (issue #2844)"
+    },
+    {
+      "path": "src/revl/__main__.py",
+      "line": 1551,
+      "kind": "stale",
+      "reason": "line past end of file: anchor shifted or file shortened; triaged for repair (issue #2844)"
+    },
+    {
       "path": "starve.rvl",
       "line": 7,
       "kind": "missing",

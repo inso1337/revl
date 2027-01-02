@@ -1,0 +1,12 @@
+// The same literal text in two sibling blocks, handed to two records (issue #3144).
+type Bind = { name: Str, ty: Str }
+type Param = { name: Str, ty: Str }
+fn sibling(flag: Bool, bs: List[Bind], ps: List[Param]) -> Int {
+  if (flag) {
+    let p = { name: "b", ty: "Int" }
+    return bs.push(p).length()
+  } else {
+    let p = { name: "b", ty: "Int" }
+    return ps.push(p).length() + 10
+  }
+}

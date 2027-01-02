@@ -1,0 +1,49 @@
+// Types with no representation on the wasm tier, at each place the reference
+// checks one ("is not lowerable"): a parameter, a result, a `match` result, a
+// list element, a record field value (literal and update) and a cell payload.
+// `Any`, a Map and a function type do not lower. The first five functions are
+// the shape an ordinary program reaches: `Ok(..)`/`Err(..)` bound to an
+// annotated local gives the local the constructor's own type
+// (`Result[Any, Any]`), which is harmless until a site checks it. The port
+// names each one.
+type Outcome = { q: Result[Int, Str], n: Int }
+type Hook = { run: (Int) -> Int, n: Int }
+
+fn assigned_match(o: Opt[Int]) -> Int {
+  var r: Result[Int, Str] = Ok(1)
+  r = match o { Some(v) => Ok(v), None => Err("none") }
+  return 1
+}
+
+fn listed(a: Int) -> Int {
+  let r: Result[Int, Str] = Ok(a)
+  let xs = [r]
+  return xs.length()
+}
+
+fn field_value(a: Int) -> Int {
+  let r: Result[Int, Str] = Ok(a)
+  let x = { q: r, n: 1 }
+  return x.n
+}
+
+fn updated_field(x: Outcome) -> Outcome {
+  let r: Result[Int, Str] = Err("e")
+  return { x | q = r }
+}
+
+fn payload(a: Int) -> Int {
+  let r: Result[Int, Str] = Ok(a)
+  let s = Some(r)
+  return 1
+}
+
+fn any_param(x: Any) -> Int { return 1 }
+
+fn any_result(x: Int) -> Opt[Any] { return None }
+
+fn map_element(xs: List[Map[Str, Int]]) -> Int { return 1 }
+
+fn fn_field(h: Hook) -> Int { return h.n }
+
+fn fn_param(step: (Int) -> Int, n: Int) -> Int { return n }

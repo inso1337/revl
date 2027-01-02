@@ -173,7 +173,17 @@ Participation levels differ, and the docs are honest about it:
 
 Every bridge marshals values to the same JSON so any pair of backends interop:
 - scalars: `Int`/`Float` to number, `Bool` to bool, `Str` to string, `Unit` to null;
-- `List[T]` to array; records and `Map[K, V]` to a JSON object `{field/key: value}`;
+- a whole `Float` is written with its point, `3.0`: a receiver that goes by the
+  JSON text would read `3` as an `Int`. The exception is ts under an erased type
+  (`Any`, `Value`, no declared return): its `Float` and `Int32` are both a JS
+  number there, so a whole `Float` is written `3`;
+- a `Float` that is not finite is one of the bare words `NaN`, `Infinity` and
+  `-Infinity`, and negative zero is `-0.0`. py and ts write and read these
+  words. They are not JSON, and a tier with a strict JSON reader (java) refuses them;
+- `Bytes` has no wire form yet. ts refuses a `Bytes` value in either direction
+  by an error that names the parameter (issue #4207);
+- `List[T]` to array; records and `Map[K, V]` to a JSON object `{field/key: value}`.
+  An object key is text, so an `Int` key is written as its digits;
 - `Opt[T]`: the bare value for `Some(x)`, `null` for `None` (never tagged). A
   tier whose own `None` is not `null` maps it at decode by the declared type:
   ts reads a declared `Opt[T]`'s `null` as `undefined`, the tier's `None`, in
@@ -186,7 +196,13 @@ Every bridge marshals values to the same JSON so any pair of backends interop:
   `$kind` field). `$kind` names a declared case and nothing else: a receiving
   bridge resolves it against that backend's case constructors and refuses any
   name that is not one, so a malformed tag is a wire error rather than an
-  arbitrary lookup in the emitting program's namespace.
+  arbitrary lookup in the emitting program's namespace. The form
+  is the same for an argument and for a return value. ts, whose native variant
+  is a `{ kind, value }` object, encodes both by their declared type, so a
+  record with fields of those names is not taken for one (issues #4200, #4208).
+  Where the type is erased (`Any`, `Value`, no declared return), ts knows a
+  variant by the name of a declared case, and refuses a value that a declared
+  record type could also describe.
 
 An `Int` is a JSON number written with all of its digits, so a 64-bit value
 past 2^53 crosses exact: a receiver must not round it through a double. The
@@ -196,10 +212,33 @@ the conductor puts each served and proxied method's parameter and return types,
 plus the document's type table, in the node process's spec
 (`placement.seam_typing`). The node bridge decodes every argument, reply and
 probe literal by them (`bridge.ts` `decodeAs`), including list elements, record
-fields and variant payloads. It parses the wire keeping large integers exact
-and writes them with `JSON.rawJSON` (issue #1566). Before that, an `Int`
-reached a ts method as a JS `number` and failed with `Cannot mix BigInt and
-other types`.
+fields and variant payloads, and encodes by them on the way out (`encodeAs`). It
+parses the wire keeping large integers exact and writes them with all their
+digits (issue #1566). Before that, an `Int` reached a ts method as a JS `number`
+and failed with `Cannot mix BigInt and other types`.
+
+A value that does not fit its declared type is refused on ts, when it is sent
+and when it is received. Coding errors name the parameter (or the reply), the
+declared names on the way to the value and the expected type, not the data:
+``argument 0 of store.put (`row`): owner: expected Acc``.
+
+A py process reads an argument, a reply and everything inside them by the same
+declared types, which it takes from the document it compiles itself
+(`bridge.py` `decode_as`, issues #4237 and #4238). A `Map` whose keys are `Int`,
+`Int32`, `Float` or `Bool` gets keys of that type, a declared `Float` is a float
+when the sender wrote no decimal point (go writes `3` and `-0`), and a whole
+number written with one is an `Int` where that is declared. The decoder converts
+and does not check: a value that does not fit its declared type stays as JSON
+gives it. Only a tag is refused, when it names no declared case or its payload
+does not match the case. The error names the expected cases and the place, not
+what was received.
+
+A message is one line of UTF-8, and its size is not limited by the pipes and
+sockets that carry it. A ts consumer reads a reply of up to 64 MB; a longer one
+fails with ``the reply of store.get is over 64 MB`` (issue #4247). It dials again
+while the provider is still coming up, and never once the request has started to
+go out: a connection that ends then fails the call with `the provider was lost
+during the call, which may have run` and the reason (issue #4259).
 
 The shape is self-describing: the case name travels in `$kind`, so a consumer
 rebuilds the native ADT (map `$kind` to the case constructor) without needing

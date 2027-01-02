@@ -1,0 +1,8 @@
+// EFFECT_ANNOTATION (issue #3439): the type written on an acquisition binding
+// names a family other than the one the acquisition makes. `Map.new()` makes a
+// host map, so `: Str` is refused, with a sentence naming `Map`.
+service Counter { fn value() -> Int }
+component Worker provides counter: Counter {
+  let m: Str = effect Map.new() undo m.drop()
+  provide counter { fn value() -> Int { return 0 } }
+}

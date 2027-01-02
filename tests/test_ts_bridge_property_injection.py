@@ -71,7 +71,7 @@ const attempt = (name, fn) => { try { out[name] = { ok: true, value: fn() }; }
 const plain = (x) => Object.getPrototypeOf(x) === Object.prototype;
 
 attempt("decodeValue", () => {
-  const r = m.decodeValue(JSON.parse('{"__proto__": {"isAdmin": true, "toString": "pwned"}}'));
+  const r = m.decodeAs(JSON.parse('{"__proto__": {"isAdmin": true, "toString": "pwned"}}'), null);
   return {
     protoIsPlain: plain(r),
     protoKeys: Object.keys(Object.getPrototypeOf(r)),
@@ -94,27 +94,27 @@ attempt("decodeAs", () => {
 });
 
 attempt("encodeValue", () => {
-  const r = m.encodeValue(JSON.parse('{"__proto__": {"boom": 1}, "k": 2}'));
+  const r = m.parseWire(m.encodeAs(JSON.parse('{"__proto__": {"boom": 1}, "k": 2}'), null));
   return { protoIsPlain: plain(r), boom: r.boom === undefined ? null : r.boom };
 });
 
 attempt("scalarProto", () => {
-  const r = m.decodeValue(JSON.parse('{"__proto__": "not-an-object", "z": 1}'));
+  const r = m.decodeAs(JSON.parse('{"__proto__": "not-an-object", "z": 1}'), null);
   return { protoIsPlain: plain(r), z: r.z };
 });
 
 attempt("nested", () => {
-  const r = m.decodeValue({ x: [1, 2], y: { z: "w" } });
+  const r = m.decodeAs({ x: [1, 2], y: { z: "w" } }, null);
   return { json: JSON.stringify(r) };
 });
 
 attempt("variant", () => {
-  const r = m.decodeValue({ "$kind": "Ok", "$value": 7 });
+  const r = m.decodeAs({ "$kind": "Ok", "$value": 7 }, null);
   return { kind: r.kind, value: r.value };
 });
 
 attempt("roundTrip", () => {
-  return { json: JSON.stringify(m.decodeValue(m.encodeValue({ a: 1, b: [2, 3] }))) };
+  return { json: JSON.stringify(m.decodeAs(m.parseWire(m.encodeAs({ a: 1, b: [2, 3] }, null)), null)) };
 });
 
 process.stdout.write("__PROBE__" + JSON.stringify(out) + "\n");

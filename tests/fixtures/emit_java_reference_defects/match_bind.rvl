@@ -1,0 +1,6 @@
+// Issue #4141. A `match` bind that spells the arrow's parameter. The arm reads
+// the bind, not the parameter: `picked(5, Some(7))` is 7.
+fn picked(a: Int, o: Opt[Int]) -> Int {
+  let pick = (v: Int) => match o { Some(v) => v, None => 0 }
+  return pick(a)
+}

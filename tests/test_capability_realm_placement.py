@@ -345,3 +345,191 @@ def test_placement_without_capabilities_or_realms_is_unaffected(tmp_path, monkey
     # the specs carry no capability/realm residue (the feature added no keys)
     for spec in (p.spec for p in procs.values()):
         assert "capabilities" not in spec and "realm" not in spec
+
+
+# ---------------------------------------------------------------------------
+# 4. general placement constraints (memory_mib, outbound_network) against a
+#    target's declared capacity, checked at plan time
+# ---------------------------------------------------------------------------
+
+_ALL = ["Vault", "TenantAStore", "TenantAApp", "TenantBStore", "TenantBApp"]
+
+
+def _one_process(constraints=None, target="edge", targets=None, **extra) -> dict:
+    entry = {"components": list(_ALL), **extra}
+    if target is not None:
+        entry["target"] = target
+    if constraints is not None:
+        entry["constraints"] = constraints
+    out = {"processes": {"worker": entry}}
+    if targets is not None:
+        out["targets"] = targets
+    return out
+
+
+def test_memory_within_the_target_capacity_is_admitted(ir):
+    placement = _one_process({"memory_mib": 2048},
+                             targets={"edge": {"memory_mib": 4096}})
+    assert _placement.placement_constraint_diagnostic(placement, ir) is None
+
+
+def test_memory_beyond_the_target_capacity_is_refused_naming_both(ir):
+    placement = _one_process({"memory_mib": 8192},
+                             targets={"edge": {"memory_mib": 4096}})
+    problem = _placement.placement_constraint_diagnostic(placement, ir)
+    assert problem is not None
+    assert "'worker'" in problem and "'edge'" in problem
+    assert "memory_mib" in problem and "8192" in problem and "4096" in problem
+
+
+def test_memory_against_a_target_that_reports_none_is_refused(ir):
+    # a constraint the target cannot report is refused, not assumed met
+    placement = _one_process({"memory_mib": 512}, targets={"edge": {}})
+    problem = _placement.placement_constraint_diagnostic(placement, ir)
+    assert problem is not None and "'edge'" in problem and "memory_mib" in problem
+
+
+def test_memory_without_any_target_is_refused(ir):
+    placement = _one_process({"memory_mib": 512}, target=None)
+    problem = _placement.placement_constraint_diagnostic(placement, ir)
+    assert problem is not None and "'worker'" in problem and "target" in problem
+
+
+def test_unknown_target_and_unknown_constraint_word_are_refused(ir):
+    unknown_target = _one_process({"memory_mib": 1}, target="nowhere",
+                                  targets={"edge": {"memory_mib": 4}})
+    problem = _placement.placement_constraint_diagnostic(unknown_target, ir)
+    assert problem is not None and "'nowhere'" in problem
+    typo = _one_process({"memroy_mib": 1}, targets={"edge": {"memory_mib": 4}})
+    problem = _placement.placement_constraint_diagnostic(typo, ir)
+    assert problem is not None and "memroy_mib" in problem
+    bad_capacity = _one_process({"memory_mib": 1},
+                                targets={"edge": {"memory_mib": 4, "gpus": 1}})
+    problem = _placement.placement_constraint_diagnostic(bad_capacity, ir)
+    assert problem is not None and "gpus" in problem
+
+
+@pytest.mark.parametrize("value", [0, -1, "4096", True, 1.5])
+def test_memory_must_be_a_positive_integer(ir, value):
+    placement = _one_process({"memory_mib": value},
+                             targets={"edge": {"memory_mib": 4096}})
+    problem = _placement.placement_constraint_diagnostic(placement, ir)
+    assert problem is not None and "memory_mib" in problem
+    capacity = _one_process({"memory_mib": 1}, targets={"edge": {"memory_mib": value}})
+    assert _placement.placement_constraint_diagnostic(capacity, ir) is not None
+
+
+def test_outbound_network_forbidden_with_no_network_is_admitted(ir):
+    placement = _one_process({"outbound_network": "forbidden"}, target=None)
+    assert _placement.placement_constraint_diagnostic(placement, ir) is None
+
+
+def test_outbound_network_forbidden_on_a_net_capability_is_refused(ir):
+    # a component placed there needs the network-bearing capability `net`
+    placement = _one_process({"outbound_network": "forbidden"}, target=None,
+                             capabilities=["net"])
+    placement["capabilities"] = {"Vault": ["net"]}
+    problem = _placement.placement_constraint_diagnostic(placement, ir)
+    assert problem is not None
+    assert "'worker'" in problem and "outbound_network" in problem and "net" in problem
+
+
+@pytest.mark.parametrize("extra", [
+    {"capabilities": ["net"]},
+    {"sandbox": {"isolation": "container", "net": "all"}},
+    {"address": {"host": "10.0.0.1", "port": 9000}},
+])
+def test_outbound_network_forbidden_on_each_network_bearing_surface(ir, extra):
+    placement = _one_process({"outbound_network": "forbidden"}, target=None, **extra)
+    problem = _placement.placement_constraint_diagnostic(placement, ir)
+    assert problem is not None and "outbound_network" in problem
+
+
+def test_outbound_network_forbidden_on_a_network_seam_consumer_is_refused(ir):
+    # a consumer of a key served at a network address dials out
+    comps = {c["name"]: c for c in ir["components"]}
+    consumer = next(n for n, c in comps.items() if c.get("requires")
+                    and any(k in (p.get("provides") or {}) for k in c["requires"]
+                            for m, p in comps.items() if m != n))
+    key = next(k for k in comps[consumer]["requires"]
+               if any(k in (p.get("provides") or {}) for m, p in comps.items()
+                      if m != consumer))
+    provider = next(m for m, p in comps.items() if key in (p.get("provides") or {}))
+    rest = [n for n in _ALL if n not in (consumer, provider)]
+    placement = {"processes": {
+        "far": {"components": [provider], "address": {"host": "10.0.0.2", "port": 1}},
+        "near": {"components": [consumer] + rest,
+                 "constraints": {"outbound_network": "forbidden"}},
+    }}
+    problem = _placement.placement_constraint_diagnostic(placement, ir)
+    assert problem is not None and "'near'" in problem and "'far'" in problem
+
+
+def test_outbound_network_accepts_only_its_words(ir):
+    ok = _one_process({"outbound_network": "allowed"}, target=None, capabilities=["net"])
+    assert _placement.placement_constraint_diagnostic(ok, ir) is None
+    bad = _one_process({"outbound_network": "none"}, target=None)
+    problem = _placement.placement_constraint_diagnostic(bad, ir)
+    assert problem is not None and "'none'" in problem
+
+
+def test_a_placement_with_no_constraints_is_unaffected(ir):
+    placement = {"processes": {"a": {"components": list(_ALL)}}}
+    assert _placement.placement_constraint_diagnostic(placement, ir) is None
+
+
+_MEMORY_OVER = """
+[targets.edge]
+memory_mib = 4096
+
+[processes.a]
+components = ["TenantAStore", "TenantAApp", "Vault"]
+target = "edge"
+
+[processes.a.constraints]
+memory_mib = 8192
+
+[processes.b]
+components = ["TenantBStore", "TenantBApp"]
+"""
+
+
+def test_conductor_refuses_memory_over_capacity_at_plan_time(tmp_path, monkeypatch, capsys):
+    rc, procs = _run(tmp_path, monkeypatch, _MEMORY_OVER)
+    assert rc != 0
+    err = capsys.readouterr().err
+    assert "'a'" in err and "'edge'" in err and "memory_mib" in err
+    assert procs == {}  # refused before anything spawned
+
+
+def test_conductor_admits_memory_within_capacity(tmp_path, monkeypatch):
+    rc, procs = _run(tmp_path, monkeypatch,
+                     _MEMORY_OVER.replace("memory_mib = 8192", "memory_mib = 1024"))
+    assert rc == 0, rc
+    assert set(procs) == {"a", "b"}
+    for spec in (p.spec for p in procs.values()):
+        assert "constraints" not in spec and "target" not in spec
+
+
+_NET_FORBIDDEN = """
+[capabilities]
+Vault = ["net"]
+
+[processes.a]
+components = ["TenantAStore", "TenantAApp", "Vault"]
+capabilities = ["net"]
+
+[processes.a.constraints]
+outbound_network = "forbidden"
+
+[processes.b]
+components = ["TenantBStore", "TenantBApp"]
+"""
+
+
+def test_conductor_refuses_outbound_network_forbidden_with_net(tmp_path, monkeypatch, capsys):
+    rc, procs = _run(tmp_path, monkeypatch, _NET_FORBIDDEN)
+    assert rc != 0
+    err = capsys.readouterr().err
+    assert "'a'" in err and "outbound_network" in err
+    assert procs == {}

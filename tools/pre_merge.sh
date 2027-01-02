@@ -517,6 +517,12 @@ gemit java "backend-java (emit goldens)" backends/java/test_emit_java.py
 # drifted or broke, and `skip_on 3` turns that into a SKIPPED line here.
 step "goldens      (drift, all targets)" skip_on 3 "$PYTHON" tools/regen_goldens.py --check --strict
 
+# Host-line ratchet (docs/host-ratchet.md): host-language lines only go down
+# against the merge base with origin/main. It is a revl program run under
+# `revl test`, always run, whatever the selection: every change can add host
+# lines.
+step "host-line ratchet" "$PYTHON" -m revl test tools/host_ratchet.rvl
+
 # 4. Generated-artifact gates (pure Python, always run): the README conformance
 #    matrix must match a fresh generation, the same contract the frontend CI job
 #    enforces. The playground wheel is not committed (pages.yml builds it into

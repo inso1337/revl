@@ -1,0 +1,9 @@
+// The program of issue #4208: a {kind, value} record from a ts provider was sent
+// as a variant.
+//=py,ts,rust,go ops.go(3) => Pro
+type Tag = { kind: Str, value: Int }
+fn show(t: Tag) -> Str { return t.kind }
+service S { fn f(a: Int) -> Tag }
+service Ops { fn go(k: Int) -> Str }
+component P provides s: S { provide s { fn f(a) { return { kind: "Pro", value: a } } } }
+component C requires s: S provides ops: Ops { provide ops { fn go(k) { return show(s.f(k)) } } }

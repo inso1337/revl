@@ -1,9 +1,10 @@
 """The self-hosted lexer (selfhost/lexer.rvl, syntax-2.0 §11): compiled by
 revl, emitted through the python backend, executed, and cross-checked
-token-for-token against the reference lexer (src/revl/lexer.py) over the
-real example corpus — including its own source (self-application)."""
+token-for-token against the reference lexer (src/revl/lexer.py) over every
+tracked `.rvl` file in the tree, including its own source (self-application)."""
 
 import importlib.util
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -14,18 +15,31 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from revl import compile_files  # noqa: E402
+from revl.errors import RevlError  # noqa: E402
 from revl.lexer import lex as reference_lex  # noqa: E402
 
-CORPUS = [
-    "examples/migrator.rvl",
-    "examples/pulse.rvl",
-    "examples/user_cache.rvl",
-    "examples/beacon.rvl",
-    "examples/tenants.rvl",
-    "backends/rust/scenarios/probe.rvl",
-    "tests/fixtures/triple_string.rvl",  # item 87: triple-quoted `"""` forms
-    "selfhost/lexer.rvl",  # the money shot: the lexer lexes itself
-]
+def _tracked_rvl() -> list[str]:
+    """Every tracked `.rvl` file (selfhost, stdlib, tests, examples, bench,
+    backends, ...): the differential corpus is the whole tree, not a sample,
+    so a lexer form only one file uses still has an oracle."""
+    out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "*.rvl"],
+                         capture_output=True, text=True, check=True).stdout
+    return sorted(f for f in out.split("\0") if f)
+
+
+CORPUS = _tracked_rvl()
+
+# Known divergences, each pinned to its exact shape so a change in either lexer
+# fails here instead of passing silently. Key: path; value: (issue, the error
+# token text the self-host lexer gives where the reference lexes on).
+PINNED = {
+    # The reference lexes an Int literal past the 64-bit range and refuses it in
+    # the checker (`_reject_int_literal_range`); the self-host refuses it in the
+    # lexer (`radix_value`), because its checker and parser hold the literal as
+    # an Int. Both refuse the program; only the stage differs.
+    "examples/rejections/t20_int_literal_range.rvl":
+        ("#4071", "int literal out of 64-bit range"),
+}
 
 
 def _exec_emitted(tag: str) -> dict:
@@ -83,7 +97,9 @@ def _canon_reference(tokens):
                 ("t:" if k == "text" else "v:") + _esc(s) for k, s in t.value)
             out.append(("template", parts, t.line))
         elif t.kind == "hostbody":
-            pytest.skip("corpus file contains a host body (not yet lexed)")
+            # `selfhost/lexer.rvl` encodes `<backend>{<verbatim body>`
+            backend, body = t.value
+            out.append(("hostbody", backend + "{" + body, t.line))
         else:
             out.append((t.kind, str(t.value), t.line))
     return out
@@ -100,12 +116,30 @@ def lex_src():
     return _emitted_lex_src()
 
 
+def test_corpus_is_the_whole_tree():
+    assert "selfhost/lexer.rvl" in CORPUS  # the lexer lexes itself
+    assert len(CORPUS) > 1000, len(CORPUS)
+    assert set(PINNED) <= set(CORPUS)
+
+
 @pytest.mark.parametrize("rel", CORPUS)
 def test_selfhosted_lexer_matches_reference(lex_src, rel):
     source = (ROOT / rel).read_text(encoding="utf-8")
-    want = _canon_reference(reference_lex(source, rel))
     got = _canon_emitted(lex_src(source))
-    assert "error" not in {k for k, _, _ in got}, [t for t in got if t[0] == "error"]
+    errors = [t for t in got if t[0] == "error"]
+    try:
+        reference = reference_lex(source, rel)
+    except RevlError:
+        # the reference refuses the file: the self-host lexer must refuse it too
+        assert errors, "reference lexer refuses this file, self-host lexer accepts it"
+        return
+    want = _canon_reference(reference)
+    if rel in PINNED:
+        issue, text = PINNED[rel]
+        assert [t[1] for t in errors] == [text], (issue, errors)
+        assert got != want, f"{rel} now matches the reference: drop its PINNED entry ({issue})"
+        return
+    assert not errors, errors
     assert got == want
 
 
@@ -260,3 +294,37 @@ def test_selfhosted_lexer_loop_control_match_reference(lex_src, src):
     got = _canon_emitted(lex_src(src))
     assert "error" not in {k for k, _, _ in got}, got
     assert got == _canon_reference(reference_lex(src, "loop_control_case.rvl"))
+
+
+# Host-body trivia (`_HOST_TRIVIA`): a `}` inside a host string, char literal or
+# block comment must not close the body, per backend family. The tree exercised
+# only one of these (a rust `'"'` char literal in selfhost/emit_py.rvl, which
+# closed the body early on the `"` path alone); each form gets a case here.
+HOSTBODY_CASES = [
+    '@rs { let q = \'"\'; x("}") }\nfn f() {}',          # char literal holding `"`
+    "@rs { let c = '}'; }\nfn f() {}",                   # char literal holding `}`
+    "@rs { fn f<'a>(x: &'a str) { } }\nfn g() {}",       # lifetimes are not literals
+    "@go { /* } */ x := `}` }\nfn f() {}",               # block comment, raw string
+    "@java { char c = '\\''; String s = \"}\"; }\nfn f() {}",
+    "@ts { const s = '}' + `}`; /* { */ }\nfn f() {}",    # ts `'` is a string
+    "@py { s = '}'; t = \"\"\"\n}\n\"\"\" }\nfn f() {}",  # triple quotes span lines
+    "@py { u = '''{''' }\nfn f() {}",
+    "@wasm { (; } ;) (i32.const 1) }\nfn f() {}",       # wasm block comment
+    "@unknown { /* } */ }\nfn f() {}",                  # unknown backend: C family
+    "@rs { x(\"}\n) }\nfn f() {}",                     # a `"` string ends at a newline
+    "@ts { // }\n}\nfn f() {}",                         # host line comments are NOT trivia
+]
+
+
+@pytest.mark.parametrize("src", HOSTBODY_CASES)
+def test_selfhosted_lexer_host_body_trivia_match_reference(lex_src, src):
+    got = _canon_emitted(lex_src(src))
+    assert "error" not in {k for k, _, _ in got}, got
+    assert got == _canon_reference(reference_lex(src, "hostbody_case.rvl"))
+
+
+def test_selfhosted_lexer_refuses_an_unterminated_host_body(lex_src):
+    src = "@ts { const s = \"x }\n"  # the reference: unterminated @ts host body
+    with pytest.raises(RevlError):
+        reference_lex(src, "hostbody_case.rvl")
+    assert "error" in {t[0] for t in _canon_emitted(lex_src(src))}

@@ -59,6 +59,7 @@ from pathlib import Path
 from . import _childproc
 from . import placement as _placement
 from ._once_proof import SPEC_FLAG, OnceProof
+from ._run_outcome import child_exit_code
 from ._paths import stdlib_root
 from .errors import RevlError
 
@@ -238,4 +239,9 @@ def run_ts(ir: dict, config: dict, files, once: bool = False,
         print("error: the ts composition left residue after teardown",
               file=sys.stderr)
         return 1
-    return 0
+    if proof.components is None:
+        print("error: the ts composition did not report its component states",
+              file=sys.stderr)
+        return 1
+    return child_exit_code(ir, proof.components["failed"],
+                           proof.components["pending"], proof_out)

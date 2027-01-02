@@ -122,7 +122,8 @@ def checkout(tmp_path):
            if not k.startswith("GIT_") and k not in ("VIRTUAL_ENV", "PYTHONPATH",
                                                      "REVL_HOOK_PYTHON",
                                                      "REVL_HOOK_CORE_TESTS",
-                                                     "REVL_HOOK_FULL_BUDGET")}
+                                                     "REVL_HOOK_FULL_BUDGET",
+                                                     "REVL_HOOK_AFFECTED_BUDGET")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                HOOK_LOG=str(tmp_path / "hook.log"))
     repo = tmp_path / "repo"
@@ -233,3 +234,23 @@ def test_an_affected_selection_that_runs_no_test_is_skipped_not_ok(checkout,
     assert "pre-commit: ok" not in lines, out
     assert ("pre-commit: ok, but the affected tests verified nothing "
             "(see SKIPPED above)") in lines, out
+
+
+def test_an_affected_selection_is_bounded_and_never_runs_the_whole_suite(checkout,
+                                                                         stub_python):
+    """The affected run has its own ceiling (REVL_HOOK_AFFECTED_BUDGET). A run
+    past it is killed and the commit is refused with the selector line; the
+    hook never falls back to `pytest tests/`, silently or otherwise."""
+    checkout["env"]["REVL_HOOK_AFFECTED_BUDGET"] = str(BUDGET)
+    proc, out, ran = _commit_checker_change(checkout, stub_python,
+                                            _AFFECTED_SELECTOR, "hang")
+    assert proc.returncode != 0, out
+    assert "pre-commit: ok" not in out, out
+    assert "pytest-finished" not in ran, ran
+    runs = [line for line in ran if line.startswith("pytest ")]
+    assert len(runs) == 1, ran
+    assert "tests/" not in runs[0].split(), runs
+    assert "tests/test_lower_probe.py" in runs[0].split(), runs
+    assert "selector: FULL 0 src/revl/lower.py (named by 1 test(s))" in out, out
+    assert "budget: %ds" % BUDGET in out, out
+    assert "--no-verify" in out, out

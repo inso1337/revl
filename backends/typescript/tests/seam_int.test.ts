@@ -16,7 +16,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { type SeamTyping, decodeAs, encodeValue, parseWire, serve } from '../bridge.ts'
+import { type SeamTyping, decodeAs, encodeAs, parseWire, serve } from '../bridge.ts'
 
 const BIG = 9007199254740993n // 2^53 + 1
 
@@ -75,9 +75,14 @@ describe('the wire keeps an Int past 2^53 exact', () => {
     expect(parseWire('{"v": 41, "f": 1.5}')).toEqual({ v: 41, f: 1.5 })
   })
 
-  it('encodeValue writes the digits instead of refusing', () => {
-    expect(JSON.stringify(encodeValue({ a: BIG, b: [2n] }))).toBe('{"a":9007199254740993,"b":[2]}')
-    expect(JSON.stringify(encodeValue(-BIG))).toBe('-9007199254740993')
+  it('parseWire reads a long text that holds a word', () => {
+    const long = 'a'.repeat(16000000)
+    expect(parseWire(`["NaN${long}", NaN]`)[0].length).toBe(long.length + 3)
+  })
+
+  it('encodeAs writes the digits instead of refusing', () => {
+    expect(encodeAs({ a: BIG, b: [2n] }, null)).toBe('{"a":9007199254740993,"b":[2]}')
+    expect(encodeAs(-BIG, 'Int')).toBe('-9007199254740993')
   })
 })
 
@@ -103,7 +108,13 @@ function callRaw(sock: string, line: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const client = net.connect(sock)
     let buf = ''
-    client.on('connect', () => client.write(line + '\n'))
+    client.on('connect', () => {
+      // two writes, the second from inside a character when the line has one
+      const bytes = Buffer.from(line + '\n')
+      const cut = bytes.findIndex((b) => b > 127) + 1
+      client.write(bytes.subarray(0, cut))
+      setTimeout(() => client.write(bytes.subarray(cut)), cut ? 50 : 0)
+    })
     client.on('data', (chunk) => {
       buf += chunk
       const nl = buf.indexOf('\n')
@@ -142,6 +153,36 @@ describe('serve: arguments decoded by the declared types', () => {
     expect(await callRaw(sock, '{"key":"s","method":"bump","args":[9007199254740993]}'))
       .toBe('{"ok":true,"value":9007199254740994}')
   })
+
+  it('damaged input is a named error, and the process goes on serving', async () => {
+    const sock = socketPath()
+    const typing: SeamTyping = { types: TYPES, signatures: { s: {
+      pair: { names: ['p'], params: ['Secret[Pair]'], returns: 'Shape' } } } }
+    servers.push(await serve({ s: { pair: (p: any) => ({ kind: p.b }) } } as any, { s: ['pair'] }, sock, typing))
+    const call = (args: string) => callRaw(sock, `{"key":"s","method":"pair","args":${args}}`)
+    const text = async (line: Promise<string>) => JSON.parse(await line).error
+    const json = 'SeamTypeError: the seam message is not readable JSON'
+    for (const line of ['{"odd-secret', '{"a": 1NaN}', 'NaN1', '['.repeat(200000)]) {
+      expect(await text(callRaw(sock, line))).toBe(json)
+    }
+    expect(await text(callRaw(sock, 'null'))).toBe('key undefined is not exported by this process')
+    expect(await text(call('5'))).toBe('SeamTypeError: s.pair takes 1 argument(s)')
+    expect(await text(call('[{"a":"odd-secret","b":"x"}]')))
+      .toBe('SeamTypeError: argument 0 of s.pair (`p`): a: expected Int')
+    expect(await text(call('[{"a":1,"b":"odd-secret"}]')))
+      .toBe('SeamTypeError: the reply of s.pair: expected Shape')
+    expect(await text(callRaw(sock, '{"key":"s","method":"é"}'))).toContain('method é ')
+    expect(await call('[{"a":1,"b":"Empty"}]')).toBe('{"ok":true,"value":{"$kind":"Empty"}}')
+  })
+
+  it('parses a long request in one pass', async () => {
+    const sock = socketPath()
+    servers.push(await serve(providerCtx(), { s: ['bump'] }, sock, TYPING))
+    const start = performance.now()
+    expect(JSON.parse(await callRaw(sock, `[NaN,"${'\\"'.repeat(100000)}`)).error)
+      .toBe('SeamTypeError: the seam message is not readable JSON')
+    expect(performance.now() - start).toBeLessThan(10000)
+  }, 120000)
 
   it('without declared types the argument arrives as it did before', async () => {
     const sock = socketPath()

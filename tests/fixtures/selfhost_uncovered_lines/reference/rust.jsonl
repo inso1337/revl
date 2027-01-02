@@ -152,6 +152,10 @@
 
 ["function", "issue-2545-type-parameter-residuals", "_v3_fn_type_params", 1, 1]
 
+["reason", "issue-3449-skip-tier-guard-reference-only", "issue #3449 fail-closed guard (PR #4241): `_refuse_skip_tests` in backends/rust/emit.py refuses a document whose test carries the `skip` modifier by name (EmitError, reported as TIER_REFUSED) instead of emitting it with the modifier dropped, which docs/design/dx/1-test-and-assert.md #3449 forbids (\"a skipped unit is never counted as passed on any tier\"). The 2 recorded statements are the refusal arm (the `named = ...` message assembly and the `raise EmitError`); the guard is entered on every corpus document and returns early on skip-free IR, so only that arm is unexecuted. No corpus document can reach it: a skip-carrying document on this tier is REFUSED by the reference, so there are no reference bytes to agree with. No refusal fixture stands in yet: the selfhost port carries neither the modifier nor the guard (selfhost/parser.rvl, lower.rvl and emit_rust.rvl have no skip-modifier handling, and a pure self-host emitter fn cannot fail, it answers refusals with `<<UNSUPPORTED ...>>` markers, none of which exists for skip), so a fixture would have no port-side answer to assert. The arm is pinned by tests/test_3449_skip_tier_guard.py, which drives the emitter modules and the gate directly, outside the oracle corpus this tool measures. The py tier implements the modifier (backends/python/emit.py `_emit_tests`) and carries no guard; its emission side is recorded in reference/py.jsonl under issue-3449-test-skip-modifier-reference-only. The doc-specified rust mechanism (`#[ignore = \"<reason>\"]` for an unconditional skip, a by-design TIER_REFUSED for `skip when`, cargo having no runtime skip) is the cross-tier port follow-up; porting it removes this record."]
+
+["function", "issue-3449-skip-tier-guard-reference-only", "_refuse_skip_tests", 2, 2]
+
 ["reason", "item-421-f5-a-document-that-declares-a", "Item 421 F5: a document that declares a `Secret[T]` AND returns a `Result` from a provided method serializes the Err half through this funnel rather than `_result_to_json`, because the failure text is the one thing crossing the seam that has to be scrubbed. No corpus document does both: the rust byte-agreement corpus reaches the bridge (service.rvl, services_multi.rvl) but holds no document declaring a `Secret[T]` at all, and the port (selfhost/emit_rust.rvl) carries no `_SECRET_MODE` and emits no funnel call, so a secret-bearing bridge document could not be a byte-identical corpus case. The reference half is pinned by tests/test_rust_seam_failure_scrub.py::test_secret_mode_emits_the_funnel_and_the_shared_marker."]
 
 ["function", "item-421-f5-a-document-that-declares-a", "_result_to_json_funneled", 1, 1]
@@ -274,6 +278,10 @@
 
 ["function", "render-expr-residuals-in-two-families-no-mirrored", "_render_expr", 52, 52]
 
+["reason", "rust-binop-unknown-operator", "`_binop`, the bin arm moved out of `_render_expr`: its unknown-operator refusal is frontend-invariant, since the checker admits only known operators."]
+
+["function", "rust-binop-unknown-operator", "_binop", 1, 1]
+
 ["reason", "standalone-transport-boundary-the-oracle-imports-emit-direct", "Standalone transport boundary: the oracle imports emit directly, so module execution, argparse/stdin/file output, and separately requested Cargo manifest generation are not entered."]
 
 ["function", "standalone-transport-boundary-the-oracle-imports-emit-direct", "<module>", 1, 1]
@@ -350,11 +358,11 @@
 
 ["function", "version-and-document-shape-guards-emit-rejects-malformed", "emit", 2, 2]
 
-["reason", "witnessed-effect-and-compensation-runtime-these-branches-det", "Witnessed effect and compensation runtime: these branches detect transactional bodies, emit setup/acquire/undo registration, reclone captured locals, and begin/commit teardown frames. The self-host port has no WAL/frame ABI and explicitly defers the witnessed half rather than emitting a partial transaction. The compensation half is ported since item 391 and held to byte agreement by emit_rust_corpus/teardown_compensate.rvl, which reaches `_emit_teardown_begin`, `_emit_teardown_commit`, `_emit_compensation_registration` and `_emit_activation_compensation` in full, 6 more of `_method_body_lines`'s statements and 1 more each of `_body_has_compensation`'s and `_method_bodies_have_compensation`'s. What is left of those is the witnessed half, the extern-declared compensation (issue #1592) and the component-`if` walk, which no document can reach because a component `if` is a guard that holds only `fail` (G6). emit_rust_corpus/method_control_flow.rvl (item 391) reaches 5 more of `_method_body_lines`'s statements, 35 -> 30: the top-level control-flow arm (issue #548). Issue #2009 adds ten: the arm's document-level gate (`_journal_readable(ir)`) and the arm/disarm pair around every bracketed host-Map write in a provide method or activation body. Issue #3339 adds seven: the `if` arm that registers a bracket is rendered through this same method renderer, one level deeper, and is held to the reference by tests/test_3339_effect_under_if.py; the self-host port does not mirror a registering arm, so no byte-agreement document reaches it yet."]
+["reason", "witnessed-effect-and-compensation-runtime-these-branches-det", "Witnessed effect and compensation runtime: these branches detect transactional bodies, emit setup/acquire/undo registration, reclone captured locals, and begin/commit teardown frames. The self-host port has no WAL/frame ABI and explicitly defers the witnessed half rather than emitting a partial transaction. The compensation half is ported since item 391 and held to byte agreement by emit_rust_corpus/teardown_compensate.rvl, which reaches `_emit_teardown_begin`, `_emit_teardown_commit`, `_emit_compensation_registration` and `_emit_activation_compensation` in full, 6 more of `_method_body_lines`'s statements and 1 more each of `_body_has_compensation`'s and `_method_bodies_have_compensation`'s. What is left of those is the witnessed half, the extern-declared compensation (issue #1592) and the component-`if` walk, which no document can reach because a component `if` is a guard that holds only `fail` (G6). emit_rust_corpus/method_control_flow.rvl (item 391) reaches 5 more of `_method_body_lines`'s statements, 35 -> 30: the top-level control-flow arm (issue #548). Issue #2009 adds ten: the arm's document-level gate (`_journal_readable(ir)`) and the arm/disarm pair around every bracketed host-Map write in a provide method or activation body. Issue #3339 adds seven: the `if` arm that registers a bracket is rendered through this same method renderer, one level deeper, and is held to the reference by tests/test_3339_effect_under_if.py; the self-host port does not mirror a registering arm, so no byte-agreement document reaches it yet. Issue #3838 (PR #3986) lowers these counts: the refusal documents tests/fixtures/emit_{go,rust,wasm}_refusals/bound_witnessed_method.rvl drive the bound witnessed form in a provide method through both halves, covering the tier's named refusal arm and the method-body path around it."]
 
 ["function", "witnessed-effect-and-compensation-runtime-these-branches-det", "_body_has_compensation", 2, 2]
 
-["function", "witnessed-effect-and-compensation-runtime-these-branches-det", "_body_has_witnessed", 2, 2]
+["function", "witnessed-effect-and-compensation-runtime-these-branches-det", "_body_has_witnessed", 1, 1]
 
 ["function", "witnessed-effect-and-compensation-runtime-these-branches-det", "_dedup_colour_erased_poly_externs", 11, 11]
 
@@ -370,10 +378,6 @@
 
 ["function", "witnessed-effect-and-compensation-runtime-these-branches-det", "_method_bodies_have_compensation", 1, 1]
 
-["function", "witnessed-effect-and-compensation-runtime-these-branches-det", "_method_bodies_have_witnessed", 1, 1]
-
 ["function", "witnessed-effect-and-compensation-runtime-these-branches-det", "_method_body_lines", 46, 46]
 
-["function", "witnessed-effect-and-compensation-runtime-these-branches-det", "_step_is_witnessed_effect", 2, 2]
-
-["function", "witnessed-effect-and-compensation-runtime-these-branches-det", "_witnessed_extern_for", 3, 3]
+["function", "witnessed-effect-and-compensation-runtime-these-branches-det", "_witnessed_extern_for", 1, 1]

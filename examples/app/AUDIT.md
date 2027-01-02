@@ -46,6 +46,14 @@ component NotesConsole  (examples/app/notes.rvl)
   provides: console
   boundary: emissions: webui.add_entry [webui] (0 of them compensated); capabilities: webui; cardinality: webui <= 1 per activation
 
+routes:
+  GET /notes  -> NotesApi.list_notes  (handler NotesHttp  reaches store, store.create)
+  POST /notes  -> NotesApi.create_note  (handler NotesHttp  reaches store, store.create)
+  GET /notes/{id}  -> NotesApi.get_note  (handler NotesHttp  reaches store, store.create)
+
+externs (verbatim host code — unchecked inside, typed at the boundary):
+  empty_body  [pure]  backends: go, java, py, rs, ts, wasm
+
 distributability (interop-bridge §4: which services may cross a process seam):
   NoteStore        address-space-bound  get: not async fn; all: not async fn; size: not async fn; create: emission (sync)
   NotesApi         address-space-bound  get_note: not async fn; list_notes: not async fn; create_note: emission (sync)
@@ -81,6 +89,11 @@ component NotesHttp  (examples/app/notes_sqlite.rvl)
   provides: notes_api
   boundary: emissions: store.create [store] (0 of them compensated); capabilities: store; cardinality: store <= 1 per activation
 
+routes:
+  GET /notes  -> NotesApi.list_notes  (handler NotesHttp  reaches store, store.create)
+  POST /notes  -> NotesApi.create_note  (handler NotesHttp  reaches store, store.create)
+  GET /notes/{id}  -> NotesApi.get_note  (handler NotesHttp  reaches store, store.create)
+
 externs (verbatim host code — unchecked inside, typed at the boundary):
   sq_open  [acquire]  backends: py
   sq_close  [acquire]  backends: py
@@ -90,6 +103,7 @@ externs (verbatim host code — unchecked inside, typed at the boundary):
   sq_size  [pure]  backends: py
   sq_insert  [pure]  backends: py
   sq_remove  [acquire]  backends: py
+  empty_body  [pure]  backends: go, java, py, rs, ts, wasm
 
 distributability (interop-bridge §4: which services may cross a process seam):
   NoteStore  address-space-bound  get: not async fn; all: not async fn; size: not async fn; create: emission (sync)
@@ -112,18 +126,18 @@ retention surface (item 308 F10 — report-only: a host body may keep a handle i
 
 | route | operation | handler | credential | emits under | reaches |
 | --- | --- | --- | --- | --- | --- |
-| `GET /private/notes/{id}` | `private_api.get_private_note` | `PrivateNotesHttp` | `bearer` header | none | `auth` from `AuthProvider`: host code `host_validate` (pure, py)<br>`store` from `OwnedMemoryStore`: host code `subject_of` (pure, py) |
-| `GET /private/notes` | `private_api.list_private_notes` | `PrivateNotesHttp` | `bearer` header | none | `auth` from `AuthProvider`: host code `host_validate` (pure, py)<br>`store` from `OwnedMemoryStore`: host code `subject_of` (pure, py) |
+| `GET /private/notes/{id}` | `private_api.get_private_note` | `PrivateNotesHttp` | `bearer` header | none | `auth` from `AuthProvider`: host code `host_subject` (pure, py), `host_validate` (pure, py)<br>`store` from `OwnedMemoryStore`: none, fully revertible |
+| `GET /private/notes` | `private_api.list_private_notes` | `PrivateNotesHttp` | `bearer` header | none | `auth` from `AuthProvider`: host code `host_subject` (pure, py), `host_validate` (pure, py)<br>`store` from `OwnedMemoryStore`: none, fully revertible |
 
 <details><summary>full <code>revl audit</code> output</summary>
 
 ```
-composition (providers first): OwnedMemoryStore -> AuthProvider -> PrivateNotesHttp
+composition (providers first): AuthProvider -> OwnedMemoryStore -> PrivateNotesHttp
 
 component OwnedMemoryStore  (examples/app/private_notes.rvl)
-  requires: —
+  requires: auth
   provides: store
-  boundary: host code: subject_of (pure, py)
+  boundary: none — fully revertible (G8)
 
 component PrivateNotesHttp  (examples/app/private_notes.rvl)
   requires: auth, store
@@ -133,14 +147,19 @@ component PrivateNotesHttp  (examples/app/private_notes.rvl)
 component AuthProvider  (stdlib/auth.rvl)
   requires: —
   provides: auth
-  boundary: host code: host_validate (pure, py)
+  boundary: host code: host_subject (pure, py), host_validate (pure, py)
+
+routes:
+  GET /private/notes  -> PrivateNotesApi.list_private_notes  (handler PrivateNotesHttp  auth bearer  reaches auth, store)
+  GET /private/notes/{id}  -> PrivateNotesApi.get_private_note  (handler PrivateNotesHttp  auth bearer  reaches auth, store)
 
 externs (verbatim host code — unchecked inside, typed at the boundary):
-  subject_of  [pure]  backends: py
   host_validate  [pure]  backends: py
+  host_subject  [pure]  backends: py
+  empty_body  [pure]  backends: go, java, py, rs, ts, wasm
 
 distributability (interop-bridge §4: which services may cross a process seam):
-  Auth             address-space-bound  validate: not async fn
+  Auth             address-space-bound  validate: not async fn; subject: not async fn
   OwnedNoteStore   address-space-bound  get: not async fn; mine: not async fn
   PrivateNotesApi  address-space-bound  get_private_note: not async fn; list_private_notes: not async fn
 ```
@@ -153,18 +172,18 @@ distributability (interop-bridge §4: which services may cross a process seam):
 
 | route | operation | handler | credential | emits under | reaches |
 | --- | --- | --- | --- | --- | --- |
-| `GET /private/notes/{id}` | `private_api.get_private_note` | `PrivateNotesHttp` | `bearer` header | none | `auth` from `AuthProvider`: host code `host_validate` (pure, py)<br>`store` from `OwnedSqliteStore`: host code `sq_close` (acquire, py), `sq_get` (pure, py), `sq_insert` (acquire, py), `sq_open` (acquire, py), `sq_owned_by` (pure, py), `sq_remove` (acquire, py), `subject_of` (pure, py) |
-| `GET /private/notes` | `private_api.list_private_notes` | `PrivateNotesHttp` | `bearer` header | none | `auth` from `AuthProvider`: host code `host_validate` (pure, py)<br>`store` from `OwnedSqliteStore`: host code `sq_close` (acquire, py), `sq_get` (pure, py), `sq_insert` (acquire, py), `sq_open` (acquire, py), `sq_owned_by` (pure, py), `sq_remove` (acquire, py), `subject_of` (pure, py) |
+| `GET /private/notes/{id}` | `private_api.get_private_note` | `PrivateNotesHttp` | `bearer` header | none | `auth` from `AuthProvider`: host code `host_subject` (pure, py), `host_validate` (pure, py)<br>`store` from `OwnedSqliteStore`: host code `sq_close` (acquire, py), `sq_get` (pure, py), `sq_insert` (acquire, py), `sq_open` (acquire, py), `sq_owned_by` (pure, py), `sq_remove` (acquire, py) |
+| `GET /private/notes` | `private_api.list_private_notes` | `PrivateNotesHttp` | `bearer` header | none | `auth` from `AuthProvider`: host code `host_subject` (pure, py), `host_validate` (pure, py)<br>`store` from `OwnedSqliteStore`: host code `sq_close` (acquire, py), `sq_get` (pure, py), `sq_insert` (acquire, py), `sq_open` (acquire, py), `sq_owned_by` (pure, py), `sq_remove` (acquire, py) |
 
 <details><summary>full <code>revl audit</code> output</summary>
 
 ```
-composition (providers first): OwnedSqliteStore -> AuthProvider -> PrivateNotesHttp
+composition (providers first): AuthProvider -> OwnedSqliteStore -> PrivateNotesHttp
 
 component OwnedSqliteStore  (examples/app/private_notes_sqlite.rvl)
-  requires: —
+  requires: auth
   provides: store
-  boundary: host code: sq_close (acquire, py), sq_get (pure, py), sq_insert (acquire, py), sq_open (acquire, py), sq_owned_by (pure, py), sq_remove (acquire, py), subject_of (pure, py)
+  boundary: host code: sq_close (acquire, py), sq_get (pure, py), sq_insert (acquire, py), sq_open (acquire, py), sq_owned_by (pure, py), sq_remove (acquire, py)
 
 component PrivateNotesHttp  (examples/app/private_notes_sqlite.rvl)
   requires: auth, store
@@ -174,10 +193,13 @@ component PrivateNotesHttp  (examples/app/private_notes_sqlite.rvl)
 component AuthProvider  (stdlib/auth.rvl)
   requires: —
   provides: auth
-  boundary: host code: host_validate (pure, py)
+  boundary: host code: host_subject (pure, py), host_validate (pure, py)
+
+routes:
+  GET /private/notes  -> PrivateNotesApi.list_private_notes  (handler PrivateNotesHttp  auth bearer  reaches auth, store)
+  GET /private/notes/{id}  -> PrivateNotesApi.get_private_note  (handler PrivateNotesHttp  auth bearer  reaches auth, store)
 
 externs (verbatim host code — unchecked inside, typed at the boundary):
-  subject_of  [pure]  backends: py
   sq_open  [acquire]  backends: py
   sq_close  [acquire]  backends: py
   settled  [pure]  backends: py
@@ -186,9 +208,11 @@ externs (verbatim host code — unchecked inside, typed at the boundary):
   sq_insert  [acquire]  backends: py
   sq_remove  [acquire]  backends: py
   host_validate  [pure]  backends: py
+  host_subject  [pure]  backends: py
+  empty_body  [pure]  backends: go, java, py, rs, ts, wasm
 
 distributability (interop-bridge §4: which services may cross a process seam):
-  Auth             address-space-bound  validate: not async fn
+  Auth             address-space-bound  validate: not async fn; subject: not async fn
   OwnedNoteStore   address-space-bound  get: not async fn; mine: not async fn
   PrivateNotesApi  address-space-bound  get_private_note: not async fn; list_private_notes: not async fn
 

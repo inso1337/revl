@@ -1,0 +1,518 @@
+[
+ {
+  "file": "AT_MOST_ONCE.rvl",
+  "source": "component AT_MOST_ONCE { }\n"
+ },
+ {
+  "file": "AT_MOST_ONCE.rvl",
+  "source": "extern emission fn AT_MOST_ONCE(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit AT_MOST_ONCE(\"visa\") }\n"
+ },
+ {
+  "file": "ApplicationFailure.rvl",
+  "source": "component ApplicationFailure { }\n"
+ },
+ {
+  "file": "ApplicationFailure.rvl",
+  "source": "extern emission fn ApplicationFailure(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit ApplicationFailure(\"visa\") }\n"
+ },
+ {
+  "file": "Array.rvl",
+  "source": "component Array { }\n"
+ },
+ {
+  "file": "Array.rvl",
+  "source": "extern emission fn Array(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit Array(\"visa\") }\n"
+ },
+ {
+  "file": "BigInt.rvl",
+  "source": "component BigInt { }\n"
+ },
+ {
+  "file": "BigInt.rvl",
+  "source": "extern emission fn BigInt(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit BigInt(\"visa\") }\n"
+ },
+ {
+  "file": "COMPENSATION_BUDGET_MS.rvl",
+  "source": "component COMPENSATION_BUDGET_MS { }\n"
+ },
+ {
+  "file": "COMPENSATION_BUDGET_MS.rvl",
+  "source": "extern emission fn COMPENSATION_BUDGET_MS(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit COMPENSATION_BUDGET_MS(\"visa\") }\n"
+ },
+ {
+  "file": "DEDUP_SAFE_RETRY.rvl",
+  "source": "component DEDUP_SAFE_RETRY { }\n"
+ },
+ {
+  "file": "DEDUP_SAFE_RETRY.rvl",
+  "source": "extern emission fn DEDUP_SAFE_RETRY(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit DEDUP_SAFE_RETRY(\"visa\") }\n"
+ },
+ {
+  "file": "Date.rvl",
+  "source": "component Date { }\n"
+ },
+ {
+  "file": "Date.rvl",
+  "source": "extern emission fn Date(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit Date(\"visa\") }\n"
+ },
+ {
+  "file": "Date_pure.rvl",
+  "source": "extern pure fn Date(h: RHandle) = @ts { return }\nextern acquire fn r_open(n: Int) -> RHandle undo Date(result) = @ts { return \"h\" }\ncomponent Pay {\n  let h = effect r_open(0) undo Date(h)\n}\n"
+ },
+ {
+  "file": "MIN_MATCHABLE_ARG.rvl",
+  "source": "component MIN_MATCHABLE_ARG { }\n"
+ },
+ {
+  "file": "MIN_MATCHABLE_ARG.rvl",
+  "source": "extern emission fn MIN_MATCHABLE_ARG(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit MIN_MATCHABLE_ARG(\"visa\") }\n"
+ },
+ {
+  "file": "Map.rvl",
+  "source": "component Map { }\n"
+ },
+ {
+  "file": "Map.rvl",
+  "source": "extern emission fn Map(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit Map(\"visa\") }\n"
+ },
+ {
+  "file": "Math.rvl",
+  "source": "component Math { }\n"
+ },
+ {
+  "file": "Math.rvl",
+  "source": "extern emission fn Math(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit Math(\"visa\") }\n"
+ },
+ {
+  "file": "Number.rvl",
+  "source": "component Number { }\n"
+ },
+ {
+  "file": "Number.rvl",
+  "source": "extern emission fn Number(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit Number(\"visa\") }\n"
+ },
+ {
+  "file": "Object.rvl",
+  "source": "component Object { }\n"
+ },
+ {
+  "file": "Object.rvl",
+  "source": "extern emission fn Object(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit Object(\"visa\") }\n"
+ },
+ {
+  "file": "Promise.rvl",
+  "source": "component Promise { }\n"
+ },
+ {
+  "file": "Promise.rvl",
+  "source": "extern emission fn Promise(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit Promise(\"visa\") }\n"
+ },
+ {
+  "file": "REDACTED_ARG.rvl",
+  "source": "component REDACTED_ARG { }\n"
+ },
+ {
+  "file": "REDACTED_ARG.rvl",
+  "source": "extern emission fn REDACTED_ARG(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit REDACTED_ARG(\"visa\") }\n"
+ },
+ {
+  "file": "REVL_I32_MAX.rvl",
+  "source": "component REVL_I32_MAX { }\n"
+ },
+ {
+  "file": "REVL_I32_MAX.rvl",
+  "source": "extern emission fn REVL_I32_MAX(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit REVL_I32_MAX(\"visa\") }\n"
+ },
+ {
+  "file": "REVL_I32_MIN.rvl",
+  "source": "component REVL_I32_MIN { }\n"
+ },
+ {
+  "file": "REVL_I32_MIN.rvl",
+  "source": "extern emission fn REVL_I32_MIN(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit REVL_I32_MIN(\"visa\") }\n"
+ },
+ {
+  "file": "REVL_I64_MAX.rvl",
+  "source": "component REVL_I64_MAX { }\n"
+ },
+ {
+  "file": "REVL_I64_MAX.rvl",
+  "source": "extern emission fn REVL_I64_MAX(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit REVL_I64_MAX(\"visa\") }\n"
+ },
+ {
+  "file": "REVL_I64_MIN.rvl",
+  "source": "component REVL_I64_MIN { }\n"
+ },
+ {
+  "file": "REVL_I64_MIN.rvl",
+  "source": "extern emission fn REVL_I64_MIN(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit REVL_I64_MIN(\"visa\") }\n"
+ },
+ {
+  "file": "RangeError.rvl",
+  "source": "component RangeError { }\n"
+ },
+ {
+  "file": "RangeError.rvl",
+  "source": "extern emission fn RangeError(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit RangeError(\"visa\") }\n"
+ },
+ {
+  "file": "Record.rvl",
+  "source": "component Record { }\n"
+ },
+ {
+  "file": "Record.rvl",
+  "source": "extern emission fn Record(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit Record(\"visa\") }\n"
+ },
+ {
+  "file": "Residue.rvl",
+  "source": "component Residue { }\n"
+ },
+ {
+  "file": "Residue.rvl",
+  "source": "extern emission fn Residue(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit Residue(\"visa\") }\n"
+ },
+ {
+  "file": "RevlActivities.rvl",
+  "source": "component RevlActivities { }\n"
+ },
+ {
+  "file": "RevlActivities.rvl",
+  "source": "extern emission fn RevlActivities(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit RevlActivities(\"visa\") }\n"
+ },
+ {
+  "file": "SagaReport.rvl",
+  "source": "component SagaReport { }\n"
+ },
+ {
+  "file": "SagaReport.rvl",
+  "source": "extern emission fn SagaReport(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit SagaReport(\"visa\") }\n"
+ },
+ {
+  "file": "SagaStep.rvl",
+  "source": "component SagaStep { }\n"
+ },
+ {
+  "file": "SagaStep.rvl",
+  "source": "extern emission fn SagaStep(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit SagaStep(\"visa\") }\n"
+ },
+ {
+  "file": "Set.rvl",
+  "source": "component Set { }\n"
+ },
+ {
+  "file": "Set.rvl",
+  "source": "extern emission fn Set(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit Set(\"visa\") }\n"
+ },
+ {
+  "file": "String.rvl",
+  "source": "component String { }\n"
+ },
+ {
+  "file": "String.rvl",
+  "source": "extern emission fn String(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit String(\"visa\") }\n"
+ },
+ {
+  "file": "activities.rvl",
+  "source": "component activities { }\n"
+ },
+ {
+  "file": "activities.rvl",
+  "source": "extern emission fn activities(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit activities(\"visa\") }\n"
+ },
+ {
+  "file": "argNeedles.rvl",
+  "source": "component argNeedles { }\n"
+ },
+ {
+  "file": "argNeedles.rvl",
+  "source": "extern emission fn argNeedles(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit argNeedles(\"visa\") }\n"
+ },
+ {
+  "file": "ask.revl",
+  "source": "extern emission[model] validated retry 2 idempotent(key: card) fn ask(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay {\n  emit ask(\"visa\")\n}\n"
+ },
+ {
+  "file": "biller.rvl",
+  "source": "extern emission fn charge(sink: Str, msg: Str) requires approval = @py { return }\ncomponent Biller {\n  let a = await approval[\"charge\"] { amount: 1 }\n  emit charge(\"s\", \"m\") with a\n}\n"
+ },
+ {
+  "file": "booktrip.revl",
+  "source": "service Flights { emission fn reserve(itinerary: Str) -> Str\n                  emission fn cancel(key: Str) -> Str }\nservice Payments { emission fn charge(card: Str, total: Int) -> Str\n                   emission fn refund(card: Str, total: Int) -> Str }\nextern emission idempotent(key: card) fn settle(card: Str, total: Int) -> Str\n  = @ts { return card }\ncomponent BookTrip requires flights: Flights, payments: Payments {\n  emit flights.reserve(\"ABC\") compensate flights.cancel(\"ABC\")\n  emit payments.charge(\"visa\", 100) compensate payments.refund(\"visa\", 100)\n  emit settle(\"visa\", 100)\n}\n"
+ },
+ {
+  "file": "clash.revl",
+  "source": "service Pay { emission fn charge(card: Str) -> Str }\nextern emission idempotent(key: card) fn payCharge(card: Str) -> Str = @ts { return \"ok\" }\ncomponent ViaExtern {\n  emit payCharge(\"visa\")\n}\ncomponent ViaService requires pay: Pay {\n  emit pay.charge(\"visa\")\n}\n"
+ },
+ {
+  "file": "console.rvl",
+  "source": "extern emission fn console(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit console(\"visa\") }\n"
+ },
+ {
+  "file": "console_pure.rvl",
+  "source": "extern pure fn console(h: RHandle) = @ts { return }\nextern acquire fn r_open(n: Int) -> RHandle undo console(result) = @ts { return \"h\" }\ncomponent Pay {\n  let h = effect r_open(0) undo console(h)\n}\n"
+ },
+ {
+  "file": "defineQuery.rvl",
+  "source": "component defineQuery { }\n"
+ },
+ {
+  "file": "defineQuery.rvl",
+  "source": "extern emission fn defineQuery(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit defineQuery(\"visa\") }\n"
+ },
+ {
+  "file": "fetch.rvl",
+  "source": "component fetch { }\n"
+ },
+ {
+  "file": "fetch.rvl",
+  "source": "extern emission fn fetch(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit fetch(\"visa\") }\n"
+ },
+ {
+  "file": "fetch_acquire.rvl",
+  "source": "extern pure fn r_close(h: RHandle) = @ts { return }\nextern acquire fn fetch(n: Int) -> RHandle undo r_close(result) = @ts { return \"h\" }\ncomponent Pay {\n  let h = effect fetch(0) undo r_close(h)\n}\n"
+ },
+ {
+  "file": "fetch_acquire_msg.rvl",
+  "source": "extern pure fn r_close(h: RHandle) = @ts { return }\nextern acquire fn fetch(n: Int) -> RHandle undo r_close(result) = @ts { return \"h\" }\ncomponent Pay {\n  let h = effect fetch(0) undo r_close(h)\n}\n"
+ },
+ {
+  "file": "fetch_local.rvl",
+  "source": "extern local fn fetch(n: Int) -> Unit = @ts { return }\ncomponent Res { }\n"
+ },
+ {
+  "file": "fetch_probe.rvl",
+  "source": "service ZqLedger { emission fn zqCharge(zqCard: Str) -> Str\n                   emission fn zqRefund(zqCard: Str) -> Str }\nextern emission idempotent(key: zqCard) fn zqSettle(zqCard: Str) -> Str\n  = @ts { return zqCard }\nextern pure fn zqClose(zqH: RHandle) = @ts { return }\nextern pure fn zqDrop(zqN: Int) = @ts { return }\nextern acquire fn zqOpen(zqN: Int) -> RHandle undo zqClose(result) = @ts { return \"h\" }\nextern acquire fn zqLease(zqN: Int) -> RHandle undo zqDrop(0) = @ts { return \"h\" }\ncomponent ZqPay requires zqLedger: ZqLedger {\n  config { zqLevel: Str = \"x\" }\n  let zqH = effect zqOpen(0) undo zqClose(zqH)\n  emit zqLedger.zqCharge(\"visa\") compensate zqLedger.zqRefund(\"visa\")\n  emit zqSettle(config.zqLevel)\n}\ncomponent ZqDrain {\n  config { zqCount: Int = 2 }\n  effect zqLease(-1) undo zqDrop(config.zqCount)\n}\nextern pure fn fetch(zqX: Int) = @ts { return }\n"
+ },
+ {
+  "file": "fetch_pure.rvl",
+  "source": "extern pure fn fetch(h: RHandle) = @ts { return }\nextern acquire fn r_open(n: Int) -> RHandle undo fetch(result) = @ts { return \"h\" }\ncomponent Pay {\n  let h = effect r_open(0) undo fetch(h)\n}\n"
+ },
+ {
+  "file": "fetch_witnessed.rvl",
+  "source": "type WT = { id: Str }\nextern pure fn zqChk(w: WT) -> Int = @ts { return 1 }\nextern witnessed fn fetch(x: Str) -> Result[WT, Str] undo pure zqChk(result) = @ts { return x }\ncomponent Res {\n  effect fetch(\"a\")\n}\n"
+ },
+ {
+  "file": "input.rvl",
+  "source": "extern emission fn input(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit input(\"visa\") }\n"
+ },
+ {
+  "file": "input_activity.rvl",
+  "source": "extern emission fn input(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay {\n  config { level: Str = \"x\" }\n  emit input(\"visa\")\n}\n"
+ },
+ {
+  "file": "input_binding.rvl",
+  "source": "extern pure fn r_close(h: RHandle) = @ts { return }\nextern acquire fn r_open(n: Int) -> RHandle undo r_close(result) = @ts { return \"h\" }\ncomponent Pay {\n  let input = effect r_open(0) undo r_close(input)\n}\n"
+ },
+ {
+  "file": "ledger.rvl",
+  "source": "service Ledger { emission fn residue(card: Str) -> Str }\ncomponent Pay requires record: Ledger {\n  emit record.residue(\"visa\")\n}\n"
+ },
+ {
+  "file": "near_miss.rvl",
+  "source": "extern emission fn recordResidue_(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit recordResidue_(\"visa\") }\n"
+ },
+ {
+  "file": "near_miss_binding.rvl",
+  "source": "extern pure fn r_close(h: RHandle) = @ts { return }\nextern acquire fn r_open(n: Int) -> RHandle undo r_close(result) = @ts { return \"h\" }\ncomponent Pay {\n  let saga_ = effect r_open(0) undo r_close(saga_)\n}\n"
+ },
+ {
+  "file": "notify.revl",
+  "source": "service Mail { emission idempotent fn send(to: Str) -> Str }\nextern emission idempotent fn ping(peer: Str) -> Str = @ts { return \"ok\" }\ncomponent Notify requires mail: Mail {\n  emit mail.send(\"a@b\")\n  emit ping(\"h\")\n}\n"
+ },
+ {
+  "file": "pay.revl",
+  "source": "extern emission idempotent(key: card) fn charge(card: Str, total: Int) -> Str = @ts { return \"ok\" }\nextern emission fn refund(card: Str, total: Int) -> Str = @ts { return \"ok\" }\ncomponent Pay {\n  emit charge(\"visa\", 100) compensate refund(\"visa\", 100)\n}\n"
+ },
+ {
+  "file": "process_pure.rvl",
+  "source": "extern pure fn process(h: RHandle) = @ts { return }\nextern acquire fn r_open(n: Int) -> RHandle undo process(result) = @ts { return \"h\" }\ncomponent Pay {\n  let h = effect r_open(0) undo process(h)\n}\n"
+ },
+ {
+  "file": "proxyActivities.rvl",
+  "source": "component proxyActivities { }\n"
+ },
+ {
+  "file": "proxyActivities.rvl",
+  "source": "extern emission fn proxyActivities(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit proxyActivities(\"visa\") }\n"
+ },
+ {
+  "file": "read.revl",
+  "source": "type WT = { id: Str }\nextern pure fn chk(w: WT) -> Int = @ts { return 1 }\nextern witnessed fn w_write(x: Str) -> Result[WT, Str] undo pure chk(result) = @ts { return x }\ncomponent Res { }\n"
+ },
+ {
+  "file": "record.rvl",
+  "source": "component record { }\n"
+ },
+ {
+  "file": "recordResidue.rvl",
+  "source": "component recordResidue { }\n"
+ },
+ {
+  "file": "recordResidue.rvl",
+  "source": "extern emission fn recordResidue(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit recordResidue(\"visa\") }\n"
+ },
+ {
+  "file": "redactResidueError.rvl",
+  "source": "component redactResidueError { }\n"
+ },
+ {
+  "file": "redactResidueError.rvl",
+  "source": "extern emission fn redactResidueError(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit redactResidueError(\"visa\") }\n"
+ },
+ {
+  "file": "renamed_binding.rvl",
+  "source": "extern pure fn zqClose(h: RHandle) = @ts { return }\nextern acquire fn zqOpen(n: Int) -> RHandle undo zqClose(result) = @ts { return \"h\" }\ncomponent Job {\n  let Date = effect zqOpen(0) undo zqClose(Date)\n}\n"
+ },
+ {
+  "file": "renamed_binding.rvl",
+  "source": "extern pure fn zqClose(h: RHandle) = @ts { return }\nextern acquire fn zqOpen(n: Int) -> RHandle undo zqClose(result) = @ts { return \"h\" }\ncomponent Job {\n  let class = effect zqOpen(0) undo zqClose(class)\n}\n"
+ },
+ {
+  "file": "renamed_binding.rvl",
+  "source": "extern pure fn zqClose(h: RHandle) = @ts { return }\nextern acquire fn zqOpen(n: Int) -> RHandle undo zqClose(result) = @ts { return \"h\" }\ncomponent Job {\n  let class_ = effect zqOpen(0) undo zqClose(class_)\n}\n"
+ },
+ {
+  "file": "renamed_binding.rvl",
+  "source": "extern pure fn zqClose(h: RHandle) = @ts { return }\nextern acquire fn zqOpen(n: Int) -> RHandle undo zqClose(result) = @ts { return \"h\" }\ncomponent Job {\n  let fetch = effect zqOpen(0) undo zqClose(fetch)\n}\n"
+ },
+ {
+  "file": "renamed_binding.rvl",
+  "source": "extern pure fn zqClose(h: RHandle) = @ts { return }\nextern acquire fn zqOpen(n: Int) -> RHandle undo zqClose(result) = @ts { return \"h\" }\ncomponent Job {\n  let fetch_ = effect zqOpen(0) undo zqClose(fetch_)\n}\n"
+ },
+ {
+  "file": "renamed_binding.rvl",
+  "source": "extern pure fn zqClose(h: RHandle) = @ts { return }\nextern acquire fn zqOpen(n: Int) -> RHandle undo zqClose(result) = @ts { return \"h\" }\ncomponent Job {\n  let host = effect zqOpen(0) undo zqClose(host)\n}\n"
+ },
+ {
+  "file": "renamed_binding.rvl",
+  "source": "extern pure fn zqClose(h: RHandle) = @ts { return }\nextern acquire fn zqOpen(n: Int) -> RHandle undo zqClose(result) = @ts { return \"h\" }\ncomponent Job {\n  let new = effect zqOpen(0) undo zqClose(new)\n}\n"
+ },
+ {
+  "file": "renamed_binding.rvl",
+  "source": "extern pure fn zqClose(h: RHandle) = @ts { return }\nextern acquire fn zqOpen(n: Int) -> RHandle undo zqClose(result) = @ts { return \"h\" }\ncomponent Job {\n  let process = effect zqOpen(0) undo zqClose(process)\n}\n"
+ },
+ {
+  "file": "renamed_binding.rvl",
+  "source": "extern pure fn zqClose(h: RHandle) = @ts { return }\nextern acquire fn zqOpen(n: Int) -> RHandle undo zqClose(result) = @ts { return \"h\" }\ncomponent Job {\n  let revlFoo = effect zqOpen(0) undo zqClose(revlFoo)\n}\n"
+ },
+ {
+  "file": "renamed_binding.rvl",
+  "source": "extern pure fn zqClose(h: RHandle) = @ts { return }\nextern acquire fn zqOpen(n: Int) -> RHandle undo zqClose(result) = @ts { return \"h\" }\ncomponent Job {\n  let undefined = effect zqOpen(0) undo zqClose(undefined)\n}\n"
+ },
+ {
+  "file": "res.revl",
+  "source": "extern pure fn r_close(h: RH) = @ts { return }\nextern acquire fn r_open(n: Int) -> RH undo idempotent r_close(result) = @ts { return \"h\" }\ncomponent Res {\n  let h = effect r_open(0) undo r_close(h)\n}\n"
+ },
+ {
+  "file": "res_421_f7.rvl",
+  "source": "service Boom { emission fn trigger() -> Str }\nextern pure fn r_close(h: RHandle) = @py { return }\nextern acquire fn r_open(n: Int) -> RHandle undo r_close(result) = @py { return \"h\" }\ncomponent Res requires boom: Boom {\n  let h = effect r_open(0) undo r_close(h)\n  emit boom.trigger()\n}\n"
+ },
+ {
+  "file": "res_421_f7_shape.rvl",
+  "source": "extern pure fn r_close(h: RHandle) = @py { return }\nextern acquire fn r_open(n: Int) -> RHandle undo r_close(result) = @py { return \"h\" }\ncomponent Res {\n  let h = effect r_open(0) undo r_close(h)\n}\n"
+ },
+ {
+  "file": "residue.rvl",
+  "source": "extern emission fn residue(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit residue(\"visa\") }\n"
+ },
+ {
+  "file": "residue_binding.rvl",
+  "source": "extern pure fn r_close(h: RHandle) = @ts { return }\nextern acquire fn r_open(n: Int) -> RHandle undo r_close(result) = @ts { return \"h\" }\ncomponent Pay {\n  let residue = effect r_open(0) undo r_close(residue)\n}\n"
+ },
+ {
+  "file": "revlEq.rvl",
+  "source": "component revlEq { }\n"
+ },
+ {
+  "file": "revlEq.rvl",
+  "source": "extern emission fn revlEq(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit revlEq(\"visa\") }\n"
+ },
+ {
+  "file": "revlI32.rvl",
+  "source": "component revlI32 { }\n"
+ },
+ {
+  "file": "revlI32.rvl",
+  "source": "extern emission fn revlI32(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit revlI32(\"visa\") }\n"
+ },
+ {
+  "file": "revlI64.rvl",
+  "source": "component revlI64 { }\n"
+ },
+ {
+  "file": "revlI64.rvl",
+  "source": "extern emission fn revlI64(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit revlI64(\"visa\") }\n"
+ },
+ {
+  "file": "revlStrCmp.rvl",
+  "source": "component revlStrCmp { }\n"
+ },
+ {
+  "file": "revlStrCmp.rvl",
+  "source": "extern emission fn revlStrCmp(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit revlStrCmp(\"visa\") }\n"
+ },
+ {
+  "file": "saga.rvl",
+  "source": "extern emission fn saga(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit saga(\"visa\") }\n"
+ },
+ {
+  "file": "saga_binding.rvl",
+  "source": "extern pure fn r_close(h: RHandle) = @ts { return }\nextern acquire fn r_open(n: Int) -> RHandle undo r_close(result) = @ts { return \"h\" }\ncomponent Pay {\n  let saga = effect r_open(0) undo r_close(saga)\n}\n"
+ },
+ {
+  "file": "setHandler.rvl",
+  "source": "component setHandler { }\n"
+ },
+ {
+  "file": "setHandler.rvl",
+  "source": "extern emission fn setHandler(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit setHandler(\"visa\") }\n"
+ },
+ {
+  "file": "setTimeout.rvl",
+  "source": "extern emission fn setTimeout(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit setTimeout(\"visa\") }\n"
+ },
+ {
+  "file": "setTimeout_acquire.rvl",
+  "source": "extern pure fn r_close(h: RHandle) = @ts { return }\nextern acquire fn setTimeout(n: Int) -> RHandle undo r_close(result) = @ts { return \"h\" }\ncomponent Pay {\n  let h = effect setTimeout(0) undo r_close(h)\n}\n"
+ },
+ {
+  "file": "spawn.rvl",
+  "source": "service Inner { emission fn touch(x: Str) }\ncomponent D {\n  let w = effect spawn Worker with { } undo w.dispose()\n}\ncomponent Worker provides inner: Inner {\n  provide inner { fn touch(x) { return } }\n}\n"
+ },
+ {
+  "file": "step.rvl",
+  "source": "extern emission fn step(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit step(\"visa\") }\n"
+ },
+ {
+  "file": "step_binding.rvl",
+  "source": "extern pure fn r_close(h: RHandle) = @ts { return }\nextern acquire fn r_open(n: Int) -> RHandle undo r_close(result) = @ts { return \"h\" }\ncomponent Pay {\n  let step = effect r_open(0) undo r_close(step)\n}\n"
+ },
+ {
+  "file": "trip.revl",
+  "source": "service Flights { emission fn reserve(itinerary: Str) -> Str\n                  emission fn cancel(key: Str) -> Str }\ncomponent Trip requires flights: Flights {\n  emit flights.reserve(\"ABC\") compensate flights.cancel(\"ABC\")\n}\n"
+ },
+ {
+  "file": "trip_residue.rvl",
+  "source": "component Trip { }\ncomponent TripResidue { }\n"
+ },
+ {
+  "file": "undefined.rvl",
+  "source": "component undefined { }\n"
+ },
+ {
+  "file": "undefined.rvl",
+  "source": "extern emission fn undefined(card: Str) -> Str = @ts { return \"ok\" }\ncomponent Pay { emit undefined(\"visa\") }\n"
+ },
+ {
+  "file": "wfs.rvl",
+  "source": "type Stash = { path: Str, bak: Str }\ntype FsError = { code: Str }\nextern pure fn unstash(w: Stash) -> Unit = @py { return }\nextern witnessed[fs] fn stash_path(p: Str) -> Result[Stash, FsError] undo unstash(result) = @py { return Ok({'path': p, 'bak': p}) }\ncomponent W { effect stash_path(\"/tmp/x\") }\n"
+ },
+ {
+  "file": "zq_arith.revl",
+  "source": "service ZqPay { emission fn zqCharge(zqCard: Str, zqTotal: Int) -> Str\n                emission fn zqRefund(zqCard: Str, zqTotal: Int) -> Str }\nextern pure fn zqKeep(zqB: Bool) = @ts { return }\nextern pure fn zqDrop(zqN: Float) = @ts { return }\nextern pure fn zqNeg(zqN: Int) = @ts { return }\ncomponent ZqArith requires zqPay: ZqPay {\n  config { zqCount: Int = 2 }\n  emit zqPay.zqCharge(\"visa\", 9223372036854775807 + 1) compensate zqPay.zqRefund(\"visa\", 1)\n  effect zqNeg(-config.zqCount) undo zqNeg(0)\n  effect zqKeep(config.zqCount == 3) undo zqKeep(true)\n  effect zqKeep(config.zqCount != 3) undo zqKeep(false)\n  effect zqDrop(config.zqCount / 2) undo zqDrop(0.0)\n}\n"
+ },
+ {
+  "file": "zq_probe.rvl",
+  "source": "service ZqLedger { emission fn zqCharge(zqCard: Str) -> Str\n                   emission fn zqRefund(zqCard: Str) -> Str }\nextern emission idempotent(key: zqCard) fn zqSettle(zqCard: Str) -> Str\n  = @ts { return zqCard }\nextern pure fn zqClose(zqH: RHandle) = @ts { return }\nextern pure fn zqDrop(zqN: Int) = @ts { return }\nextern acquire fn zqOpen(zqN: Int) -> RHandle undo zqClose(result) = @ts { return \"h\" }\nextern acquire fn zqLease(zqN: Int) -> RHandle undo zqDrop(0) = @ts { return \"h\" }\ncomponent ZqPay requires zqLedger: ZqLedger {\n  config { zqLevel: Str = \"x\" }\n  let zqH = effect zqOpen(0) undo zqClose(zqH)\n  emit zqLedger.zqCharge(\"visa\") compensate zqLedger.zqRefund(\"visa\")\n  emit zqSettle(config.zqLevel)\n}\ncomponent ZqDrain {\n  config { zqCount: Int = 2 }\n  effect zqLease(-1) undo zqDrop(config.zqCount)\n}\n"
+ }
+]

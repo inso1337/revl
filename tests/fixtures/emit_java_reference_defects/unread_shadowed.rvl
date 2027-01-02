@@ -1,0 +1,8 @@
+// Issue #4141. The arrow applied on the spot has a parameter of the same name,
+// so the outer parameter is never read and its argument, which calls a fn,
+// never runs.
+fn bump(a: Int) -> Int { return a + 1 }
+fn hidden(a: Int) -> Int {
+  let f = (n: Int, k: Int) => ((n: Int) => n * 2)(k)
+  return f(bump(a), a)
+}

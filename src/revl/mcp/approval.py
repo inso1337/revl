@@ -166,9 +166,8 @@ def _refuse(what: str, why: str) -> UnencodableTicketArgs:
 
 def _check_canonical(value) -> None:
     """Refuse, by name, any value in an argument list that has no faithful
-    canonical encoding. It only raises: a list it admits is digested by the same
-    `json.dumps` text as before, so every JSON-able argument list keeps its
-    digest byte for byte."""
+    canonical encoding. It only raises: the digest text of a list it admits is
+    written by `_canonical_arg`."""
     if value is None or isinstance(value, (bool, int, float, str, bytes)):
         return
     if isinstance(value, (list, tuple)):
@@ -194,49 +193,73 @@ def _check_canonical(value) -> None:
         _check_canonical(value.value)
 
 
+# the digest's own tag character: `$kind` / `$value` name an emitted case and
+# `$bytes` a `Bytes`. A map key that starts with it is written with one more.
+_DIGEST_TAG = "$"
+
+
+def _digest_key(key):
+    """A map key as the digest writes it. A `Map[Str, V]` key is an arbitrary
+    string, so a key that starts with `$` is written with the `$` doubled
+    (`$kind` as `$$kind`, `$$x` as `$$$x`); every other key is written as it
+    is. A tagged form's keys start with exactly one `$`, so no map is written
+    as a tagged form, and doubling is one to one, so two maps with different
+    keys are still written apart. Digest only: the wire encoding
+    (`http_face._encode_value`, the bridge's twin) does not escape."""
+    if isinstance(key, str) and key.startswith(_DIGEST_TAG):
+        return _DIGEST_TAG + key
+    return key
+
+
 def _canonical_arg(value):
-    """`json.dumps` `default` hook for `_args_digest`: a value JSON cannot
-    serialize is digested as its canonical wire encoding (the HTTP face's
-    `_encode_value`, the bridge's twin), so a routed face's NATIVE variant case
-    (`Method.Get`, `Empty`) digests exactly as the `{"$kind": ...}` form the
-    canonical path carries (issue #3005). Only reached for a non-JSON value that
-    `_check_canonical` admitted, so a JSON-able argument list digests byte for
-    byte as before.
+    """The JSON value `_args_digest` writes for `value`, which
+    `_check_canonical` has admitted. It is the canonical wire encoding (the
+    HTTP face's `_encode_value`, the bridge's twin) with three additions, so
+    that two different argument lists are never written the same way:
 
-    A revl `Bytes` (python `bytes`; a routed `Request.body` is one, issue
-    #3540) has no wire form on that encoding, so it digests as
-    `{"$bytes": <base64>}`. No record can spell that (a field name never
-    starts with `$`), but a `Map[Str, ...]` key can: the map
-    `{"$bytes": "YWFh"}` digests exactly as `b"aaa"` does, which is the same
-    collision class a map holding a `"$kind"` key already has with an emitted
-    case. Two such arguments share one approval. A record or case is opened
-    one level here rather than
-    through `_encode_value`, so `json.dumps` comes back to this hook for a
-    `Bytes` nested inside it; for every value without one the text is the
-    same as `_encode_value` gives."""
-    from .http_face import _encode_value  # noqa: PLC0415 - http_face imports us
+    - a routed face's NATIVE variant case (`Method.Get`, `Empty`) is written
+      as the wire's `{"$kind": ...}` / `{"$kind": ..., "$value": ...}` (issue
+      #3005);
+    - a revl `Bytes` (python `bytes`; a routed `Request.body` is one, issue
+      #3540) has no wire form on that encoding and is written as
+      `{"$bytes": <base64>}`;
+    - a map key that starts with `$` is written with the `$` doubled
+      (`_digest_key`, issue #4021). No record can spell a tagged form (a
+      field name never starts with `$`), but a `Map[Str, V]` key can: without
+      the doubling the map `{"$kind": "Get"}` was written exactly as the case
+      `Get`, and the map `{"$bytes": "YWFh"}` exactly as `b"aaa"`.
 
+    A python dict is always written as a map. That includes a dict that
+    spells a case the way the wire does: handed to the digest as an argument
+    it is a map with a `$kind` key, and it is written apart from the native
+    case. An argument list with no map key starting with `$` is written byte
+    for byte as a bare `json.dumps` writes it."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_canonical_arg(item) for item in value]
+    if isinstance(value, dict):
+        return {_digest_key(key): _canonical_arg(item)
+                for key, item in value.items()}
     if isinstance(value, bytes):
         return {"$bytes": base64.b64encode(value).decode("ascii")}
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return {f.name: getattr(value, f.name)
+        return {f.name: _canonical_arg(getattr(value, f.name))
                 for f in dataclasses.fields(value)}
     if _is_case_class(type(value)):
         tagged = {"$kind": type(value).__name__}
         if hasattr(value, "value"):
-            tagged["$value"] = value.value
+            tagged["$value"] = _canonical_arg(value.value)
         return tagged
-    try:
-        return _encode_value(value)
-    except TypeError as exc:
-        raise _refuse(f"a {type(value).__name__!r} argument", str(exc)) from None
+    raise _refuse(f"a {type(value).__name__!r} argument",
+                  "it is not a scalar, list, record, Opt or emitted case")
 
 
 def _args_digest(args) -> str:
     listed = list(args or [])
     _check_canonical(listed)
-    text = json.dumps(listed, sort_keys=True, separators=(",", ":"),
-                      default=_canonical_arg)
+    text = json.dumps(_canonical_arg(listed), sort_keys=True,
+                      separators=(",", ":"))
     return _sha(text)
 
 

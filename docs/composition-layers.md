@@ -106,6 +106,18 @@ declared cases and the runtime rebuilds the case instance, so `config.c ==
 Green` compares like with like. Any other shape for a variant field is refused
 at load, naming the field and the declared type (issue #3595).
 
+`null` fits only an `Opt` (or `Unit`) field, and a table only a `Map`, a record,
+or a variant or `Result` as its wire tag; list elements, map values, record
+fields and payloads are held to their own types. This holds on every route:
+`--config`, `--env`, a placement's `[config]`, a row, a swap and a `--watch`
+reload. The refusal spells what was supplied as a type (`List[null]`, `table`)
+and never prints a value or a map key.
+
+The ts tier does not read the wire tag yet. A component there takes a variant or
+`Result` in the form its own code uses, `{"kind": "Green"}` with `"value"` for a
+payload, so where a component runs on ts any table is let through for such a
+type and only `null` is refused.
+
 ## Addressing: two spellings, both exact
 
 ```revl sketch
@@ -332,7 +344,10 @@ patched rows, not of the whole composition.
 
 `_link` still spans the union of the ambient manifest and the delta, so the
 verdict and the resulting manifest are the ones a whole-composition compile
-reaches for the same final composition. A cross-row `requires` is satisfied by
+reaches for the same final composition. The incremental compile checks
+component and service names as the full compile does: two files of the resulting
+composition that declare one name are refused as a duplicate. A cross-row
+`requires` is satisfied by
 the ambient base without recompiling the provider. The load order's *sequence* is
 free to differ for independent components — full lists them in declaration order,
 incremental appends the delta after the ambient base — but every dependency edge,

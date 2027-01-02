@@ -35,7 +35,11 @@ classification column (is the acquisition head a `witnessed` extern?) and the
 `I` row's inverse column (does the site spell an `undo`?) — so `RevL.G4Witnessed`
 states the rule as the `SW` row, and the two files it held now agree with the
 checker. The bucket itself stays registered at zero, so a witnessed site `undo`
-the export cannot see still reds the gate rather than passing silently.
+the export cannot see still reds the gate rather than passing silently. One
+did: a bracket under an `if` arm of a provide method (issue #3339) had no `I`
+row of its own, so the refusal of `g4_witnessed_site_undo_in_arm.rvl` was a
+`missed-G4`. It was modelled, not filed here: the exporter now gives each
+bracket under an `if`/`else` arm its own row, and the same `SW` rule decides it.
 
 ## Why it is a ratchet
 

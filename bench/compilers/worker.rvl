@@ -1,0 +1,34 @@
+// The self-host compiler as one program, for bench/compilers.rvl.
+//
+// `drive(stage, input, path)` runs one compiler stage of selfhost/*.rvl over
+// one document and returns what that stage produces, so the same revl source
+// is emitted to each tier and timed as a process. A stage that reads IR takes
+// the reference IR as JSON text in `input`; every other stage takes revl source.
+//
+//   none          nothing: the process start and the read of the input
+//   lex           the token count of selfhost/lexer.rvl
+//   check         the admission verdict of lex, parse and check ("" admits)
+//   lower         the interchange IR (JSON text) of selfhost/lower.rvl
+//   emit_<tier>   IR -> target source, for py, rust and ts
+//   e2e_<tier>    source -> target source, the whole chain of compile.rvl
+use "../../selfhost/compile.rvl" { admit, compile_to_at }
+use "../../selfhost/lower.rvl" { lower_to_ir_at }
+use "../../selfhost/lexer.rvl" { lex_src }
+use "../../selfhost/emit_py.rvl" { emit_py_src }
+use "../../selfhost/emit_rust.rvl" { emit_rust_src }
+use "../../selfhost/emit_ts.rvl" { emit_ts_src }
+use "../../stdlib/json.rvl" { json_parse }
+
+pub fn drive(stage: Str, input: Str, path: Str) -> Str {
+  if (stage == "none") { return "" }
+  if (stage == "lex") { return `${lex_src(input).length()}` }
+  if (stage == "check") { return admit(input) }
+  if (stage == "lower") { return lower_to_ir_at(input, path) }
+  if (stage == "emit_py") { return emit_py_src(json_parse(input)) }
+  if (stage == "emit_rust") { return emit_rust_src(json_parse(input)) }
+  if (stage == "emit_ts") { return emit_ts_src(json_parse(input)) }
+  if (stage == "e2e_py") { return compile_to_at(input, "py", path) }
+  if (stage == "e2e_rust") { return compile_to_at(input, "rust", path) }
+  if (stage == "e2e_ts") { return compile_to_at(input, "ts", path) }
+  return `UNKNOWN_STAGE|${stage}`
+}

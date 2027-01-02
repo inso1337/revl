@@ -3340,10 +3340,11 @@ def sw_rows(rel: str, comp: str, terms: list,
     """The `SW` rows of one component: one per effect site whose acquisition
     head is a `witnessed` extern. `terms` are the component's
     `(index, kind, heads, inverse)` sites — the same tuples the `I` rows are
-    built from — and `extern_class_of` is the file's `EX` classification
-    table. A site of another kind, or one whose head is not a `witnessed`
-    extern, emits nothing: this row's domain is the witnessed site, and the
-    admitted twin (`put_w` with NO site `undo`) is IN it."""
+    built from, a bracket under an `if`/`else` arm of a provide method among
+    them (issue #3339) — and `extern_class_of` is the file's `EX`
+    classification table. A site of another kind, or one whose head is not a
+    `witnessed` extern, emits nothing: this row's domain is the witnessed
+    site, and the admitted twin (`put_w` with NO site `undo`) is IN it."""
     rows: list[str] = []
     for idx, kind, heads, inverse in terms:
         if kind != "effect" or not heads:
@@ -5840,6 +5841,63 @@ def export() -> tuple[list[str], dict[str, dict], dict[str, object]]:
                 return [f"{root}.{chain}" if chain else root
                         for root, chain, _ in found]
 
+            def effect_term(stmt: object, lets: dict) -> None:
+                """The `effect` term of one bracket: its acquisition heads and
+                the heads its `undo` spells or reaches. `lets` are the `let`
+                bindings in view at the site."""
+                primary = _term_heads(getattr(stmt, "acquire"))
+                inverse = _term_heads(getattr(stmt, "undo"))
+                # what the inverse reaches through an indirection (a
+                # dispatched arrow, a passed reference, a bound value),
+                # as `lower._walk_inverse_emissions` resolves it (#1792)
+                for head in inverse_reach_heads(
+                        getattr(stmt, "undo"), _InverseCtx(
+                            lets, emitting, extern_class_of,
+                            require_map, handles, psvc, aliases,
+                            services)):
+                    if head not in inverse:
+                        inverse.append(head)
+                    if "." in head:
+                        op_boundaries[head] = bounds.get(
+                            tuple(head.split(".", 1)), ("", []))[1]
+                terms.append((len(terms), "effect", primary, inverse))
+
+            def arm_terms(stmt: object, lets: dict) -> None:
+                """The brackets under the `if`/`else` arms of one
+                provide-method statement, each as its own `effect` term, in
+                source order and at any depth of nested `if` (issue #3339).
+
+                The checker registers such a bracket where it executes and
+                judges it as it does at the method's top level
+                (`lower._lower_control_stmt`, then the same step builder), so
+                the site rules read it: the witnessed site `undo` rule (`SW`)
+                and the inverse's teardown registrations (`U5`). Without a
+                term of its own the bracket is only heads on the `if`
+                statement's `raw` term, which no site rule reads, and a
+                refusal there is the fatal `missed-G4`.
+
+                The walk is the checker's: it stops at a `while`/`for` body
+                and skips a `verified` bracket, both of which the checker
+                refuses before it reaches the site, with a refusal that
+                carries no guarantee code.
+                The arm's calls are already on the record through the `if`
+                statement's own term, so nothing is recorded twice. An arm's
+                `let` is visible to the rest of that arm only."""
+                if type(stmt).__name__ != "IfStmt":
+                    return
+                for arm in (getattr(stmt, "then", None),
+                            getattr(stmt, "otherwise", None)):
+                    scope = dict(lets)
+                    for ms in arm or ():
+                        if type(ms).__name__ == "LetStmt" \
+                                and isinstance(getattr(ms, "name", None), str):
+                            scope[ms.name] = ms.value
+                        if isinstance(ms, (EffectStmt, LetEffect)):
+                            if not getattr(ms, "verified", False):
+                                effect_term(ms, scope)
+                        else:
+                            arm_terms(ms, scope)
+
             def classify_stmt(stmt: object) -> bool:
                 """Classify one statement; True when it holds a G4-shaped
                 violation: marker-presence != interface-declared emission."""
@@ -5850,22 +5908,7 @@ def export() -> tuple[list[str], dict[str, dict], dict[str, object]]:
                     inv_lets[stmt.name] = stmt.value
                 if isinstance(stmt, (EffectStmt, LetEffect)):
                     kinds.append("effect")
-                    primary = _term_heads(getattr(stmt, "acquire"))
-                    inverse = _term_heads(getattr(stmt, "undo"))
-                    # what the inverse reaches through an indirection (a
-                    # dispatched arrow, a passed reference, a bound value),
-                    # as `lower._walk_inverse_emissions` resolves it (#1792)
-                    for head in inverse_reach_heads(
-                            getattr(stmt, "undo"), _InverseCtx(
-                                inv_lets, emitting, extern_class_of,
-                                require_map, handles, psvc, aliases,
-                                services)):
-                        if head not in inverse:
-                            inverse.append(head)
-                        if "." in head:
-                            op_boundaries[head] = bounds.get(
-                                tuple(head.split(".", 1)), ("", []))[1]
-                    terms.append((len(terms), "effect", primary, inverse))
+                    effect_term(stmt, inv_lets)
                     # effect-form calls are STILL plain context: an emission
                     # call whose pairing is an inverse is refused (the
                     # g4_unmarked_emission fixture) — only `emit` marks a
@@ -5956,6 +5999,7 @@ def export() -> tuple[list[str], dict[str, dict], dict[str, object]]:
                                     if k not in pm.params}
                         for inner in pm.body:
                             classify_stmt(inner)
+                            arm_terms(inner, inv_lets)
             tsv.extend(f"T\t{rel}\t{c.name}\t{k}" for k in kinds)
             # model placement and reach facts (MP/ME, issue #1811)
             mp_rows, mp_named = model_place_rows(rel, c, model_roles,

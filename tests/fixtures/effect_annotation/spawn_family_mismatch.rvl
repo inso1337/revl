@@ -1,0 +1,10 @@
+// EFFECT_ANNOTATION (issue #3439): a `spawn` binding's family is the component
+// it instantiates. `: Task` names the service instead, and is refused with a
+// sentence naming `Worker`; `let w: Worker = ...` is admitted.
+service Task { fn go() -> Int }
+service Sup { fn run() -> Int }
+component Worker provides task: Task { provide task { fn go() { return 0 } } }
+component Supervisor provides sup: Sup {
+  let w: Task = effect spawn Worker with { } undo w.dispose()
+  provide sup { fn run() { return 0 } }
+}

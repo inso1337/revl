@@ -1,0 +1,7 @@
+// An arrow in value position. The Java tier has no type to give it: a lambda
+// needs a target type and an arrow's parameters are untyped, so an arrow can
+// only be bound with `let` and called.
+fn held(a: Int) -> Int {
+  let fs = [(n: Int) => n + 1]
+  return a
+}

@@ -83,6 +83,7 @@ _IMPORT_ALIAS = {
     "register_grammars": "_revl_register_grammars",
     "validate_retry": "_revl_validate_retry",
     "validate_retry_async": "_revl_validate_retry_async",
+    "validate_started": "_revl_validate_started",
     "produced_emit": "_revl_produced_emit",
     "extern_emit": "_revl_extern_emit",
     "Clock": "_revl_Clock",
@@ -99,6 +100,12 @@ _IMPORT_ALIAS = {
     "redact_text": "_revl_redact_text",
     "decode_value": "_revl_decode_value",
     "encode_value": "_revl_encode_value",
+    # issue #3449: the skip sentinel is imported from the shared runtime under
+    # an alias in the reserved `_revl_*` namespace: a revl identifier may
+    # start with `_`, so the bare `_RevlSkip` spelling is one a user `fn`
+    # could take and shadow at module scope (the same collision class this
+    # map exists for, see the header comment above).
+    "_RevlSkip": "_revl_skip_sentinel",
 }
 _RESERVED = _HOST_ROOTS | {"self"}
 
@@ -306,6 +313,9 @@ def _py_reaches_coroutine(node: Any, requires: Any = None,
     is a value, pruned."""
     if isinstance(node, dict):
         if node.get("kind") == "arrow" and node.get("async"):
+            return False
+        if node.get("kind") == "start":
+            # issue #3968: the task owns the coroutine; the handle is a value
             return False
         if _py_yields_coroutine(node, requires, async_locals):
             return True
@@ -663,24 +673,68 @@ def _pins(step: dict, slot: str) -> str:
     return ", ".join(f"{_mangle(n)}={_mangle(n)}" for n in names)
 
 
-def _coalescable_bracket(step: dict) -> bool:
-    """Whether a provide-method bracket's `undo` is an ABSOLUTE table inverse
-    on a literal or named key (issue #3304, `Frame.adopt_bracket`): `remove`
-    after `insert`, or the #1980 `match prev` restore. Both
-    set the key to a value fixed when the bracket registered, so a frame's
-    older record for the key does the newer one's work. The #2640 computed
-    list-append inverse is `table` too but drops one item from the list it
-    reads at undo time, so it is relative and never coalesced; so is a key the
-    undo would evaluate again (a call)."""
-    if step.get("inverse") != "table":
-        return False
+def _fixed_key(step: dict) -> bool:
+    """Whether a host write's key is a literal or a name. Any other key is
+    computed, and the `undo` would compute it again."""
+    return step["acquire"]["args"][0].get("kind") in ("lit", "name")
+
+
+def _names_a_value(node: Any) -> bool:
+    """Whether evaluating *node* only reads a value the body already holds: a
+    literal, a name, or `a ?? b` over those."""
+    if node.get("kind") == "bin" and node.get("op") == "??":
+        return _names_a_value(node["left"]) and _names_a_value(node["right"])
+    return node.get("kind") in ("lit", "name")
+
+
+def _removes_from_a_handle(step: dict) -> bool:
+    """Whether a provide-method bracket is `effect m.remove(k) undo
+    m.insert(k, v)` on a handle the component holds. A service's own `remove`
+    has a requirement as its target. The runtime checks that the handle is a
+    host `Map`."""
     acquire, undo = step.get("acquire") or {}, step.get("undo") or {}
-    key = (acquire.get("args") or [None])[0]
-    if not (isinstance(key, dict) and key.get("kind") in ("lit", "name")):
-        return False
-    if undo.get("kind") == "call":
-        return undo.get("method") == "remove"
-    return undo.get("kind") == "match"
+    target = acquire.get("target") or {}
+    args, back = acquire.get("args") or [], undo.get("args") or []
+    return ((acquire.get("kind"), acquire.get("method")) == ("call", "remove")
+            and (undo.get("kind"), undo.get("method")) == ("call", "insert")
+            and target.get("kind") == "name" and undo.get("target") == target
+            and len(args) == 1 and len(back) == 2 and back[0] == args[0])
+
+
+def _adopt_head(step: dict, expr) -> str:
+    """The head of the frame call that adopts a provide-method bracket's effect
+    (issue #3304).
+
+    An ABSOLUTE inverse sets the key to a value fixed when the bracket
+    registered, so a frame's older record for the key does the newer one's
+    work: `remove` after `insert`, or the #1980 `match prev` restore
+    (`Frame.adopt_bracket`, `Frame.adopt_restore`), and `insert` of a value the
+    body holds after `remove` (`Frame.adopt_remove`). It has to be on a literal
+    or named key: any other the undo would evaluate again. The restore and the
+    `remove` say whether they are, because one that finds its key absent is
+    handled in either case.
+
+    The #2640 computed list-append inverse is `table` too but drops one item
+    from the list it reads at undo time, so it is relative and adopted plainly."""
+    if _removes_from_a_handle(step):
+        fixed = _fixed_key(step) and _names_a_value(step["undo"]["args"][1])
+        return f"adopt_remove({expr(step['acquire']['target'])}, {fixed}, "
+    if step.get("inverse") != "table":
+        return "adopt("
+    undo = step["undo"]
+    if undo.get("kind") == "match":
+        return f"adopt_restore({expr(undo['scrutinee'])}, {_fixed_key(step)}, "
+    absolute = _fixed_key(step) and undo.get("method") == "remove"
+    return "adopt_bracket(" if absolute else "adopt("
+
+
+def _claim(acquire: Any, expr) -> str:
+    """A provide method's let-effect acquisition. An `insert_if_absent` on a
+    handle the component holds goes through `Frame.claim`, which journals it
+    (issue #3304)."""
+    claims = _is_map_cas(acquire) and acquire["target"].get("kind") == "name"
+    parts = [acquire["target"], *acquire["args"]] if claims else [acquire]
+    return f"_revl_frame.claim({', '.join(map(expr, parts))})" if claims else expr(acquire)
 
 
 def _inverse_lambda(step: dict, slot: str, params: str = "") -> str:
@@ -1460,6 +1514,9 @@ _CHAIN_FLAT_MIN = 16
 _CHAIN_KIND = "chain"
 # A comparison is never the last step of a chain: see `_flatten_chains`.
 _CHAIN_COMPARISONS = frozenset({"==", "===", "!=", "!==", "<", ">", "<=", ">="})
+# The keys a step keeps. Any other key on a `bin` node says something about the
+# whole value (`widen`, `interp_type`), so it moves to the `chain` node.
+_CHAIN_STEP_KEYS = frozenset({"kind", "op", "operands"})
 # The running value of a chain being rendered, in the `_revl*` namespace the
 # emitter reserves (`_EMITTER_TEMP_RE`).
 _CHAIN_TMP = "_revl_cv"
@@ -1497,8 +1554,8 @@ def _flatten_chains(node):
         return tuple(out) if isinstance(node, tuple) else out
     if not isinstance(node, dict):
         return node
-    # The head may carry the `widen` marker (the whole chain is converted to
-    # Float); it moves to the `chain` node, which `_expr` converts the same way.
+    # What the head says of its whole value (`widen`, the template operand's
+    # `interp_type`) moves to the `chain` node, which stands where it stood.
     if _chainable(node, head=True):
         steps = [node]
         left = node.get("left")
@@ -1513,17 +1570,16 @@ def _flatten_chains(node):
                 # left: `assert <long sum> == n` reads its two operands off that
                 # node (`_emit_assert`) to say what each side was.
                 head = steps.pop()
-            widen = steps[-1].get("widen")
             chain = {
+                **{k: v for k, v in steps[-1].items()
+                   if k not in _CHAIN_STEP_KEYS and k not in ("left", "right")},
                 "kind": _CHAIN_KIND,
                 "leaf": _flatten_chains(left),
                 "steps": [
-                    {**{k: v for k, v in step.items() if k not in ("left", "widen")},
+                    {**{k: v for k, v in step.items() if k in _CHAIN_STEP_KEYS},
                      "right": _flatten_chains(step.get("right"))}
                     for step in steps],
             }
-            if widen:
-                chain["widen"] = widen
             if head is None:
                 return chain
             return {**head, "left": chain, "right": _flatten_chains(head.get("right"))}
@@ -1919,6 +1975,9 @@ def _render_builtin(method, target: str, args: list, recv: str | None = None) ->
     the identity on python, the Str parse is not)."""
     if method == "length":
         return f"len({target})"
+    if method in ("done", "result", "cancel"):
+        # `Task[T]` (issue #3968): the runtime handle carries the three verbs
+        return f"{target}.{method}()"
     # issue #3426: `push` builds a longer list, so it goes through the
     # bound-checked `_revl_push` (a call past the session's `max_list` faults
     # there instead of allocating).
@@ -2655,6 +2714,9 @@ class _ComponentEmitter:
         # awaiting call site settles — so the await-seed must NOT fire inside an
         # arrow, only in the method body's own statement/return/expression spots.
         self._in_arrow = False
+        # issue #3968: the call node a `start` hands to the frame; its own
+        # await seed stays out, its arguments' seeds do not
+        self._start_head = None
         # issue #1603: are we rendering a provide-method body's VALUE positions
         # (a `return`, a `let`, a condition)? A call of an `emission` extern
         # there is a `return emit f(x)` / `let r = emit f(x)`: the `emit`
@@ -2865,6 +2927,24 @@ class _ComponentEmitter:
             return f"Stream.merge({args})"
         return self._expr(node, where)
 
+    def _started_call(self, call: dict, where: str) -> str:
+        """The call a `start` hands to the frame (issue #3968). A `validated`
+        completion with `retry` re-fires its call from a lambda that first runs
+        on the task's own tick, after the body has moved on; so its arguments
+        are evaluated here, in the body, and the lambda reads them bound."""
+        args = call.get("args") or []
+        validated = self._validated_call(call)
+        if validated is None or not validated[2] or not args:
+            return self._expr(call, where)
+        values = [self._expr(arg, where) for arg in args]
+        names = [f"_revl_a{index}" for index in range(len(args))]
+        call["args"] = [{"kind": "__rendered__", "text": name} for name in names]
+        try:
+            text = self._expr(call, where)
+        finally:
+            call["args"] = args
+        return f"(lambda {', '.join(names)}: {text})({', '.join(values)})"
+
     def _expr(self, expr: Any, where: str) -> str:
         if not isinstance(expr, dict) or "kind" not in expr:
             raise EmitError(f"{where}: malformed expression {expr!r}")
@@ -2882,6 +2962,22 @@ class _ComponentEmitter:
             inner = {k: v for k, v in expr.items() if k != "widen"}
             return f"float({self._expr(inner, where)})"
         kind = expr["kind"]
+        if kind == "start":
+            # issue #3968: `let t = start <call>`. The call renders exactly as
+            # it would when awaited, minus the await seed: under `_in_arrow`
+            # the seed stays out (item 141's rule), so the coroutine (or
+            # `Job.run` handle) reaches `Frame.start` unsettled and runs as a
+            # task the frame owns. Only the started call's OWN seed stays
+            # out (`_start_head` is that node): its arguments are the body's
+            # and keep theirs, so an async call among them is awaited before
+            # the task starts.
+            prev_head = self._start_head
+            self._start_head = expr.get("inner")
+            try:
+                inner = self._started_call(expr.get("inner"), where)
+            finally:
+                self._start_head = prev_head
+            return f"_revl_frame.start({inner}, {expr.get('label')!r})"
         if kind in ("decode", "encode"):
             return _codec_call(expr, self._expr(expr.get("value"), where))
         if kind == "builtin":
@@ -2968,6 +3064,7 @@ class _ComponentEmitter:
             # coroutine leaks unawaited. `_py_yields_coroutine` is the same
             # predicate the arrow renderer uses, so the two stay in lockstep.
             awaited = (self._in_async and not self._in_arrow
+                       and expr is not self._start_head
                        and _py_yields_coroutine(expr, self.requires))
             settled = f"(await {rendered})" if awaited else rendered
             # item 257: the validate-on-response seam. A `validated` emission's
@@ -3001,6 +3098,13 @@ class _ComponentEmitter:
                     # the text is already in the module's one registry, and
                     # inlining it at every call site would put a multi-kilobyte
                     # literal in the middle of an expression for no gain.
+                    if expr is self._start_head:
+                        # issue #3968: the task awaits and validates; the
+                        # body only hands the coroutine to the frame
+                        self.uses.add("validate_retry_async")
+                        return (f"_revl_validate_retry_async("
+                                f"lambda: {rendered}, {retry}, {schema!r}, "
+                                f"{where!r}, {ctors}{tail}, grammar={gkey!r})")
                     if awaited:
                         self.uses.add("validate_retry_async")
                         return (f"(await _revl_validate_retry_async("
@@ -3010,6 +3114,10 @@ class _ComponentEmitter:
                     return (f"_revl_validate_retry(lambda: {rendered}, {retry}, "
                             f"{schema!r}, {where!r}, {ctors}{tail}, "
                             f"grammar={gkey!r})")
+                if expr is self._start_head:
+                    self.uses.add("validate_started")
+                    return (f"_revl_validate_started({rendered}, {schema!r}, "
+                            f"{where!r}, {ctors}, {gkey!r})")
                 self.uses.add("validate_response")
                 return (f"_revl_validate({settled}, {schema!r}, {where!r}, "
                         f"{ctors}, {gkey!r})")
@@ -3091,6 +3199,7 @@ class _ComponentEmitter:
             # there stays a plain coroutine-returning lambda its awaiting call
             # site settles, never an `await` inside a lambda.
             if self._in_async and not self._in_arrow \
+                    and expr is not self._start_head \
                     and name in (_PY_COLORED_FNS | _PY_ASYNC_EXTERNS):
                 return f"(await {name}({args}))"
             return f"{name}({args})"
@@ -3843,6 +3952,7 @@ class _ComponentEmitter:
         call = (f"{_runtime_ref('extern_emit')}(_revl_ctx, {name!r}, {name}, "
                 f"({args}{',' if args else ''}){budget}{register})")
         if self._in_async and not self._in_arrow \
+                and expr is not self._start_head \
                 and name in (_PY_COLORED_FNS | _PY_ASYNC_EXTERNS):
             return f"(await {call})"
         return call
@@ -4643,10 +4753,8 @@ class _ComponentEmitter:
                 out.add(indent + 1,
                         f"yield _revl_frame._guard({_inverse_lambda(step, 'undo')}: "
                         f"{self._inverse_expr(step.get('undo'), where)})")
-                # issue #3304: an absolute table inverse may be coalesced with
-                # the frame's older record for the same key
-                adopt = "adopt_bracket" if _coalescable_bracket(step) else "adopt"
-                out.add(indent, f"_revl_frame.{adopt}(_revl_ctx.effect({fn}, {self._label(label)!r}))")
+                adopt = _adopt_head(step, lambda node: self._expr(node, where))
+                out.add(indent, f"_revl_frame.{adopt}_revl_ctx.effect({fn}, {self._label(label)!r}))")
         elif kind == "let-effect":
             wit = self._witnessed_extern(step.get("acquire"))
             if wit is not None:
@@ -4664,7 +4772,7 @@ class _ComponentEmitter:
                         f"Use a synchronous method instead, or perform the async operation "
                         f"outside the effect context.")
                 bind = _ident(step.get("bind"), f"{where}: bind")
-                acquire = self._expr(acquire_node, where)
+                acquire = _claim(acquire_node, lambda node: self._expr(node, where))
                 undo = self._inverse_expr(step.get("undo"), where)
                 head = _inverse_lambda(step, "undo", bind)
                 if _is_map_cas(step.get("acquire")):
@@ -6429,22 +6537,41 @@ def _emit_externs(externs: list, crossings: dict | None = None,
     return out
 
 
-def _emit_tests(tests: list) -> "_Lines":
+def _emit_tests(tests: list, uses_tasks: bool = False) -> "_Lines":
     out = _Lines()
     out.add(0, "REVL_TESTS = []")
     out.add(0)
     if any(test.get("lifecycle") for test in tests):
-        out.extend(_emit_lifecycle_harness())
+        out.extend(_emit_lifecycle_harness(uses_tasks))
+    # issue #3449: the skip sentinel is NOT emitted per module. It is defined
+    # once in backends/python/runtime.py and imported through
+    # `_skip_sentinel_imports` (like the `Ok`/`Err` cases), so the runner
+    # catches it by isinstance: one class object per process, and no marker
+    # attribute any exception could carry to mask a real failure as a skip.
     for index, test in enumerate(tests):
         fn_name = f"test_{index}"
+        skip = test.get("skip")
+        body_name = f"{fn_name}_body" if skip else fn_name
         if test.get("lifecycle"):
-            out.extend(_emit_lifecycle_test(test, fn_name))
-            out.add(0, f"REVL_TESTS.append(({test['name']!r}, {fn_name}))")
+            out.extend(_emit_lifecycle_test(test, body_name))
+        else:
+            out.add(0, f"def {body_name}():")
+            _fn_block(test.get("body"), out, 1)
             out.add(0)
-            continue
-        out.add(0, f"def {fn_name}():")
-        _fn_block(test.get("body"), out, 1)
-        out.add(0)
+        if skip:
+            # the skip is decided before the body (and before a lifecycle
+            # test creates its context), so a skipped body never runs. The
+            # sentinel is the shared runtime's `_RevlSkip`, referenced through
+            # its `_revl_*` import alias.
+            sentinel = _runtime_ref("_RevlSkip")
+            out.add(0, f"def {fn_name}():")
+            if "when" in skip:
+                out.add(1, f"if {_expr(skip['when'])}:")
+                out.add(2, f"raise {sentinel}({skip['reason']!r})")
+            else:
+                out.add(1, f"raise {sentinel}({skip['reason']!r})")
+            out.add(1, f"{body_name}()")
+            out.add(0)
         out.add(0, f"REVL_TESTS.append(({test['name']!r}, {fn_name}))")
         out.add(0)
     return out
@@ -6623,6 +6750,59 @@ def _revl_collect_inverse_residue(fiber):
     return list(getattr(frame, "compensation_residue", ())) if frame is not None else []
 '''
 
+# issue #3968: a document that starts a task (`let t = start <call>`) gets a
+# harness that also collects the frame's task residue (a failure nobody read,
+# recorded at disposal) and reports it under `assert no_residue`. The base
+# harness text above is left byte-identical for every other document: the
+# self-host emitter (selfhost/emit_py.rvl) refuses `start` and keeps emitting
+# the base harness, and the parity suite holds both emitters to the same
+# bytes. Each `old` below must occur in `_LIFECYCLE_HARNESS` exactly once, so
+# a drift of the base text is caught at emit time rather than hidden.
+_TASK_RESIDUE_PATCH = (
+    (
+        '    inverse_residue = globals().get("_REVL_INVERSE_RESIDUE", [])\n'
+        '    if not changed and not unreleased and not inverse_residue:\n'
+        '        return\n',
+        '    collected = globals().get("_REVL_INVERSE_RESIDUE", [])\n'
+        '    task_residue = [r for r in collected if r.get("kind") == "task-residue"]\n'
+        '    inverse_residue = [r for r in collected if r.get("kind") != "task-residue"]\n'
+        '    if not changed and not unreleased and not inverse_residue and not task_residue:\n'
+        '        return\n',
+    ),
+    (
+        '        ) + " (R4)")\n'
+        '    raise AssertionError(where + ": residue \u2014 " + " | ".join(detail))\n',
+        '        ) + " (R4)")\n'
+        '    if task_residue:\n'
+        '        detail.append("started tasks failed unread: " + "; ".join(\n'
+        '            f"{r.get(\'component\', \'<unknown>\')}.{r.get(\'method\', \'<unknown>\')}: "\n'
+        '            f"{r.get(\'error\', {}).get(\'message\', \'\')}"\n'
+        '            for r in task_residue\n'
+        '        ))\n'
+        '    raise AssertionError(where + ": residue \u2014 " + " | ".join(detail))\n',
+    ),
+    (
+        '    return list(getattr(frame, "compensation_residue", ())) if frame is not None else []\n',
+        '    if frame is None:\n'
+        '        return []\n'
+        '    return (list(getattr(frame, "compensation_residue", ()))\n'
+        '            + list(getattr(frame, "task_residue", ())))\n',
+    ),
+)
+
+
+def _ir_starts_tasks(ir: dict) -> bool:
+    """Whether any component body carries a `start` node (issue #3968)."""
+    def walk(node) -> bool:
+        if isinstance(node, dict):
+            if node.get("kind") == "start":
+                return True
+            return any(walk(v) for v in node.values())
+        if isinstance(node, list):
+            return any(walk(v) for v in node)
+        return False
+    return walk(ir.get("components") or [])
+
 
 def _render_providers(ir: dict) -> str:
     """`_REVL_PROVIDERS`: each provision key, sorted, to the components that
@@ -6637,13 +6817,21 @@ def _render_providers(ir: dict) -> str:
         for key, names in sorted(providers.items())) + "}"
 
 
-def _emit_lifecycle_harness() -> "_Lines":
+def _emit_lifecycle_harness(uses_tasks: bool = False) -> "_Lines":
     out = _Lines()
     out.add(0, f"_REVL_ACQUIRE = {_LIFECYCLE_ACQUIRE!r}")
     out.add(0, "_REVL_INVERSE_RESIDUE = []")
     out.add(0, "_REVL_LIVE = {}")
     out.add(0)
-    for line in _LIFECYCLE_HARNESS.strip("\n").split("\n"):
+    harness = _LIFECYCLE_HARNESS
+    if uses_tasks:
+        for old, new in _TASK_RESIDUE_PATCH:
+            if harness.count(old) != 1:
+                raise EmitError("the lifecycle harness text no longer carries the "
+                                "lines the task-residue report is spliced into "
+                                "(issue #3968); update _TASK_RESIDUE_PATCH")
+            harness = harness.replace(old, new)
+    for line in harness.strip("\n").split("\n"):
         out.add(0, line)
     out.add(0)
     out.add(0)
@@ -6902,6 +7090,24 @@ def _builtin_result_imports(ir: dict) -> "set[str]":
         for case in spec.get("cases") or []
     }
     return {name for name in ("Ok", "Err") if name not in user_cases}
+
+
+def _skip_sentinel_imports(ir: dict) -> "set[str]":
+    """The skip sentinel this module must IMPORT from the shared runtime:
+    `{"_RevlSkip"}` when a test unit carries a `skip` modifier, else the empty
+    set (issue #3449, aligned with docs/design/dx/1-test-and-assert.md: the
+    sentinel is defined ONCE in `backends/python/runtime.py` and imported like
+    the `Ok`/`Err` cases in `_builtin_result_imports`, so the runner catches
+    it by isinstance and no per-module class can split its identity across
+    module boundaries: a per-module class would force marker-attribute
+    recognition, which any exception carrying the attribute would satisfy,
+    masking a real failure as a skip).
+
+    Gated on the same condition the skip wrapper emission uses, so a
+    skip-free document's import line is unchanged (byte-identical)."""
+    if any(test.get("skip") for test in ir.get("tests") or []):
+        return {"_RevlSkip"}
+    return set()
 
 
 # ------------------------------------------------------------ typed holes
@@ -7814,6 +8020,10 @@ def emit(ir: dict) -> str:
         # same `_uses_builtin_result` the per-module class emission used, so a
         # `Result`-free document's import line is unchanged.
         | _builtin_result_imports(ir)
+        # issue #3449: the skip sentinel likewise comes from the shared runtime
+        # (defined once, caught by the runner via isinstance), imported only
+        # when a test carries a `skip` modifier.
+        | _skip_sentinel_imports(ir)
     )
 
     # Delivery semantics (item 44): the reference runtime driver may auto-retry
@@ -8273,7 +8483,7 @@ def emit(ir: dict) -> str:
     if externs:
         out.extend(_emit_externs(externs, crossings, gated=bool(components)))
     if tests:
-        out.extend(_emit_tests(tests))
+        out.extend(_emit_tests(tests, uses_tasks=_ir_starts_tasks(ir)))
     if fault_tests:
         out.extend(_emit_fault_tests(fault_tests, names))
     out.add(0, "SERVICES = {")

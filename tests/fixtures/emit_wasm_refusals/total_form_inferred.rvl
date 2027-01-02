@@ -1,0 +1,24 @@
+// Total-form calls where the reference INFERS a type. Its `_builtin_type`
+// refuses the call by name ("unsupported builtin method"); the port names each
+// site. `return match a.checked_add(b) {...}` is lowered without inference and
+// stays in the corpus.
+fn total(a: Int, b: Int) -> Int {
+  let x = match a.checked_add(b) { Ok(z) => z, Err(e) => 0 }
+  return x
+}
+
+fn wrapped(a: Int, b: Int) -> Int {
+  let o = Some(a.checked_add(b))
+  return 0
+}
+
+fn compared(a: Int, b: Int, r: Result[Int, Str]) -> Bool {
+  let c = a.checked_add(b) == r
+  let d = r == a.checked_sub(b)
+  return r == a.checked_mul(b)
+}
+
+fn defaulted(a: Int, b: Int, r: Result[Int, Str]) -> Result[Int, Str] {
+  let e = Some(a.checked_add(b)) ?? r
+  return Some(a.checked_sub(b)) ?? r
+}

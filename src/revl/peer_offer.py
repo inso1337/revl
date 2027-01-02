@@ -71,7 +71,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Mapping, MutableSet, Optional
+from typing import Mapping, MutableSet, Optional, Sequence
 
 from . import cap_order
 from .attest import NotCanonicalizable, _canonical_bytes, key_id
@@ -493,6 +493,79 @@ def offer_eligible(record: Mapping, slot: PlacementSlot, key: bytes, *,
         root=root, require_hardware_root=require_hardware_root,
         require_bound_receipt_key=False, tee_ledger=tee_ledger, now=now)
     return ok, reason
+
+
+@dataclass(frozen=True)
+class MemberVerdict:
+    """One roster member's answer from :func:`admissible_set`: whether it was
+    kept for the slot and the reason, which on a drop names the first gate
+    that refused it (the gates :func:`offer_eligible` applies, in its order)."""
+
+    peer_id: str
+    admissible: bool
+    reason: str
+
+
+def admissible_set(roster: Sequence[str], offers: Mapping[str, Mapping],
+                   slot: PlacementSlot, keys: Mapping[str, bytes],
+                   **gates) -> tuple[MemberVerdict, ...]:
+    """The members of ``roster`` whose signed offer is eligible for ``slot``,
+    each with the reason it was kept or dropped. Pure: the same inputs give
+    the same verdicts, in roster order.
+
+    ``roster`` is the admitted members in the pool's order; ``offers`` maps a
+    peer id to that peer's signed offer and ``keys`` to the key it is checked
+    under. Every filter is :func:`offer_eligible`'s, so there is one policy
+    and not a second one here. An offer from a peer outside the roster is
+    never admissible: it is reported as dropped after the members, so a
+    caller sees it was offered and refused. ``gates`` is passed through to
+    :func:`offer_eligible` (an attestation root, a replay ledger)."""
+    verdicts: list[MemberVerdict] = []
+    members = list(roster)
+    for peer_id in members:
+        verdicts.append(MemberVerdict(peer_id, *_member_eligible(
+            peer_id, offers, slot, keys, gates)))
+    for peer_id in sorted(p for p in offers if p not in set(members)):
+        verdicts.append(MemberVerdict(
+            str(peer_id), False,
+            "not a roster member: an offer is read only from an admitted "
+            "member of the pool"))
+    return tuple(verdicts)
+
+
+def _member_eligible(peer_id: str, offers: Mapping[str, Mapping],
+                     slot: PlacementSlot, keys: Mapping[str, bytes],
+                     gates: Mapping) -> tuple[bool, str]:
+    record = offers.get(peer_id)
+    if not isinstance(record, Mapping):
+        return False, "no signed offer from this member"
+    key = keys.get(peer_id)
+    if not isinstance(key, (bytes, bytearray)) or not key:
+        return False, "no key is pinned for this member"
+    if record.get("peer_id") != peer_id:
+        return False, (f"the offer names peer {record.get('peer_id')!r}, not "
+                       f"the member {peer_id!r}")
+    return offer_eligible(record, slot, bytes(key), **gates)
+
+
+def confirm_ranked(pick: Optional[str], roster: Sequence[str],
+                   offers: Mapping[str, Mapping], slot: PlacementSlot,
+                   keys: Mapping[str, bytes], **gates
+                   ) -> tuple[Optional[str], str]:
+    """Re-apply the admissible-set filters to the member a ranker picked.
+
+    A ranker (a heuristic or a model) may only reorder members that were
+    already admissible: ``(pick, reason)`` when ``pick`` is a roster member
+    the filters keep, ``(None, reason)`` otherwise, so a ranker can never add
+    a member."""
+    if pick is None or pick not in list(roster):
+        return None, (f"refused: the ranker picked {pick!r}, which is not a "
+                      f"roster member")
+    ok, reason = _member_eligible(pick, offers, slot, keys, gates)
+    if not ok:
+        return None, (f"refused: the ranker picked {pick!r}, which is not "
+                      f"admissible: {reason}")
+    return pick, reason
 
 
 def offer_admission(record: Mapping, slot: PlacementSlot, key: bytes, *,

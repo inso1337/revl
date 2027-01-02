@@ -4,7 +4,7 @@
 // The emitter's Opt checks test `=== undefined` (a `match` arm, a `?.`), and
 // the wire carries `None` as JSON `null`, so a `null` passed through by
 // `decodeAs` took the `Some` arm and bound `null`. The end-to-end placements
-// (py -> ts, ts -> py, ts -> ts) are tests/test_ts_seam_opt_1619.py.
+// (py -> ts, ts -> py, ts -> ts) are tests/fixtures/ts_seam/opt_1619.rvl.
 import { describe, expect, it } from 'vitest'
 
 import { decodeAs } from '../bridge.ts'
@@ -33,7 +33,7 @@ describe('decodeAs: a declared Opt', () => {
     expect(decodeAs([1, null], 'List[Opt[Int]]', TYPES)).toEqual([1n, undefined])
   })
 
-  it('leaves a null that is not declared Opt alone', () => {
-    expect(decodeAs(null, 'Str', TYPES)).toBeNull()
+  it('refuses a null that is not declared Opt', () => {
+    expect(() => decodeAs(null, 'Str', TYPES)).toThrow('expected Str')
   })
 })

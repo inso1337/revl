@@ -1,0 +1,7 @@
+// A local arrow named as a value. The binding has no Java declaration to refer
+// to, so the name can only be called.
+fn held(a: Int) -> Int {
+  let inc = (n: Int) => n + 1
+  let fs = [inc]
+  return a
+}

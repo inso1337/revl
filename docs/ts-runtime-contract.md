@@ -140,8 +140,8 @@ to the extern's **declared return type** on the way out. `Int` is a `bigint` on
 this tier, while a verbatim JS body naturally yields a `number`, most often
 from `Math.floor(...)`. For a body declared `-> Int`, the emitter wraps it as
 `return revlToBigInt((() => { ... })())`. The body keeps its shape and its own
-`return` statements, and the value that leaves the function is a `bigint`. The coercion follows the three cases that `bridge.ts`'s
-`toBigInt` uses at the wire seam (issue #1566), in the same order, so the two
+`return` statements, and the value that leaves the function is a `bigint`. The coercion follows the declared type, as `bridge.ts`'s
+`decodeAs` does at the wire seam (issue #1566), so the two
 sides of one boundary cannot disagree, and it is applied to the declared type
 rather than to a guessed value
 because nothing at the boundary says which numbers are `Int`s. `Int` is the
@@ -150,6 +150,24 @@ only return type that needs it (`Int32`/`Float` are already a `number`,
 and the helper is emitted only in a module that has such an extern. Issue #2147;
 without it the emitted function's `bigint` annotation was false and the value
 threw `Cannot mix BigInt and other types` at its first use in arithmetic.
+
+### Checked parallel emissions (item 259)
+
+A run of `emit` steps the checker proved independent
+(`docs/design/259-checked-parallel-emissions.md`) fans out on the **py and ts
+tiers only**. On ts the emitter renders the group as
+`await revlParallel([...])` under the same gate as py: every member is an
+awaited, idempotent emission whose compensation is idempotent or absent, with
+no approval and no spawn-handle call, so its records are produced on the
+branch's own async chain. Each branch records into its own sink (an
+`AsyncLocalStorage` created on the first group that runs), every branch is
+driven to completion, and at the join the sinks are replayed in plan order
+(`revlFlush`), the compensation of each branch that succeeded is registered in
+plan order, and the first fault in plan order is raised once
+(`revlRaiseFirst`). A host without `AsyncLocalStorage` cannot keep the
+branches' records apart, so `revlParallel` runs the group sequentially there.
+**go, rust, java and wasm run every group sequentially**: correct, without the
+latency gain. The gate is `backends/typescript/test_parallel_259_ts.py`.
 
 The Temporal emission target (`emit(ir, target="temporal")`) obeys the same
 rules and additionally imports `@temporalio/workflow`, which its own worker

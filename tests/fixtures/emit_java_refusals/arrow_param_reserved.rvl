@@ -1,0 +1,6 @@
+// An arrow parameter that spells a name the emitted module's scaffolding
+// occupies.
+fn shifted(a: Int) -> Int {
+  let inc = (root: Int) => root + 1
+  return inc(a)
+}

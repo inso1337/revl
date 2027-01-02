@@ -52,3 +52,155 @@ fn widened(a: Int, x: Float) -> Bool {
 
 // issue #3512: `?.indexOf(v, from)` pulls in the same start-index helper.
 fn next_opt(s: Opt[Str], i: Int) -> Opt[Int] { return s?.indexOf(".", i) }
+
+// Chains no one-family text covers (issue #4248): `/`, `%`, `& | ^`, shifts,
+// `==`, `!=` and mixed operators carry the running value in `_revl_cv`. Each
+// edge is here: 15 operators keep the nested text, 16 are written flat, and 120
+// is past what CPython loads nested.
+fn quot15(x: Float, y: Float) -> Float {
+  return x / y / x / y / x / y / x / y / x / y / x / y / x / y / x / y
+}
+fn quot16(x: Float, y: Float) -> Float {
+  return x / y / x / y / x / y / x / y / x / y / x / y / x / y / x / y / x
+}
+fn quot120(x: Float) -> Float {
+  return x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x
+}
+fn rems15(a: Int, b: Int) -> Int {
+  return a % b % 7 % b % 7 % b % 7 % b % 7 % b % 7 % b % 7 % b % 7 % b
+}
+fn rems16(a: Int, b: Int) -> Int {
+  return a % b % 7 % b % 7 % b % 7 % b % 7 % b % 7 % b % 7 % b % 7 % b % 7
+}
+fn rems120(a: Int) -> Int {
+  return a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a
+}
+fn frems(x: Float, y: Float) -> Float {
+  return x % y % 2.5 % y % 2.5 % y % 2.5 % y % 2.5 % y % 2.5 % y % 2.5 % y % 2.5 % y % 2.5
+}
+fn masks(a: Int32, b: Int32) -> Int32 {
+  return a & b & a & b & a & b & a & b & a & b & a & b & a & b & a & b & a
+}
+fn sets(a: Int32, b: Int32) -> Int32 {
+  return a | b | a | b | a | b | a | b | a | b | a | b | a | b | a | b | a
+}
+fn flips(a: Int32, b: Int32) -> Int32 {
+  return a ^ b ^ a ^ b ^ a ^ b ^ a ^ b ^ a ^ b ^ a ^ b ^ a ^ b ^ a ^ b ^ a
+}
+fn shifts(a: Int32, b: Int32) -> Int32 {
+  return a << b >> a << b >> a << b >> a << b >> a << b >> a << b >> a << b >> a << b >> a
+}
+fn bits(a: Int32, b: Int32) -> Int32 {
+  return (((((((((((((((((a & b) | a) ^ b) << a) >> b) & a) | b) ^ a) << b) >> a) & b) | a) ^ b) << a) >> b) & a) | b) ^ a
+}
+// A comparison at the head stays a comparison over the chain, so 16 `==` are
+// one over 15 steps and 15 stay nested.
+fn same15(a: Bool, b: Bool) -> Bool {
+  return a == b == a == b == a == b == a == b == a == b == a == b == a == b == a == b
+}
+fn same16(a: Bool, b: Bool) -> Bool {
+  return a == b == a == b == a == b == a == b == a == b == a == b == a == b == a == b == a
+}
+fn same120(a: Bool) -> Bool {
+  return a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a == a
+}
+fn differs(a: Bool, b: Bool) -> Bool {
+  return a != b == a != b != a == b != a != b == a != b != a == b != a != b == a != b != a == b
+}
+fn decided(a: Int, b: Int) -> Bool {
+  return a == b || a == 0 || a == 1 || a == 2 || a == 3 || a == 4 || a == 5 || a == 6 || a == 7 || a == 8 || a == 9 || a == 10 || a == 11 || a == 12 || a == 13 || a == 14 || a == 15 || a == 16
+}
+fn scaled15(a: Int, b: Int) -> Int {
+  return a * b % 9 * b % 9 * b % 9 * b % 9 * b % 9 * b % 9 * b % 9 * b
+}
+fn scaled16(a: Int, b: Int) -> Int {
+  return a * b % 9 * b % 9 * b % 9 * b % 9 * b % 9 * b % 9 * b % 9 * b % 9
+}
+fn scaled120(x: Float) -> Float {
+  return x * x / 2.0 % x * 2.0 / x % 2.0 * x / 2.0 % x * 2.0 / x % 2.0 * x / 2.0 % x * 2.0 / x % 2.0 * x / 2.0 % x * 2.0 / x % 2.0 * x / 2.0 % x * 2.0 / x % 2.0 * x / 2.0 % x * 2.0 / x % 2.0 * x / 2.0 % x * 2.0 / x % 2.0 * x / 2.0 % x * 2.0 / x % 2.0 * x / 2.0 % x * 2.0 / x % 2.0 * x / 2.0 % x * 2.0 / x % 2.0 * x / 2.0 % x * 2.0 / x % 2.0 * x / 2.0 % x * 2.0 / x % 2.0 * x / 2.0 % x * 2.0 / x % 2.0 * x / 2.0 % x * 2.0 / x % 2.0 * x / 2.0 % x * 2.0 / x % 2.0 * x / 2.0 % x * 2.0 / x % 2.0 * x / 2.0 % x * 2.0 / x % 2.0 * x / 2.0 % x * 2.0 / x % 2.0 * x / 2.0 % x * 2.0 / x % 2.0 * x / 2.0 % x * 2.0 / x % 2.0
+}
+fn wrapped(a: Int, b: Int) -> Int {
+  return (((((((((((((((((((a + b) * 3) - b) % 3) + b) * 3) - b) % 3) + b) * 3) - b) % 3) + b) * 3) - b) % 3) + b) * 3) - b) % 3
+}
+// An operand binding its own running value, and one dividing: a divisor that is
+// not a name takes the `_revl_dn`/`_revl_dd` forms.
+fn nested(x: Float, y: Float) -> Float {
+  return x / (y / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x) * (x + y) / (y / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x) * (x + y) / (y / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x) * (x + y) / (y / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x) * (x + y) / (y / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x) * (x + y) / (y / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x) * (x + y) / (y / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x) * (x + y) / (y / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x) * (x + y)
+}
+fn halve(x: Float) -> Float {
+  return x / 2.0
+}
+// The chain is measured before `halve` is written in line: 15 operators over an
+// inlined division stay nested.
+fn inlined15(x: Float) -> Float {
+  return halve(x) / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x
+}
+fn inlined16(x: Float) -> Float {
+  return halve(x) / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x
+}
+fn shown(x: Float) -> Str {
+  return `${x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x} and ${x * x / x * x / x * x / x * x / x * x / x * x / x * x / x * x / x * x}`
+}
+// A Bool chain in a template prints `true`, at any length (issue #4266).
+fn told16(p: Bool, q: Bool) -> Str {
+  return `${p && q && p && q && p && q && p && q && p && q && p && q && p && q && p && q} ${p || q || p || q || p || q || p || q || p || q || p || q || p || q || p || q}`
+}
+fn told17(p: Bool, q: Bool) -> Str {
+  return `${p && q && p && q && p && q && p && q && p && q && p && q && p && q && p && q && p} ${p || q || p || q || p || q || p || q || p || q || p || q || p || q || p || q || p}`
+}
+fn told_compared(a: Int, b: Int) -> Str {
+  return `${a + b + a + b + a + b + a + b + a + b + a + b + a + b + a + b + a + b == b}`
+}
+// The Int -> Float marker on the head of a chain, and on a step in its middle,
+// where it ends the spine: too few operators are left above it at 15.
+fn widened_head(a: Int, b: Int, x: Float) -> Bool {
+  return x == a % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b
+}
+fn widened_low(a: Int, b: Int, x: Float, c: Bool) -> Bool {
+  return a % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b == x == c == c == c == c == c == c == c == c == c == c == c == c == c == c == c == c == c
+}
+fn widened_mid(a: Int, b: Int, x: Float, c: Bool) -> Bool {
+  return a % b % b % b % b == x == c == c == c == c == c == c == c == c == c == c == c == c == c == c == c
+}
+// `??` ends a spine, whether it is the leaf, an operand or the head.
+fn fallback_leaf(o: Opt[Int], a: Int) -> Int {
+  return (o ?? a) % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a % a
+}
+fn fallback_operand(o: Opt[Int], a: Int) -> Int {
+  return a % (o ?? a) * a % (o ?? a) * a % (o ?? a) * a % (o ?? a) * a % (o ?? a) * a % (o ?? a) * a % (o ?? a) * a % (o ?? a) * a
+}
+fn fallback_head(o: Opt[Int], a: Int) -> Int {
+  return o ?? (a % a % 5 % a % 5 % a % 5 % a % 5 % a % 5 % a % 5 % a % 5 % a % 5)
+}
+// A failing assert still names both sides of a comparison over a chain.
+fn checked(a: Int, b: Int, x: Float) -> Int {
+  assert a % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b == b
+  assert x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x < x
+  assert a % b % b % b % b % b % b % b % b % b % b % b % b % b % b != b
+  return a
+}
+// The second renderer.
+service Runs {
+  fn quot(x: Float) -> Float
+  fn quot15(x: Float) -> Float
+  fn rem(a: Int, b: Int) -> Int
+  fn mix(a: Int, b: Int) -> Int
+  fn bits(a: Int32, b: Int32) -> Int32
+  fn same(a: Bool, b: Bool) -> Bool
+  fn told(p: Bool, q: Bool) -> Str
+  fn near(a: Int, b: Int, x: Float) -> Bool
+  fn other(o: Opt[Int], a: Int) -> Int
+}
+component Runner provides runs: Runs {
+  provide runs {
+    fn quot(x) = x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x
+    fn quot15(x) = x / x / x / x / x / x / x / x / x / x / x / x / x / x / x / x
+    fn rem(a, b) = a % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b
+    fn mix(a, b) = (((((((((((((((a + b) * 3) - b) % 3) + b) * 3) - b) % 3) + b) * 3) - b) % 3) + b) * 3) - b) % 3
+    fn bits(a, b) = (((((((((((((((a & b) | b) ^ b) >> b) << b) & b) | b) ^ b) >> b) << b) & b) | b) ^ b) >> b) << b) & b
+    fn same(a, b) = a == b != b == b != b == b != b == b != b == b != b == b != b == b != b == b != b == b
+    fn told(p, q) = `${p || q || p || q || p || q || p || q || p || q || p || q || p || q || p || q || p}`
+    fn near(a, b, x) = x == a % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b % b
+    fn other(o, a) = (o ?? a) * (o ?? a) % a * (o ?? a) % a * (o ?? a) % a * (o ?? a) % a * (o ?? a) % a * (o ?? a) % a * (o ?? a) % a * (o ?? a) % a
+  }
+}

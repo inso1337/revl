@@ -288,7 +288,11 @@ def _ts_type(name: object, known_types: "frozenset[str]" = frozenset()) -> str:
     if generic:
         head, inner = generic.group(1), generic.group(2)
         if head == "List":
-            return f"{_ts_type(inner, known_types)}[]"
+            # A union element (`Opt`, `Result`) is parenthesised: `[]` binds
+            # tighter than `|` (issue #2297, the v3 path's `_ts_v3_list_type`).
+            return _ts_v3_list_type(_ts_type(inner, known_types))
+        if head == "Task":
+            return f"RevlTask<{_ts_type(inner, known_types)}>"
         if head == "Opt":
             return f"{_ts_type(inner, known_types)} | undefined"
         if head == "Map":
@@ -1058,7 +1062,7 @@ def _fn_call(node: dict, ctx: "_Ctx") -> str:
     # frontend admits such a call only inside an async provide method, so
     # `in_async` must hold — otherwise the checker is wrong and this crashes
     # honestly rather than emitting an un-awaited Promise into a sync function.
-    if name in ctx.async_names:
+    if name in ctx.async_names and node is not ctx.start_node:
         if not ctx.in_async:
             raise EmitError(
                 f"async extern `{name}` called outside an async context — the "
@@ -1290,6 +1294,8 @@ def _expr(node: object, ctx: "_Ctx") -> str:
     kinds require it and refuse clearly when it is absent (a tier limit is an
     explicit refusal, not a silent fall-through).
     """
+    if ctx.hoisted and id(node) in ctx.hoisted:
+        return ctx.hoisted[id(node)]
     if not isinstance(node, dict) or "kind" not in node:
         raise EmitError(f"malformed expression: {node!r}")
     # An implicit Int -> Float coercion site (docs/arithmetic.md): Int is a
@@ -1307,6 +1313,35 @@ def _expr(node: object, ctx: "_Ctx") -> str:
         return f"BigInt({_expr(inner, ctx)})"
     kind = node["kind"]
     scope = ctx.component_scope
+
+    if kind == "start":
+        # issue #3968: `let t = start <call>`. The call renders as it would
+        # when awaited, minus its own seed (`start_node`): the unsettled
+        # Promise goes to the activation frame, which runs it as a task it
+        # owns. Its arguments keep their seeds, so an async call among them
+        # is awaited by the body before the task starts.
+        # `_method_body_needs_frame` guarantees the frame exists.
+        if ctx.comp_frame is None:
+            raise EmitError("a `start` node outside a provide-method body is not lowerable")
+        call = node.get("inner")
+        view = ctx.with_scope(scope)
+        view.start_node = call
+        # The frame makes the call itself (a thunk), inside the task's own
+        # async context. The arguments are the body's: unless they are all
+        # literals, the body evaluates them first, left to right (they may
+        # await, or fault, as on the py tier), and hands them in.
+        args = call.get("args") or []
+        rendered = [_expr(arg, view) for arg in args]
+        hoist = any(arg.get("kind") != "lit" for arg in args)
+        if hoist:
+            names = [f"$revl_a{index}" for index in range(len(args))]
+            view.hoisted = {id(arg): name for arg, name in zip(args, names)}
+        thunk = f"() => {_expr(call, view)}"
+        start = f"{ctx.comp_frame}.start({thunk}, {_string(node.get('label'))})"
+        if not hoist:
+            return start
+        params = ", ".join(f"{name}: any" for name in names)
+        return f"(({params}) => {start})({', '.join(rendered)})"
 
     # ---- kinds shared by both dialects (rendered identically) ----
     if kind == "lit":
@@ -1383,7 +1418,8 @@ def _expr(node: object, ctx: "_Ctx") -> str:
             # a sync body, whose in_async is False and where an async op cannot
             # appear (the frontend colours it).
             scope = ctx.component_scope
-            if ctx.in_async and not ctx.in_arrow and isinstance(target, dict) \
+            if ctx.in_async and not ctx.in_arrow and node is not ctx.start_node \
+                    and isinstance(target, dict) \
                     and target.get("kind") == "req" and scope is not None \
                     and (scope.requires.get(target.get("name")), method) in ctx.async_ops:
                 return f"(await {rendered})"
@@ -1401,6 +1437,7 @@ def _expr(node: object, ctx: "_Ctx") -> str:
         # does not the checker is wrong, and this crashes honestly rather than
         # emitting an un-awaited Promise into a sync function.
         if isinstance(callee_node, dict) and callee_node.get("kind") == "var" \
+                and node is not ctx.start_node \
                 and (callee_node.get("name") in ctx.async_names
                      or callee_node.get("name") in ctx.async_locals):
             if not ctx.in_async:
@@ -2521,9 +2558,23 @@ def _method_body_needs_frame(steps: list, ctx: "_Ctx") -> bool:
             return True
         if kind == "emit" and _emit_compensations(step, ctx):
             return True
+    # issue #3968: a started task is owned by the activation frame
+    if _reaches_kind(steps, "start"):
+        return True
     # issue #1511: a call to an extern that declares its own `compensate`, in
     # any position (a `let`, a `return`, an argument, an `if` arm, nested)
     return _reaches_declared(steps, ctx)
+
+
+def _reaches_kind(node: Any, kind: str) -> bool:
+    """Whether *node* (any IR subtree) holds an expression of `kind`."""
+    if isinstance(node, dict):
+        if node.get("kind") == kind:
+            return True
+        return any(_reaches_kind(value, kind) for value in node.values())
+    if isinstance(node, list):
+        return any(_reaches_kind(item, kind) for item in node)
+    return False
 
 
 def _reaches_declared(node: Any, ctx: "_Ctx") -> bool:
@@ -2661,12 +2712,168 @@ def _method_body_has_bracket(steps: list) -> bool:
 
 def _component_body(component: dict, services: dict, indent: str, doc_ctx: "_Ctx",
                     frame_var: Optional[str]) -> list[str]:
-    """The activation body, lowered into one ctx.effect generator."""
+    """The activation body, lowered into one ctx.effect generator.
+
+    item 259 slice 3: a run of `emit` steps the checker proved independent
+    (`revl.parallel.parallel_plan_steps`, the partition py fans out) and that
+    passes `_ts_group_eligible` fires concurrently (`_emit_parallel_group`);
+    every other step renders exactly as before."""
     ctx = doc_ctx.with_scope(_Scope(component))
     lines: list[str] = []
-    for step in component.get("body") or []:
-        _component_step(step, component, services, ctx, indent, lines, frame_var)
+    steps = component.get("body") or []
+    plan = getattr(doc_ctx, "parallel_plan", None) or {}
+    leaders = _ts_parallel_leaders(steps, plan.get(component.get("name")), ctx)
+    i = 0
+    while i < len(steps):
+        step = steps[i]
+        group = leaders.get(id(step))
+        if group is not None:
+            # a member with a compensation forces the Frame (`_needs_frame`),
+            # so `frame_var` is set whenever the join registers one
+            _emit_parallel_group(group, component, ctx, indent, lines, frame_var)
+            i += len(group)
+        else:
+            _component_step(step, component, services, ctx, indent, lines, frame_var)
+            i += 1
     return lines
+
+
+def _ts_parallel_step_groups(ir: dict) -> dict:
+    """Per-component fan-out plan (item 259 slice 3), the SAME partition the py
+    tier reads (`backends/python/emit.py::_parallel_step_groups`). Fail-soft:
+    any failure degrades to `{}`, every group then emits sequentially."""
+    try:
+        from revl.parallel import parallel_plan_steps  # noqa: PLC0415
+    except Exception:  # noqa: BLE001 - frontend absent: degrade to sequential
+        return {}
+    try:
+        return parallel_plan_steps(ir)
+    except Exception:  # noqa: BLE001 - a plan failure must never break codegen
+        return {}
+
+
+def _ts_call_idempotent(expr: Any, ctx: "_Ctx", *, inverse: bool) -> bool:
+    """Whether a req-target or host-extern call is declared `idempotent` (or,
+    with `inverse`, `undo_idempotent`), read the way py's emitter reads it."""
+    if not isinstance(expr, dict):
+        return False
+    flags = ("idempotent", "undo_idempotent") if inverse else ("idempotent",)
+    target = expr.get("target")
+    if expr.get("kind") == "call" and isinstance(target, dict) \
+            and target.get("kind") == "req":
+        scope = ctx.component_scope
+        service = scope.requires.get(target.get("name")) if scope is not None else None
+        svc = (ctx.services or {}).get(service) or {}
+        spec = (svc.get("methods") or {}).get(expr.get("method")) or {}
+        return any(spec.get(f) for f in flags)
+    name = expr.get("name") if expr.get("kind") == "fn" else None
+    if name is None and expr.get("kind") == "call" and "target" not in expr:
+        callee = expr.get("callee")
+        if isinstance(callee, dict) and callee.get("kind") == "var":
+            name = callee.get("name")
+    ext = (ctx.externs_by_name or {}).get(name) or {}
+    return any(ext.get(f) for f in flags)
+
+
+def _ts_group_eligible(step: dict, ctx: "_Ctx") -> bool:
+    """py's `_group_eligible` on this tier: an awaited `emit`, a req-target or
+    direct host-extern shape (its records produced on the awaiting task, never
+    a spawn-handle call), idempotent forward delivery, every compensation it
+    registers idempotent-or-absent, and no approval."""
+    if step.get("step") != "emit" or not step.get("async"):
+        return False
+    if step.get("approval") is not None:
+        return False
+    expr = step.get("expr")
+    if not isinstance(expr, dict):
+        return False
+    target = expr.get("target")
+    is_req = expr.get("kind") == "call" and isinstance(target, dict) \
+        and target.get("kind") == "req"
+    if not (is_req or expr.get("kind") == "fn"):
+        return False
+    if not _ts_call_idempotent(expr, ctx, inverse=False):
+        return False
+    return all(_ts_call_idempotent(c, ctx, inverse=True)
+               for c in _emit_compensations(step, ctx))
+
+
+def _ts_parallel_leaders(body: list, plan_groups: Optional[list],
+                         ctx: "_Ctx") -> dict:
+    """`id(leader step) -> [member steps]` for the groups this body may fan
+    out: more than one member, every member a physically contiguous top-level
+    step of this body, every member `_ts_group_eligible`. Anything else stays
+    sequential (py's `_build_parallel_leaders`)."""
+    pos = {id(step): i for i, step in enumerate(body)}
+    leaders: dict = {}
+    for group in plan_groups or []:
+        if len(group) < 2:
+            continue
+        positions = [pos.get(id(step)) for step in group]
+        if any(p is None for p in positions):
+            continue
+        if positions != list(range(positions[0], positions[0] + len(positions))):
+            continue
+        if not all(_ts_group_eligible(step, ctx) for step in group):
+            continue
+        leaders[id(group[0])] = list(group)
+    return leaders
+
+
+def _emit_parallel_group(members: list, component: dict, ctx: "_Ctx",
+                         indent: str, lines: list[str], frame_var: str) -> None:
+    """Render a proved-independent run of `emit` steps as a concurrent
+    fire-then-join (item 259 slice 3, design §4.2), py's
+    `_emit_parallel_group`: fire every member under its own record sink, then
+    in PLAN order flush each branch's records and register each SUCCESSFUL
+    branch's compensation, then raise the first fault."""
+    ctx._counter[0] += 1
+    group = f"$revl_group{ctx._counter[0]}"
+    actx = ctx.with_scope(ctx.component_scope, in_async=True)
+    lines.append(f"{indent}const {group} = await revlParallel([")
+    for member in members:
+        fire = _expr(member["expr"], _emit_ctx(member, actx))
+        lines.append(f"{indent}  async () => {fire},")
+    lines.append(f"{indent}])")
+    for pos, member in enumerate(members):
+        lines.append(f"{indent}revlFlush({group}[{pos}].records)")
+        comp_lines: list[str] = []
+        for comp_node in _emit_compensations(member, ctx):
+            _register_compensation(
+                comp_node, ctx, comp_lines, indent + "  ", frame_var,
+                f"{component['name']}.body", component["name"],
+                f"yield {frame_var}.compensation")
+        if comp_lines:
+            lines.append(f"{indent}if ({group}[{pos}].ok) {{")
+            lines.extend(comp_lines)
+            lines.append(f"{indent}}}")
+    lines.append(f"{indent}revlRaiseFirst({group})")
+
+
+def _uses_parallel(ir: dict, doc_ctx: "_Ctx") -> bool:
+    """Whether some component's activation body fans a group out (item 259
+    slice 3), the condition for importing the fan-out helpers."""
+    plan = getattr(doc_ctx, "parallel_plan", None) or {}
+    if not plan:
+        return False
+    for component in ir.get("components") or []:
+        groups = plan.get(component.get("name"))
+        if not groups:
+            continue
+        ctx = doc_ctx.with_scope(_Scope(component))
+        if _ts_parallel_leaders(component.get("body") or [], groups, ctx):
+            return True
+    return False
+
+
+def _parallel_imports(ir: dict, doc_ctx: "_Ctx", names: list) -> list:
+    """The runtime names a fanned-out module adds (item 259 slice 3): the
+    fan-out helpers, and `record`, which a fanned-out extern's `@ts` body
+    records through, when the frame import did not already bring it."""
+    if not _uses_parallel(ir, doc_ctx):
+        return []
+    extra = ["revlParallel", "revlFlush", "revlRaiseFirst"]
+    return extra if "record" in names else extra + ["record"]
 
 
 def _ts_emission_is_async(expr: dict, ctx: "_Ctx") -> bool:
@@ -3489,6 +3696,9 @@ def _ts_v3_type(type_name: object) -> str:
             return _ts_v3_list_type(_ts_v3_type(args[0]))
         if base == "Map":
             return f"Map<{_ts_v3_type(args[0])}, {_ts_v3_type(args[1])}>"
+        if base == "Task":
+            # issue #3968: a started call's handle, the runtime's class
+            return f"RevlTask<{_ts_v3_type(args[0])}>"
         if base == "Result":
             # tagged, matching the `adt`-node runtime shape `{ kind, value }`
             return (f'{{ kind: "Ok"; value: {_ts_v3_type(args[0])} }}'
@@ -3575,6 +3785,13 @@ class _Ctx:
         }
         self.function_names = {fn.get("name") for fn in functions or []}
         self.extern_names = {ext.get("name") for ext in externs or []}
+        # item 259 slice 3: the service specs and the extern IR by name, so the
+        # fan-out gate reads `idempotent` / `undo_idempotent` the way py does,
+        # and the per-component fan-out plan (set on the document context by
+        # `_emit_v3`; empty everywhere else, so emission is unaffected).
+        self.services: dict = dict(services or {})
+        self.externs_by_name: dict = {ext.get("name"): ext for ext in externs or []}
+        self.parallel_plan: dict = {}
         # issue #1369: the computer-use externs and the provide methods that
         # run in a call scope (`_ui_transaction_facts`), set on the document
         # context; empty everywhere else, so emission is unaffected.
@@ -3636,6 +3853,14 @@ class _Ctx:
         # await-seed stays OUT of arrow bodies — keeping the item-92 async-arrow
         # shape byte-identical and matching the py backend's arrow suppression.
         self.in_arrow = False
+        # issue #3968: are we rendering the call a `start` node hands to the
+        # frame? The three await seeds below stay out for THAT node only (its
+        # arguments are the body's own and keep their seeds), so the started
+        # call's Promise reaches `Frame.start` unsettled.
+        self.start_node = None
+        # argument nodes a hoisting `start` already rendered, by `id` -> the
+        # parameter that stands for each
+        self.hoisted: dict = {}
         # issue #2904: does the body being rendered declare the `$revl_i64`
         # temp, so an Int `+ - *` or unary `-` may test its bound inline? True
         # only in a module fn or test body (`_emit_ts_functions`,
@@ -3662,6 +3887,9 @@ class _Ctx:
         view.types = self.types
         view.function_names = self.function_names
         view.extern_names = self.extern_names
+        view.services = self.services
+        view.externs_by_name = self.externs_by_name
+        view.parallel_plan = self.parallel_plan
         view.ui_externs = self.ui_externs
         view.ui_scopes = self.ui_scopes
         view.empty_list_types = (self.empty_list_types
@@ -3676,6 +3904,8 @@ class _Ctx:
         view.async_locals = self.async_locals if async_locals is None else async_locals
         view.in_async = self.in_async if in_async is None else in_async
         view.in_arrow = self.in_arrow if in_arrow is None else in_arrow
+        view.start_node = self.start_node
+        view.hoisted = self.hoisted
         view.i64_tmp = self.i64_tmp if i64_tmp is None else i64_tmp
         view.case_names = self.case_names
         view._counter = self._counter
@@ -3728,6 +3958,9 @@ def _ts_builtin(method, target: str, args: list, arg_nodes: list, ctx: "_Ctx",
     JS needs a `number`. Neither direction is implicit in JS, so both convert
     here — `BigInt(...)` on the way out, `Number(...)` on the way in.
     """
+    if method in ("done", "result", "cancel"):
+        # `Task[T]` (issue #3968): the runtime handle carries the three verbs
+        return f"{target}.{method}()"
     # `Str` methods count and index in Unicode code points (docs/strings.md);
     # the JS UTF-16 APIs would count code units. `length`/`slice`/`indexOf` are
     # shared with List/Bytes, so they route through helpers that dispatch on
@@ -4635,8 +4868,8 @@ def _declare_i64_tmp(body: list[str]) -> list[str]:
 
 # issue #2147: a verbatim `@ts` body's result is coerced to the extern's
 # DECLARED return type — the result-side mirror of the argument-side seam
-# conversion (#1566, `toBigInt` in bridge.ts, the same three cases in the same
-# order, so the two sides of one boundary cannot disagree). A JS body that
+# conversion (#1566, `decodeAs` in bridge.ts, by the declared type as here, so
+# the two sides of one boundary cannot disagree). A JS body that
 # computes `Math.floor(...)` yields a `number`, the declared `Int` is a
 # `bigint` on this tier (TYPE_MAP), and JS refuses to mix the two: the emitted
 # function was annotated `bigint` and returned a `number`, so the lie surfaced
@@ -4644,7 +4877,7 @@ def _declare_i64_tmp(body: list[str]) -> list[str]:
 # BigInt and other types`. Nothing at the boundary says which numbers are
 # `Int`s, so the fix follows the declared type, exactly as the seam does.
 # A value that is not an integer number is passed through unchanged, for the
-# caller to refuse loudly — the seam's own choice, not a new one.
+# caller to refuse loudly.
 _REVL_TO_BIGINT_HELPER = """function revlToBigInt(v: unknown): bigint {
   if (typeof v === 'bigint') return v
   if (typeof v === 'number' && Number.isInteger(v)) return BigInt(v)
@@ -6609,8 +6842,13 @@ def _runtime_imports(ir: dict, runtime_import: str, doc_ctx: "_Ctx") -> str:
         names.append("realmLabel")
     if _uses_spawn(ir):
         names.append("spawn")
+    # item 259 slice 3: the fan-out helpers, only when some activation body
+    # actually fans a group out, so every other module is byte-identical.
+    names += _parallel_imports(ir, doc_ctx, names)
     # issue #3611: `decode`/`encode` call the runtime codec
     names += _codec_imports(ir)
+    if "Task[" in json.dumps(ir):
+        names.append("type RevlTask")
     if _uses_lifecycle_tests(ir):
         # issue #3053: the lifecycle driver is the only code that calls these
         # runtime helpers, and it calls them on ITS OWN behalf, so each is
@@ -6727,6 +6965,9 @@ def _emit_v3(ir: dict, *, runtime_import: str,
     # bodies build their own below, matching the pre-refactor per-pass split.
     doc_ctx = _Ctx(types, functions, externs, services=services)
     doc_ctx.ui_externs, doc_ctx.ui_scopes = _ui_transaction_facts(ir)
+    # item 259 slice 3: the checked fan-out plan, per component (empty when no
+    # body has a parallel group, so every such module is byte-identical).
+    doc_ctx.parallel_plan = _ts_parallel_step_groups(ir)
 
     out: list[str] = [
         "// Generated by revl backends/typescript/emit.py — do not edit.",
@@ -6899,6 +7140,36 @@ def _refuse_fault_tests(ir) -> None:
         f"on the python reference tier only (docs/fault-tests.md). Compile "
         f"this document with --backend py, or move the fault tests to a "
         f"module that is not emitted for this tier."
+    )
+
+
+def _refuse_skip_tests(ir) -> None:
+    """issue #3449 fail-closed guard (PR #4241 review): a test carrying the
+    `skip` modifier on a tier whose emitter does not implement it is REFUSED
+    by name, never emitted with the modifier dropped. A dropped skip runs the
+    body and counts it as passed, which docs/design/dx/1-test-and-assert.md
+    #3449 forbids ("a skipped unit is never counted as passed on any tier").
+    The py tier implements the modifier (backends/python/emit.py
+    `_emit_tests`); the doc-specified ts mechanism (`it.skip` for an
+    unconditional skip, a `ctx.skip()` wrapper for `skip when`) is the
+    cross-tier port follow-up. Until that lands this tier refuses, naming the
+    tier, the test and the reason, so the gate reports TIER_REFUSED and no
+    runner can silently execute a skipped body."""
+    carrying = [
+        (test.get("name"), (test.get("skip") or {}).get("reason"))
+        for test in (ir or {}).get("tests") or []
+        if test.get("skip")
+    ]
+    if not carrying:
+        return
+    named = ", ".join(
+        f"test {name!r} (reason: {reason!r})" for name, reason in carrying)
+    raise EmitError(
+        f"`skip` on {named}: the ts tier does not implement the skip modifier "
+        f"yet, so it refuses the document rather than run a skipped test's "
+        f"body and count it as passed "
+        f"(docs/design/dx/1-test-and-assert.md #3449). Run it on the py tier, "
+        f"or drop the `skip` modifier for this tier."
     )
 
 
@@ -7088,6 +7359,7 @@ def emit(ir: dict, *, runtime_import: str = "../runtime.ts",
     _check_host_keys(ir)
 
     _refuse_fault_tests(ir)
+    _refuse_skip_tests(ir)
 
     version = ir.get("ir_version")
     # The unified `_Ctx` carrying the document type context is built inside

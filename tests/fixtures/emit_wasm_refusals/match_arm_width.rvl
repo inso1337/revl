@@ -1,0 +1,5 @@
+// A match whose arms disagree in wasm width: the result is Int (i64), one arm
+// is an Int32 (i32). The reference refuses it by name; the port names it.
+fn pick(o: Opt[Int], n: Int32) -> Int {
+  return match o { Some(v) => n, None => 0 }
+}

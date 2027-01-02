@@ -17,12 +17,12 @@ Checked here:
     non-`Str`, a null-ambiguous `Opt`, a cycle) is a compile refusal with the
     gate's own wording, and a `Secret` member is refused under `G-SECRET`;
   * the go, rust, java and wasm tiers refuse by name (`TIER_REFUSED`);
-  * the same JSON is accepted by the `validated` door's check and by `decode`.
+  * the same JSON is accepted by the `validated` door's check and by `decode`,
+    including an `Opt[<variant>]` member holding null.
 """
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import subprocess
 import sys
@@ -382,16 +382,14 @@ def test_the_other_tiers_refuse_by_name(tier):
 
 
 def _py_runtime():
-    spec = importlib.util.spec_from_file_location(
-        "revl_py_runtime_3611", ROOT / "backends" / "python" / "runtime.py")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
+    from _load_by_path import load_by_path
+
     sys.path.insert(0, str(ROOT / "backends" / "python"))
     try:
-        spec.loader.exec_module(module)
+        return load_by_path("revl_py_runtime_3611",
+                            ROOT / "backends" / "python" / "runtime.py")
     finally:
         sys.path.remove(str(ROOT / "backends" / "python"))
-    return module
 
 
 AGREEMENT = [
@@ -434,4 +432,56 @@ def test_decode_and_the_validated_check_accept_the_same_documents(tmp_path):
         doc = json.loads(json.dumps(doc))
         door = rt._json_schema_error(doc, schema, "$") is None
         decoded = rt.decode_value(doc, "Assessment", types, ctors)
+        assert door == (type(decoded).__name__ == "Ok"), (doc, door, decoded)
+
+
+# ------------------------------- agreement: an `Opt` of a variant member
+#
+# `json_schema_for` renders `Opt[V]` for a named variant `V` as
+# `{"oneOf": [...], "nullable": true}`: the `nullable` flag rides on the
+# union schema itself. The `validated` door's `_json_schema_error` must reach
+# its `nullable` early return BEFORE the `oneOf` arms are tried, or a null
+# member matches no arm and the door refuses a document `decode` accepts.
+
+OPT_VARIANT_PROGRAM = HEADER + """\
+type Switch = Off | On(Int)
+type Panel = { setting: Opt[Switch], label: Str }
+
+fn read_panel(text: Str) -> Result[Panel, DecodeError] {
+  return decode Panel from json_parse(text)
+}
+"""
+
+OPT_VARIANT_AGREEMENT = [
+    # an `Opt[<variant>]` member holding null: both doors accept
+    {"setting": None, "label": "l"},
+    {"setting": {"tag": "Off"}, "label": "l"},
+    {"setting": {"tag": "On", "value": 3}, "label": "l"},
+    # and refuse the same malformed documents
+    {"setting": {"tag": "Dim"}, "label": "l"},   # unknown case
+    {"setting": {"tag": "On"}, "label": "l"},    # missing payload
+    {"setting": 5, "label": "l"},                # wrong kind
+    {"label": "l"},                              # absent member
+    {"setting": None, "label": "l", "extra": 1},  # extra member
+]
+
+
+def test_an_opt_variant_member_holding_null_agrees_at_both_doors(tmp_path):
+    """The ticket's case: a `validated` emission whose response has an
+    `Opt[V]` member could never answer None for it, because the door tried
+    the union arms before the `nullable` flag. FAILS before the fix: the door
+    refuses `{"setting": null, ...}` while `decode` accepts it."""
+    ir = compile_source(OPT_VARIANT_PROGRAM, "opt_variant.rvl", tmp_path)
+    types = {k: v for k, v in ir["types"].items() if not k.startswith("__")}
+    from revl.type_schema import json_schema_for
+    schema = json_schema_for("Panel", types, validated=True)
+    setting = schema["properties"]["setting"]
+    assert setting.get("nullable") is True and "oneOf" in setting
+    rt = _py_runtime()
+    ctors = {"Switch": {"Off": lambda *a: ("Off",) + a,
+                        "On": lambda *a: ("On",) + a}}
+    for doc in OPT_VARIANT_AGREEMENT:
+        doc = json.loads(json.dumps(doc))
+        door = rt._json_schema_error(doc, schema, "$") is None
+        decoded = rt.decode_value(doc, "Panel", types, ctors)
         assert door == (type(decoded).__name__ == "Ok"), (doc, door, decoded)

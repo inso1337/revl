@@ -1,0 +1,8 @@
+// Issue #4141. A parameter read by two fields of a record literal, given an
+// argument that calls a fn: the call belongs once, before the record is built.
+type Pt = { x: Int, y: Int }
+fn bump(a: Int) -> Int { return a + 1 }
+fn built(a: Int) -> Pt {
+  let pt = (n: Int) => { x: n, y: n }
+  return pt(bump(a))
+}

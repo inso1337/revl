@@ -179,6 +179,7 @@ class _TlsPeer:
     def __init__(self, cert: str, key: str, value: str):
         class _Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            timeout = 5  # bounds the join in close() if a client never closes
 
             def do_POST(self):
                 length = int(self.headers.get("content-length") or 0)
@@ -196,14 +197,13 @@ class _TlsPeer:
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self.httpd.seen = []
+        self.httpd.daemon_threads = False  # server_close() joins the handlers
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(cert, key)
-        self.httpd.socket = context.wrap_socket(self.httpd.socket,
-                                                server_side=True)
+        self.httpd.socket = context.wrap_socket(self.httpd.socket, server_side=True)
         self.port = self.httpd.server_port
         self.host = f"127.0.0.1:{self.port}"
-        self.thread = threading.Thread(target=self.httpd.serve_forever,
-                                       daemon=True)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
 
     def close(self):

@@ -1,0 +1,6 @@
+// Issue #4141. An argument that can trap, for a parameter the body never
+// reads: an index out of range is an error on the other tiers.
+fn kept(a: Int, xs: List[Int]) -> Int {
+  let keep = (n: Int, unused: Int) => n
+  return keep(a, xs[5])
+}

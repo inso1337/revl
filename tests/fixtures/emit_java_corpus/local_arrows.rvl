@@ -1,0 +1,188 @@
+// Local arrows and `let` patterns on the Java tier. An arrow has no Java
+// declaration, so a `let` bound to one emits nothing and each call emits the
+// body with the arguments substituted for the parameters. A `let` pattern
+// binds its value once to a temporary numbered in emission order across the
+// document, then each name reads its field or its position.
+type Shape = Circle(Int) | Square(Int)
+type Pt = { x: Int, y: Int }
+type Named = { name: Str, at: Pt }
+
+fn bump(a: Int) -> Int { return a + 1 }
+
+// a typed arrow, an alias of it, an alias of the alias, and one never called
+fn aliases(a: Int, b: Int) -> Int {
+  let inc = (n: Int) => n + 1
+  let same = inc
+  let again = same
+  let unused = (n: Int) => n * 2
+  return inc(a) + same(b) + again(a + b)
+}
+
+// a captured `var` is read by value: the snapshot is taken where the arrow is
+// bound, and the call sees it after the `var` has moved on
+fn captures(a: Int) -> Int {
+  var k = 10
+  var step = 2
+  let addk = (n: Int) => n + k * step
+  let plain = (n: Int) => n - 1
+  k = 20
+  step = 3
+  return addk(a) + plain(k) + step
+}
+
+// a parameter used twice takes any argument that can be evaluated twice: a
+// literal, a name, arithmetic, a field, an index, a length, a conditional, a
+// negation, and a call of another local arrow built from those
+fn repeats(a: Int, p: Pt, xs: List[Int]) -> Int {
+  let twice = (n: Int) => n + n
+  let inc = (n: Int) => n + 1
+  let pair = (m: Int, n: Int) => m * n + m
+  let lit = twice(3)
+  let name = twice(a)
+  let sum = twice(a + 1)
+  let field = twice(p.x)
+  let item = twice(xs[0])
+  let size = twice(xs.length)
+  let cond = twice(a > 0 ? a : 0)
+  let neg = twice(-a)
+  let nested = twice(inc(a))
+  let both = pair(inc(a), twice(a))
+  return lit + name + sum + field + item + size + cond + neg + nested + both
+}
+
+// a parameter used once takes any argument, a call included; a parameter the
+// body never reads takes an argument that costs nothing to leave out
+fn once(a: Int, xs: List[Int]) -> Int {
+  let inc = (n: Int) => n + 1
+  let keep = (n: Int, unused: Int) => n
+  return inc(bump(a)) + keep(bump(a), a) + keep(a, 0) + inc(xs.length())
+}
+
+// an argument that calls a fn is still evaluated exactly once when every arm
+// reads the parameter once, when only the condition reads it, when it sits on
+// the left of `&&`, and when the body hands it on to another arrow, bound or
+// applied on the spot, that reads it once
+fn paths(a: Int, o: Opt[Int]) -> Int {
+  let inc = (n: Int) => n + 1
+  let either = (v: Int) => match o { Some(w) => w + v, None => v }
+  let gate = (n: Int, k: Int) => n > 0 ? k : 0 - k
+  let both = (n: Int, k: Int) => n > 0 && k > 0
+  let via = (x: Int) => inc(x)
+  let wrap = (n: Int) => ((m: Int) => m * 2)(n)
+  let flag = both(bump(a), a)
+  return either(bump(a)) + gate(bump(a), a) + via(bump(a)) + wrap(bump(a)) + (flag ? 1 : 0)
+}
+
+// an arrow built from other arrows, and an arrow literal applied on the spot
+fn composed(a: Int) -> Int {
+  let inc = (n: Int) => n + 1
+  let twice = (n: Int) => n + n
+  let both = (n: Int) => twice(inc(n))
+  let now = ((n: Int) => n * 2)(a)
+  return both(a) + both(3) + now + ((m: Int, n: Int) => m - n)(a, 1)
+}
+
+// untyped parameters: javac derives the types from the arguments
+fn untyped(a: Int, s: Str) -> Str {
+  let inc = n => n + 1
+  let join = (x, y) => x + y
+  let r = inc(a)
+  return join(s, "!") + join("n", s)
+}
+
+// a body that matches, twice: each expansion takes the next match temporary
+fn matches(o: Opt[Int], s: Shape, t: Shape) -> Int {
+  let pick = (v: Opt[Int]) => match v { Some(q) => q, None => 0 }
+  let side = (z: Shape) => match z { Circle(r) => r, Square(w) => w }
+  let known = (z: Shape) => match z { Circle(_) => 1, _ => 2 }
+  return pick(o) + side(s) + side(t) + known(s) + known(t)
+}
+
+// a body that builds a record and a list, and reads the parameter in both
+fn builds(a: Int) -> Pt {
+  let mk = (n: Int) => { x: n, y: 0 }
+  let row = (n: Int) => [n, 1]
+  let p: Pt = mk(a)
+  let q = row(a + 1)
+  return { x: p.x + q[0], y: p.y }
+}
+
+// a parameter that spells a top-level fn (`bump`), and one that ends in the
+// underscore the binding ladder appends, are still the parameter in the body
+fn shadows(a: Int) -> Int {
+  let f = (bump: Int) => bump + 1
+  let g = (frame_: Int) => frame_ + 2
+  return f(a) + g(a)
+}
+
+// an arrow bound inside a block, and the same name bound again as a plain
+// value in a later block, as a loop binding, and assigned through a `var`
+fn blocks(a: Int, xs: List[Int]) -> Int {
+  var t = 0
+  if (a > 0) {
+    let f = (n: Int) => n + 1
+    t = f(a)
+  } else {
+    let f = 5
+    t = f
+  }
+  if (a > 1) {
+    let g = (n: Int) => n + 2
+    t = t + g(a)
+  }
+  for (g of xs) { t = t + g }
+  while (t < 3) {
+    let h = (n: Int) => n + 3
+    t = h(t)
+  }
+  if (a > 3) {
+    let h = 7
+    t = t + h
+  }
+  return t
+}
+
+// `let` patterns: a record, a list, a rest, `var`, a computed value
+fn fields(p: Pt) -> Int {
+  let { x, y } = p
+  return x + y
+}
+fn one_field(n: Named) -> Str {
+  let { name } = n
+  return name
+}
+fn positions(xs: List[Int]) -> Int {
+  let [first, second] = xs
+  return first + second
+}
+fn with_rest(xs: List[Int]) -> Int {
+  let [head, ...tail] = xs
+  return head + tail.length()
+}
+fn mutable(p: Pt, xs: List[Int]) -> Int {
+  var { x, y } = p
+  var [a, ...others] = xs
+  x = x + 1
+  a = a + y
+  return x + a + others.length()
+}
+// the value is any expression, evaluated once
+fn computed(n: Named, xs: List[List[Int]]) -> Int {
+  let { x, y } = n.at
+  let [a, b] = xs[0]
+  return x + y + a + b
+}
+// inside blocks, and beside a local arrow that reads the names
+fn nested(p: Pt, xs: List[Int]) -> Int {
+  var t = 0
+  if (xs.length() > 1) {
+    let [a, b] = xs
+    t = a + b
+  }
+  for (q of [p, p]) {
+    let { x, y } = q
+    let sum = (m: Int, n: Int) => m + n
+    t = t + sum(x, y)
+  }
+  return t
+}

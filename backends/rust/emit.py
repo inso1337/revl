@@ -300,14 +300,11 @@ EXPR_DISPATCHERS: dict[str, frozenset[str]] = {
     "renderer": frozenset({
         "adt", "arrow", "bin", "builtin", "call", "config", "field", "fn",
         "format", "host", "if", "index", "instance-get", "interp", "len",
-        "list", "lit", "maplit", "match", "name", "record", "req", "spawn",
-        "un", "var",
+        "list", "lit", "maplit", "match", "name", "record", "record_update",
+        "req", "spawn", "un", "var",
     }),
 }
 EXPR_REFUSED: frozenset[str] = frozenset({
-    # functional record update (docs/records.md §6): refused with a named
-    # error — "lift it into a helper fn instead"
-    "record_update",
     # optional chaining (docs/syntax-2.0.md §3.2): refused with a named
     # error — "unwrap with `match` or `??` for now"
     "optfield", "optcall",
@@ -8164,10 +8161,41 @@ def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
         return f"if {_render_expr(node['cond'], ctx, rename)} {{ {then_v} }} else {{ {else_v} }}"
 
     if kind == "record_update":
-        raise EmitError(
-            "functional record update `{r | f = e}` is not emitted by the rust "
-            "backend yet (implemented tiers: python, typescript) — see "
-            "docs/records.md §6; lift it into a helper fn instead")
+        # functional record update (docs/records.md §2): a fresh copy of the
+        # base with the named fields replaced. The base is bound first, so it is
+        # evaluated once and before any replacement; each replacement then runs
+        # in source order inside Rust's struct update syntax, which fills the
+        # remaining fields from the bound copy. A reused non-Copy base name is
+        # cloned (`_by_value_arg`), so the base itself is never moved or written.
+        base_node = node.get("base")
+        raw_type = _v3_infer_type(base_node, ctx) or expected
+        field_types = (ctx.record_field_types(raw_type)
+                       if isinstance(raw_type, str) else {})
+        if not field_types:
+            raise EmitError(
+                "functional record update needs the base's declared record "
+                "type, which this position does not name - bind the base to "
+                "a typed local first")
+        type_name = _ident(raw_type, "type name")
+        base = _by_value_arg(
+            base_node, _render_expr(base_node, ctx, rename, raw_type), ctx)
+        updates = []
+        for k, v in node.get("updates") or []:
+            rendered = _by_value_arg(
+                v, _render_expr(v, ctx, rename, field_types.get(k)), ctx)
+            declared = field_types.get(k)
+            if declared not in ctx.declaration_params(raw_type):
+                rendered = _coerce_any_arg(v, rendered, declared, ctx)
+            # Look the field up by its RAW source name, like the construction
+            # site after #4515 and the read site already do: boxed_fields is
+            # keyed by raw (type, field) names, so the mangled ident misses
+            # exactly when mangling changed the name (a Rust keyword) and the
+            # update would emit an unwrapped value against a declared Box<T>.
+            if ctx.field_is_boxed(type_name, k):
+                rendered = f"Box::new({rendered})"
+            updates.append(f"{_ident(k, 'record field')}: {rendered}")
+        return (f"{{ let _r = {base}; "
+                f"{type_name} {{ {', '.join(updates)}, .._r }} }}")
 
     if kind == "record":
         fields = node.get("fields") or []
@@ -8197,7 +8225,7 @@ def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
             declared = field_types.get(k)
             if declared not in ctx.declaration_params(type_name):
                 rendered = _coerce_any_arg(v, rendered, declared, ctx)
-            if ctx.field_is_boxed(type_name, _ident(k, "record field")):
+            if ctx.field_is_boxed(type_name, k):
                 # recursive struct field -> the struct holds `Box<T>` (E0072);
                 # move the field value onto the heap to match.
                 rendered = f"Box::new({rendered})"
@@ -12173,6 +12201,37 @@ def _refuse_fault_tests(ir) -> None:
     )
 
 
+def _refuse_skip_tests(ir) -> None:
+    """issue #3449 fail-closed guard (PR #4241 review): a test carrying the
+    `skip` modifier on a tier whose emitter does not implement it is REFUSED
+    by name, never emitted with the modifier dropped. A dropped skip runs the
+    body and counts it as passed, which docs/design/dx/1-test-and-assert.md
+    #3449 forbids ("a skipped unit is never counted as passed on any tier").
+    The py tier implements the modifier (backends/python/emit.py
+    `_emit_tests`). On rust the doc specifies `#[ignore = "<reason>"]` for an
+    unconditional skip and a by-design TIER_REFUSED for `skip when` (cargo has
+    no runtime skip, and an early `return` would count as a pass); both are
+    the cross-tier port follow-up. Until that lands this tier refuses every
+    skip, naming the tier, the test and the reason, so the gate reports
+    TIER_REFUSED and no runner can silently execute a skipped body."""
+    carrying = [
+        (test.get("name"), (test.get("skip") or {}).get("reason"))
+        for test in (ir or {}).get("tests") or []
+        if test.get("skip")
+    ]
+    if not carrying:
+        return
+    named = ", ".join(
+        f"test {name!r} (reason: {reason!r})" for name, reason in carrying)
+    raise EmitError(
+        f"`skip` on {named}: the rust tier does not implement the skip "
+        f"modifier yet, so it refuses the document rather than run a skipped "
+        f"test's body and count it as passed "
+        f"(docs/design/dx/1-test-and-assert.md #3449). Run it on the py tier, "
+        f"or drop the `skip` modifier for this tier."
+    )
+
+
 def _refuse_deferred_emissions(ir: dict) -> None:
     """Roadmap 245 Decision 2 tier gate: a CALL to a `deferred` emission needs a
     session-owner runtime (the deferral queue and the commit verb) this tier does
@@ -12344,6 +12403,7 @@ def emit(ir: dict, record: bool = False) -> str:
     _check_host_keys(ir)
 
     _refuse_fault_tests(ir)
+    _refuse_skip_tests(ir)
 
     # item 421 F6: secret mode is a pure function of the IR (does it declare a
     # `Secret[T]`?), saved/restored so a caller emitting several documents is

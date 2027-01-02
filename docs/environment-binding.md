@@ -71,6 +71,12 @@ interpreter with no cordis installed at all.
 4. **Bounds.** A value outside a field's declared bound is refused, naming the
    field and the bound, never the value.
 
+`revl run --placement` applies rules 1, 2 and 4 to its `--env` file before any
+process starts, and gives the values only to the process that hosts the boot
+component. There the "other door" of rule 1 is the placement file's own
+`[config.<boot component>]` table. It is refused when `--env` is given, and
+still read when it is not.
+
 ## Rule 4 is the authority rule
 
 Rules 1 to 3 buy visibility. Rule 4 is why the declaration is more than

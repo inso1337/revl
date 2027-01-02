@@ -1,0 +1,48 @@
+// `x = note(n)` where `note` has no result. The frontend accepts it; the
+// reference refuses it as it refuses the `let` ("cannot bind a void
+// expression"), whatever the type of the local, and the port names each site.
+type Point = { x: Int, y: Int }
+
+fn note(n: Int) { }
+
+fn assigned(n: Int) -> Int {
+  var x: Int = 1
+  x = note(n)
+  return n
+}
+
+fn assigned_record(n: Int) -> Int {
+  var x: Point = { x: n, y: 1 }
+  x = note(n)
+  return n
+}
+
+fn assigned_str(n: Int) -> Int {
+  var x = "a"
+  x = note(n)
+  return n
+}
+
+fn assigned_list(n: Int) -> Int {
+  var x = [n]
+  x = note(n)
+  return n
+}
+
+fn assigned_bool(n: Int) -> Int {
+  var x = true
+  x = note(n)
+  return n
+}
+
+fn assigned_float(n: Int) -> Int {
+  var x = 1.5
+  x = note(n)
+  return n
+}
+
+fn assigned_opt(n: Int) -> Int {
+  var x: Opt[Int] = None
+  x = note(n)
+  return n
+}

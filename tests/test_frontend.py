@@ -985,6 +985,9 @@ def _provide_body(body: str, extra: str = "") -> str:
 
 
 def _test_body(body: str, extra: str = "") -> str:
+    # a test body cannot return a value, so the `return n` the fn and provide
+    # contexts need is dropped; the diagnostic under test still fires before it
+    body = body.removesuffix("\n return n")
     return (
         f"{extra}\n"
         'test "t" {\n'

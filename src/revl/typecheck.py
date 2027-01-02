@@ -1821,6 +1821,13 @@ def _binop_type(op: str, lt: str | None, rt: str | None,
 _BUILTIN_SIG = {
     # method: (receiver family, [arg types or "@elem"], return or "@self"/"@elem")
     "length": ("sized", [], "Int"),
+    # `Task[T]`, the handle of a started call (issue #3968, docs/stdlib-2.0.md
+    # §Task): `@elem` is the awaited value's type. `result` is non-blocking:
+    # `None` while the task runs, `Some(Ok(v))` once it returned,
+    # `Some(Err(cause))` once it failed or was cancelled.
+    "done": ("Task", [], "Bool"),
+    "cancel": ("Task", [], "Bool"),
+    "result": ("Task", [], "Opt[Result[@elem, Str]]"),
     "push": ("List", ["@elem"], "@self"),
     "slice": ("sized", ["Int", "Int"], "@self"),
     "charAt": ("Str", ["Int"], "Str"),
@@ -2233,7 +2240,7 @@ def builtin_check(method: str, target_type: str | None, arg_types: list,
             raise RevlError(filename, line,
                             f"builtin `{method}` needs a Str/Bytes/List receiver, got `{render_type(target_type)}`",
                             hint=hint, fix=fix)
-        if family in ("List", "Str", "Bytes", "Int", "Int32", "Map", "Value") \
+        if family in ("List", "Str", "Bytes", "Int", "Int32", "Map", "Value", "Task") \
                 and thead != family:
             raise RevlError(filename, line,
                             f"builtin `{method}` needs a {family} receiver, got `{render_type(target_type)}`")
@@ -2244,6 +2251,8 @@ def builtin_check(method: str, target_type: str | None, arg_types: list,
         elem = targs[0]
     elif thead == "Map" and len(targs) == 2:
         elem = targs[1]
+    elif thead == "Task" and targs:
+        elem = targs[0]
     if elem == "Never":
         # Bottom-typed receiver: the empty literal `[]` / `Map.empty()`. Its
         # element type is the checker's INFERRED BOTTOM, not a constraint this
@@ -2311,6 +2320,10 @@ def builtin_check(method: str, target_type: str | None, arg_types: list,
         return elem
     if ret == "Opt[@elem]":
         return f"Opt[{elem or 'Never'}]"
+    if "@elem" in ret:
+        # a return type that nests the element deeper (`Task.result`'s
+        # `Opt[Result[@elem, Str]]`): substitute it in place
+        return ret.replace("@elem", elem or "Never")
     return ret
 
 
@@ -3053,6 +3066,23 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
         if is_function_type(callee_t):
             return call_function_value(expr, callee_t, IN_PLACE_CALLEE,
                                        arg_types, tenv, types, filename, line)
+        # A call whose callee is definitely not a function value — a literal,
+        # a record, an arithmetic result — is refused, not typed as unknown.
+        # `Any`/`Value` (erased dynamic types that may hold a function),
+        # `Never` (the uninhabited bottom) and an unknown (⊥) callee stay
+        # lenient, the same carve-outs the #2544 binder guard uses.
+        if (filename and callee_t is not None
+                and parse_type(callee_t)[0] not in _OPEN_CALLABLE_HEADS):
+            rendered = render_type(callee_t) or callee_t
+            raise RevlError(
+                filename, line,
+                f"the callee of this call has type `{rendered}`, which is "
+                f"not a function",
+                hint="only a value of a function type (`(Int) -> Str` or "
+                     "`Fn[Int, Str]`) can be called",
+                code="T1", category="type-mismatch",
+                expected="a function type", actual=rendered,
+            )
         return None
     if isinstance(expr, ExprMatch):
         result = None
@@ -3473,7 +3503,9 @@ def refuse_call_on_non_function(name: str, local: str, filename: str,
     own), so the guard judges it here. The item-445 scan still refuses the
     module `fn`/extern pairing first, at its own site; the case fall-through
     the scan does not see is refused here. A call on such a binder with no
-    same-named callable names no fall-through and is admitted, as pinned by
+    same-named callable names no fall-through, so this guard stays silent and
+    the general callee check in `_infer_ast` refuses the call instead (a
+    callee whose type is definitely not a function), as pinned by
     `test_2544_provide_param_shadows_module_fn.py`.
 
     A local of function type never reaches here (the call is on the value,
@@ -4131,6 +4163,19 @@ def _infer_ir(node, tenv: dict, types: dict, services: dict,
                                    substitute(p, subst), at, types))
             return None
         return substitute(sig["returns"], subst)
+    if kind == "start":
+        # issue #3968: the handle of a started call is a `Task[T]` over the
+        # value the awaited call would have produced. `Job.run` yields its
+        # name; an `Async[T]`-typed callee yields its `T`.
+        inner = node.get("inner") or {}
+        if inner.get("kind") == "host" and inner.get("fn") == "Job.run":
+            value_t = "Str"
+        else:
+            value_t = infer_ir(inner, tenv, types, services, filename, line)
+            vhead, vargs = parse_type(value_t)
+            if vhead == "Async" and vargs:
+                value_t = vargs[0]
+        return f"Task[{value_t or 'Never'}]"
     if kind == "builtin":
         target_t = infer_ir(node.get("target"), tenv, types, services, filename, line)
         args = [infer_ir(a, tenv, types, services, filename, line) for a in node.get("args") or []]

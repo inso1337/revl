@@ -1,0 +1,1163 @@
+// The Temporal emission target (roadmap item 253), ported from
+// backends/typescript/emit_temporal.py (slice 1.9 of the self-host rewrite,
+// #84). `emit_ts_temporal_src(ir)` renders an IR document as a Temporal
+// TypeScript-SDK workflow module, byte-identical to the reference
+// `emit_temporal(ir)` on the temporal fixtures
+// (tests/test_selfhost_emit_ts_temporal.py).
+//
+// The reference stays until the reference wave deletes it; this file is its
+// twin. It reads the IR through stdlib/value.rvl and borrows the cordis
+// emitter's naming and type helpers from emit_ts_core.rvl. The operator
+// lowering (`_binop` with a pluggable operand renderer) is private there, so
+// the small part this sink needs is restated below.
+//
+// Refusal channel: revl has no exceptions, so where the reference raises
+// `EmitError`/`TemporalRefusal` this port returns `<<REFUSED>>` followed by the
+// reference's exact message. A render error inside an expression travels in
+// the text as `<<REFUSED>>message<<END>>` and the first one wins, which is the
+// order the reference raises in.
+
+use "../stdlib/value.rvl" {
+  value_kind, value_is_null, value_field, value_has, value_has_key, value_keys,
+  value_list, value_str, value_bool, value_children
+}
+use "../stdlib/list.rvl" { list_contains, list_sort }
+use "./emit_shared.rvl" { node_kind, node_op, node_operands, newline, num_str, map_get }
+use "./emit_ts_core.rvl" {
+  ts_json_dumps, mangle, mangle_module, is_js_global, ts_type, split_type_args,
+  fn_type_arrow_index, literal_of, ts_bin_op, py_strip
+}
+
+// The reference's text carries U+2014 in a few comments and messages; one
+// spelling here keeps the output byte-identical.
+fn dash() -> Str { return "—" }
+
+fn bt() -> Str { return "`" }
+
+fn q(s: Str) -> Str { return "'".concat(s).concat("'") }
+
+fn refused(msg: Str) -> Str { return "<<REFUSED>>".concat(msg).concat("<<END>>") }
+
+// The first embedded refusal in `text`, or "".
+fn first_refusal(text: Str) -> Str {
+  let at = text.indexOf("<<REFUSED>>")
+  if (at < 0) { return "" }
+  let rest = text.slice(at + 11, text.length())
+  let end = rest.indexOf("<<END>>")
+  if (end < 0) { return rest }
+  return rest.slice(0, end)
+}
+
+fn absent(v: Any) -> Any { return value_field(v, " absent ") }
+
+fn truthy(v: Any) -> Bool {
+  let k = value_kind(v)
+  if (k == "null") { return false }
+  if (k == "bool") { return value_bool(v) }
+  if (k == "str") { return value_str(v) != "" }
+  if (k == "int") { return num_str(v) != "0" }
+  if (k == "float") { return true }
+  return value_children(v).length() > 0
+}
+
+fn in_list(xs: List[Str], x: Str) -> Bool { return list_contains(xs, x) }
+
+// ------------------------------------------------------------ reserved names
+
+fn module_reserved_names() -> List[Str] {
+  return ["proxyActivities", "ApplicationFailure", "setHandler", "defineQuery",
+    "activities", "AT_MOST_ONCE", "DEDUP_SAFE_RETRY", "COMPENSATION_BUDGET_MS",
+    "REDACTED_ARG", "MIN_MATCHABLE_ARG", "argNeedles", "redactResidueError",
+    "recordResidue", "REVL_I64_MIN", "REVL_I64_MAX", "revlI64",
+    "REVL_I32_MIN", "REVL_I32_MAX", "revlI32", "revlEq", "revlStrCmp"]
+}
+
+fn globals_read() -> List[Str] {
+  return ["Array", "BigInt", "Date", "Map", "Math", "Number", "Object", "Promise",
+    "RangeError", "Set", "String", "undefined"]
+}
+
+fn module_scope_names() -> List[Str] { return module_reserved_names().concat(globals_read()) }
+
+fn body_reserved() -> List[Str] { return ["saga", "residue", "input", "step"] }
+
+fn is_emitter_scaffold(name: Str) -> Bool {
+  return in_list(["ctx", "config", "rawConfig", "host", "Context"], name)
+}
+
+// `_ident` for a role outside the local and module families (component,
+// requirement, config field, field, method, emission extern).
+fn plain_ident(name: Str, role: Str) -> Str {
+  if (is_emitter_scaffold(name)) {
+    return refused(`${role} identifier collides with emitter scaffolding: ${q(name)}`)
+  }
+  return mangle(name)
+}
+
+// `_ident` for the local roles (`local`, `binding`, `parameter`). The temporal
+// path runs with an empty module-name table, so the local ladder is exactly
+// the module ladder.
+fn local_ident(name: Str) -> Str { return mangle_module(name) }
+
+// `_mangle(_ident(name, "function"))`.
+fn fn_ident(name: Str) -> Str { return mangle(mangle_module(name)) }
+
+fn refuse_reserved(name: Str, role: Str) -> Str {
+  return `--target temporal reserves the name ${q(name)}: the emitted workflow uses it for its own scaffolding, so ${role} with that spelling would shadow or collide with generated code. Rename it.`
+}
+
+fn refuse_free_global(name: Str, cls: Str) -> Str {
+  var article = "a"
+  if (in_list(["a", "e", "i", "o", "u"], cls.slice(0, 1))) { article = "an" }
+  return `--target temporal reserves the name ${q(name)} for ${article} ${cls} extern: the emitted workflow never declares ${article} ${cls} extern and calls it by its bare name, so that call would reach the host's own ${q(name)} instead of the extern. Rename it.`
+}
+
+type Names = { err: Str, scope: List[Str] }
+
+// `_check_temporal_names`: refuse user names that collide with the workflow
+// module or activation-body scope; return every name either scope binds.
+fn check_temporal_names(ir: Any) -> Names {
+  let mscope = module_scope_names()
+  let reserved = mscope.concat(body_reserved())
+  let comps = value_list(value_field(ir, "components"))
+  var comp_names: List[Str] = []
+  for (comp of comps) {
+    let n = plain_ident(value_str(value_field(comp, "name")), "component")
+    let e = first_refusal(n)
+    if (e != "") { return { err: e, scope: [] } }
+    comp_names = comp_names.push(n)
+  }
+  var residues: List[Str] = []
+  for (n of comp_names) { residues = residues.push(n.concat("Residue")) }
+  for (name of comp_names) {
+    if (in_list(mscope, name)) { return { err: refuse_reserved(name, "a component"), scope: [] } }
+    let residue = name.concat("Residue")
+    if (in_list(mscope, residue) || in_list(comp_names, residue)) {
+      return { err: refuse_reserved(residue, `the residue query for component ${q(name)}`), scope: [] }
+    }
+    if (in_list(residues, name)) { return { err: refuse_reserved(name, "a component"), scope: [] } }
+  }
+  for (ext of value_list(value_field(ir, "externs"))) {
+    let name = value_str(value_field(ext, "name"))
+    var cls = value_str(value_field(ext, "class"))
+    if (cls == "") { cls = "non-emission" }
+    if (cls != "emission" && is_js_global(name)) {
+      return { err: refuse_free_global(name, cls), scope: [] }
+    }
+    if (in_list(reserved, name)) { return { err: refuse_reserved(name, "an extern"), scope: [] } }
+  }
+  return { err: "", scope: reserved.concat(comp_names).concat(residues) }
+}
+
+// ------------------------------------------------------------ closed allowlist
+
+fn step_allowed(kind: Str) -> Bool { return in_list(["emit", "effect", "let-effect", "if"], kind) }
+
+fn expr_allowed(kind: Str) -> Bool {
+  return in_list(["lit", "config", "name", "var", "req", "field", "bin", "un", "fn", "call"], kind)
+}
+
+fn host_pinned(cap: Str) -> Bool {
+  return in_list(["fs", "proc", "exec", "socket", "net_local", "process", "clock"], cap)
+}
+
+fn line_text(v: Any) -> Str {
+  if (value_kind(v) == "str") { return value_str(v) }
+  return num_str(v)
+}
+
+// `node.get("line", "?")`
+fn line_or_q(node: Any) -> Str {
+  if (value_has_key(node, "line")) { return line_text(value_field(node, "line")) }
+  return "?"
+}
+
+// `_line_of`
+fn line_of(node: Any) -> Str {
+  if (value_kind(node) != "record") { return "?" }
+  if (value_has(node, "line")) { return line_text(value_field(node, "line")) }
+  for (key of ["acquire", "expr", "undo", "compensate", "cond"]) {
+    let got = line_of(value_field(node, key))
+    if (got != "?") { return got }
+  }
+  return "?"
+}
+
+fn refuse(construct: Str, cname: Str, source: Str, line: Str, why: Str) -> Str {
+  return "--target temporal refuses ".concat(bt()).concat(construct).concat(bt()).concat(` in component ${q(cname)} (${source}:${line}): ${why}. Slice 1 emits a derived CLOSED ALLOWLIST `.concat(dash()).concat(` a construct outside the mappable subset is refused with this why-trace, never silently narrowed to a workflow that drops its behaviour (docs/design/253-temporal-target.md §5).`))
+}
+
+// ------------------------------------------------------------ declarations
+
+// `_Index.externs[name]` (the last declaration of a name wins, as in the dict).
+fn extern_decl(ir: Any, name: Str) -> Any {
+  var found = absent(ir)
+  for (ext of value_list(value_field(ir, "externs"))) {
+    if (value_str(value_field(ext, "name")) == name) { found = ext }
+  }
+  return found
+}
+
+fn has_extern(ir: Any, name: Str) -> Bool {
+  for (ext of value_list(value_field(ir, "externs"))) {
+    if (value_str(value_field(ext, "name")) == name) { return true }
+  }
+  return false
+}
+
+fn is_emission_extern(ir: Any, name: Str) -> Bool {
+  return value_str(value_field(extern_decl(ir, name), "class")) == "emission"
+}
+
+// `_Index.method_spec`: the service-method spec a `key.method(...)` resolves to.
+fn method_spec(ir: Any, call: Any, comp: Any) -> Any {
+  let key = value_str(value_field(value_field(call, "target"), "name"))
+  let svc = value_str(value_field(value_field(comp, "requires"), key))
+  let methods = value_field(value_field(value_field(ir, "services"), svc), "methods")
+  return value_field(methods, value_str(value_field(call, "method")))
+}
+
+// `_Index.declared_undo`: the `undo` a `witnessed` extern declares, or null.
+fn declared_undo(ir: Any, name: Str) -> Any {
+  let decl = extern_decl(ir, name)
+  if (value_str(value_field(decl, "class")) != "witnessed") { return absent(ir) }
+  let inv = value_field(decl, "undo")
+  if (value_kind(inv) != "record") { return absent(ir) }
+  return inv
+}
+
+// ------------------------------------------------------------ allowlist walk
+
+fn check_host_pinned(ext: Any, cname: Str, source: Str, line: Str) -> Str {
+  var caps: List[Str] = []
+  for (c of value_list(value_field(ext, "capabilities"))) {
+    let s = value_str(c)
+    if (!in_list(caps, s)) { caps = caps.push(s) }
+  }
+  var pinned: List[Str] = []
+  for (c of caps) {
+    if (host_pinned(c)) { pinned = pinned.push(c) }
+  }
+  var offending = pinned
+  if (pinned.length() == 0) { offending = caps }
+  if (offending.length() == 0) { return "" }
+  let construct = `witnessed[${list_sort(offending).join(",")}] `.concat(bt()).concat(value_str(value_field(ext, "name"))).concat(bt())
+  return refuse(construct, cname, source, line,
+    "a host-local inverse must run on the worker that performed the forward mutation, but proxyActivities dispatches to any worker on the task queue (HIGH 2); the host-affinity task-queue pattern is a later slice")
+}
+
+fn check_expr(ir: Any, node: Any, cname: Str, source: Str) -> Str {
+  let vk = value_kind(node)
+  if (vk == "list") {
+    for (item of value_list(node)) {
+      let e = check_expr(ir, item, cname, source)
+      if (e != "") { return e }
+    }
+    return ""
+  }
+  if (vk != "record") { return "" }
+  if (!value_has(node, "kind")) {
+    for (child of value_children(node)) {
+      let e = check_expr(ir, child, cname, source)
+      if (e != "") { return e }
+    }
+    return ""
+  }
+  let kind = value_str(value_field(node, "kind"))
+  let line = line_or_q(node)
+  if (kind == "spawn") {
+    return refuse("spawn", cname, source, line,
+      "spawn isolates each provision into a fresh local realm under a supervision tree; revl's disposable-handle spawn semantics do not correspond to a Temporal child-workflow lifecycle (attack 1)")
+  }
+  if (kind == "instance-get") {
+    return refuse("spawn instance access", cname, source, line,
+      "reading a spawned instance is instance-parametric and has no Temporal mapping in Slice 1 (attack 1)")
+  }
+  if (kind == "host") {
+    return refuse("host builtin", cname, source, line,
+      "a host-root call is IO in workflow position, which Temporal forbids and revl keeps out of the workflow stratum")
+  }
+  if (!expr_allowed(kind)) {
+    return refuse(kind, cname, source, line,
+      "this expression kind is outside the Slice-1 mappable allowlist")
+  }
+  if (kind == "fn") {
+    let decl = extern_decl(ir, value_str(value_field(node, "name")))
+    if (value_str(value_field(decl, "class")) == "witnessed") {
+      let e = check_host_pinned(decl, cname, source, line)
+      if (e != "") { return e }
+    }
+  }
+  for (child of value_children(node)) {
+    let ck = value_kind(child)
+    if (ck == "record" || ck == "list") {
+      let e = check_expr(ir, child, cname, source)
+      if (e != "") { return e }
+    }
+  }
+  return ""
+}
+
+fn check_crossing_target(ir: Any, call: Any, cname: Str, source: Str, line: Str) -> Str {
+  let kind = node_kind(call)
+  if (kind == "fn") {
+    let name = value_str(value_field(call, "name"))
+    if (!is_emission_extern(ir, name)) {
+      return refuse(`crossing to ${bt()}${name}${bt()}`, cname, source, line,
+        "a direct crossing must name an EMISSION extern; this name is not one, so there is no activity to dispatch it to")
+    }
+    return ""
+  }
+  if (kind != "call" || !value_has_key(call, "target")) {
+    return refuse("non-service crossing", cname, source, line,
+      "this target maps a service-method emission (".concat(bt()).concat("key.method(...)").concat(bt()).concat(") or a direct emission-extern call (").concat(bt()).concat("extern(...)").concat(bt()).concat(") to an activity"))
+  }
+  if (node_kind(value_field(call, "target")) != "req") {
+    return refuse("crossing on a non-requirement target", cname, source, line,
+      "the activity name is derived from the requirement key and the method; a crossing on another target has no mapping")
+  }
+  return ""
+}
+
+fn walk_steps(ir: Any, steps: Any, cname: Str, source: Str) -> Str {
+  for (step of value_list(steps)) {
+    let kind = value_str(value_field(step, "step"))
+    let line = line_of(step)
+    if (kind == "approval" || (kind == "emit" && value_has(step, "approval"))) {
+      return refuse("await approval", cname, source, line,
+        "a typed approval gates an irreversible crossing and maps only to a Temporal signal (out of Slice-1 scope); emitting it as an ordinary activity would silently drop a human gate")
+    }
+    if (!step_allowed(kind)) {
+      var shown = kind
+      if (shown == "") { shown = "<unknown>" }
+      return refuse(shown, cname, source, line,
+        "this activation step is outside the Slice-1 mappable subset (mappable: an emission crossing, a bracket/compensation registration, a pure guard)")
+    }
+    var e = ""
+    if (kind == "emit") {
+      e = check_crossing_target(ir, value_field(step, "expr"), cname, source, line)
+      if (e == "") { e = check_expr(ir, value_field(step, "expr"), cname, source) }
+      if (e == "" && value_has(step, "compensate")) {
+        e = check_crossing_target(ir, value_field(step, "compensate"), cname, source, line)
+        if (e == "") { e = check_expr(ir, value_field(step, "compensate"), cname, source) }
+      }
+    }
+    if (kind == "effect" || kind == "let-effect") {
+      e = check_expr(ir, value_field(step, "acquire"), cname, source)
+      if (e == "" && value_has(step, "undo")) { e = check_expr(ir, value_field(step, "undo"), cname, source) }
+    }
+    if (kind == "if") {
+      e = check_expr(ir, value_field(step, "cond"), cname, source)
+      if (e == "") { e = walk_steps(ir, value_field(step, "then"), cname, source) }
+      if (e == "") { e = walk_steps(ir, value_field(step, "else"), cname, source) }
+    }
+    if (e != "") { return e }
+  }
+  return ""
+}
+
+fn refuse_outside_allowlist(ir: Any) -> Str {
+  for (comp of value_list(value_field(ir, "components"))) {
+    var name = value_str(value_field(comp, "name"))
+    if (name == "") { name = "?" }
+    var source = value_str(value_field(comp, "source"))
+    if (source == "") { source = value_str(value_field(comp, "file")) }
+    if (source == "") { source = "<source>" }
+    let e = walk_steps(ir, value_field(comp, "body"), name, source)
+    if (e != "") { return e }
+  }
+  return ""
+}
+
+// ------------------------------------------------------------ type rendering
+
+// `_ts_type(name, known_types)`: a bare name renders by name only when the
+// document declares it; any other unrecognised name is opaque (`unknown`).
+fn t_type(v: Any, known: List[Str]) -> Str {
+  if (value_kind(v) != "str") { return "unknown" }
+  return t_type_str(value_str(v), known)
+}
+
+fn t_type_str(name: Str, known: List[Str]) -> Str {
+  if (name == "") { return "unknown" }
+  if (name == "Str") { return "string" }
+  if (name == "Int") { return "bigint" }
+  if (name == "Int32") { return "number" }
+  if (name == "Bool") { return "boolean" }
+  if (name == "Float") { return "number" }
+  if (name == "Bytes") { return "Uint8Array" }
+  let stripped = py_strip(name)
+  let arrow = fn_type_arrow_index(stripped)
+  if (arrow >= 0) {
+    let inner = py_strip(stripped.slice(1, arrow))
+    let rest = py_strip(stripped.slice(arrow + 1, stripped.length()))
+    let returns = py_strip(rest.slice(2, rest.length()))
+    var params: List[Str] = []
+    if (inner != "") { params = split_type_args(inner) }
+    var rendered: List[Str] = []
+    var idx = 0
+    for (p of params) {
+      rendered = rendered.push(`a${idx}: ${t_type_str(p, known)}`)
+      idx += 1
+    }
+    return `((${rendered.join(", ")}) => ${t_type_str(returns, known)})`
+  }
+  let bi = name.indexOf("[")
+  if (bi > 0 && name.endsWith("]")) {
+    let head = name.slice(0, bi)
+    let inner = name.slice(bi + 1, name.length() - 1)
+    if (head == "List") { return t_type_str(inner, known).concat("[]") }
+    if (head == "Opt") { return t_type_str(inner, known).concat(" | undefined") }
+    let comma = inner.indexOf(",")
+    if (comma >= 0 && (head == "Map" || head == "Result")) {
+      let rest = inner.slice(comma + 1, inner.length())
+      var second = rest
+      let c2 = rest.indexOf(",")
+      if (c2 >= 0) { second = rest.slice(0, c2) }
+      let a = t_type_str(py_strip(inner.slice(0, comma)), known)
+      let b = t_type_str(py_strip(second), known)
+      if (head == "Map") { return `Map<${a}, ${b}>` }
+      return `{ kind: "Ok"; value: ${a} } | { kind: "Err"; value: ${b} }`
+    }
+  }
+  if (in_list(known, name)) { return ts_type(name) }
+  return "unknown"
+}
+
+// ------------------------------------------------------------ operators
+// The cordis tier's `_binop` with this sink's operand renderer (issue #3874),
+// restated from emit_ts_core.rvl's private `render_bin` family.
+
+fn plain_primitive_literal(node: Any) -> Bool {
+  if (node_kind(node) != "lit" || value_has(node, "widen")) { return false }
+  let vk = value_kind(value_field(node, "value"))
+  return vk == "str" || vk == "int" || vk == "bool"
+}
+
+fn literal_kind(node: Any) -> Str {
+  let vk = value_kind(value_field(node, "value"))
+  if (vk == "bool") { return "Bool" }
+  if (vk == "str") { return "Str" }
+  return "Int"
+}
+
+fn known_primitive(node: Any, kind: Str) -> Bool {
+  if (plain_primitive_literal(node)) { return literal_kind(node) == kind }
+  let k = node_kind(node)
+  if (k == "index") { return value_str(value_field(node, "value_type")) == kind }
+  if (kind != "Int") { return true }
+  let op = node_op(node)
+  if (k == "bin") { return (op == "+" || op == "-" || op == "*" || op == "%") && node_operands(node) == "Int" }
+  return k == "un" && op == "-" && node_operands(node) == "Int"
+}
+
+fn strict_equality(left: Any, right: Any) -> Bool {
+  if (value_has(left, "widen") || value_has(right, "widen")) { return false }
+  if (plain_primitive_literal(left)) { return known_primitive(right, literal_kind(left)) }
+  if (plain_primitive_literal(right)) { return known_primitive(left, literal_kind(right)) }
+  return false
+}
+
+fn typed_literal(node: Any, text: Str) -> Str {
+  if (!plain_primitive_literal(node)) { return text }
+  let vk = value_kind(value_field(node, "value"))
+  var t = "bigint"
+  if (vk == "str") { t = "string" }
+  if (vk == "bool") { t = "boolean" }
+  return `(${text} as ${t})`
+}
+
+fn is_float_expr(node: Any) -> Bool {
+  let k = node_kind(node)
+  if (k == "lit") { return value_kind(value_field(node, "value")) == "float" }
+  if (k == "bin") { return node_op(node) == "/" || node_operands(node) == "Float" }
+  if (k == "un") {
+    if (node_op(node) != "-") { return false }
+    return is_float_expr(value_field(node, "operand"))
+  }
+  return false
+}
+
+fn float_operand(node: Any, holder: Str) -> Str {
+  if (node_kind(node) == "lit") {
+    let v = value_field(node, "value")
+    let vk = value_kind(v)
+    if (vk == "int" || vk == "float") { return ts_json_dumps(v) }
+  }
+  let text = t_expr(node, holder)
+  if (is_float_expr(node)) { return text }
+  return `Number(${text})`
+}
+
+fn t_bin(node: Any, holder: Str) -> Str {
+  let op0 = node_op(node)
+  let left = value_field(node, "left")
+  let right = value_field(node, "right")
+  if (op0 == "??") { return `(${t_expr(left, holder)} ?? ${t_expr(right, holder)})` }
+  if (op0 == "==" || op0 == "===" || op0 == "!=" || op0 == "!==") {
+    let l = t_expr(left, holder)
+    let r = t_expr(right, holder)
+    let positive = op0 == "==" || op0 == "==="
+    if (strict_equality(left, right)) {
+      var op = "!=="
+      if (positive) { op = "===" }
+      return `(${typed_literal(left, l)} ${op} ${typed_literal(right, r)})`
+    }
+    if (positive) { return `revlEq(${l}, ${r})` }
+    return `(!revlEq(${l}, ${r}))`
+  }
+  let op = ts_bin_op(op0)
+  if (op == "") { return refused(`unsupported binary operator ${q(op0)}`) }
+  let operands = node_operands(node)
+  if (operands == "Str" && (op == "<" || op == ">" || op == "<=" || op == ">=")) {
+    return `(revlStrCmp(${t_expr(left, holder)}, ${t_expr(right, holder)}) ${op} 0)`
+  }
+  if (op == "/") { return `(${float_operand(left, holder)} / ${float_operand(right, holder)})` }
+  if (operands == "Float") { return `(${float_operand(left, holder)} ${op} ${float_operand(right, holder)})` }
+  let l = t_expr(left, holder)
+  let r = t_expr(right, holder)
+  if ((op == "+" || op == "-" || op == "*") && operands == "Int") { return `revlI64(${l} ${op} ${r})` }
+  if ((op == "+" || op == "-" || op == "*") && operands == "Int32") { return `revlI32(${l} ${op} ${r})` }
+  return `(${l} ${op} ${r})`
+}
+
+// ------------------------------------------------------------ expression sink
+
+// `_t_expr`. `holder` is "" or the SOURCE spelling of the binding a declared
+// inverse's `result` placeholder reads (`_bind_result_var`): a `var result`
+// then renders as `<holder>.value`.
+fn t_expr(node: Any, holder: Str) -> Str {
+  if (value_kind(node) != "record") { return refused(`malformed expression: ${num_str(node)}`) }
+  let kind = node_kind(node)
+  if (kind == "lit") { return literal_of(value_field(node, "value")) }
+  if (kind == "config") { return "input.".concat(plain_ident(value_str(value_field(node, "field")), "config field")) }
+  if (kind == "var" && holder != "" && value_str(value_field(node, "name")) == "result") {
+    return local_ident(holder).concat(".value")
+  }
+  if (kind == "name") { return local_ident(value_str(value_field(node, "id"))) }
+  if (kind == "var") { return local_ident(value_str(value_field(node, "name"))) }
+  if (kind == "field") {
+    return t_expr(value_field(node, "target"), holder).concat(".").concat(plain_ident(value_str(value_field(node, "name")), "field"))
+  }
+  if (kind == "un") {
+    let op = node_op(node)
+    if (op == "!") { return `(!${t_expr(value_field(node, "operand"), holder)})` }
+    if (op == "-") {
+      let operand = t_expr(value_field(node, "operand"), holder)
+      if (node_operands(node) == "Int") { return `revlI64(-${operand})` }
+      if (node_operands(node) == "Int32") { return `revlI32(-${operand})` }
+      return `(-${operand})`
+    }
+    return refused(`unsupported unary operator ${q(op)} for --target temporal`)
+  }
+  if (kind == "bin") { return t_bin(node, holder) }
+  if (kind == "call" && value_has_key(node, "target")) { return activity_call(node, holder) }
+  if (kind == "fn") {
+    return fn_ident(value_str(value_field(node, "name"))).concat("(").concat(t_args(value_field(node, "args"), holder)).concat(")")
+  }
+  return refused(`expression kind ${q(kind)} has no --target temporal rendering (it should have been refused by the closed allowlist)`)
+}
+
+fn t_args(args: Any, holder: Str) -> Str {
+  var out: List[Str] = []
+  for (a of value_list(args)) { out = out.push(t_expr(a, holder)) }
+  return out.join(", ")
+}
+
+// `method[:1].upper() + method[1:]` for an ASCII identifier.
+fn upper_first(s: Str) -> Str {
+  if (s == "") { return s }
+  let c = s.charCodeAt(0)
+  if (c >= 97 && c <= 122) { return (c - 32).to_char().concat(s.slice(1, s.length())) }
+  return s
+}
+
+// `_activity_name`
+fn activity_name(call: Any) -> Str {
+  if (node_kind(call) == "fn") {
+    return mangle(plain_ident(value_str(value_field(call, "name")), "emission extern"))
+  }
+  let key = plain_ident(value_str(value_field(value_field(call, "target"), "name")), "requirement")
+  let method = plain_ident(value_str(value_field(call, "method")), "method")
+  return mangle(key.concat(upper_first(method)))
+}
+
+fn crossing_label(call: Any) -> Str {
+  if (node_kind(call) == "fn") { return value_str(value_field(call, "name")) }
+  return value_str(value_field(value_field(call, "target"), "name")).concat(".").concat(value_str(value_field(call, "method")))
+}
+
+fn activity_call(call: Any, holder: Str) -> Str {
+  return activity_name(call).concat("(").concat(t_args(value_field(call, "args"), holder)).concat(")")
+}
+
+// `_redaction_args`: a lazy thunk over the runtime values `node` touches.
+fn redaction_leaves(node: Any, holder: Str, seen: List[Str]) -> List[Str] {
+  let vk = value_kind(node)
+  if (vk == "list") {
+    var acc = seen
+    for (item of value_list(node)) { acc = redaction_leaves(item, holder, acc) }
+    return acc
+  }
+  if (vk != "record") { return seen }
+  let kind = node_kind(node)
+  if (kind == "name" || kind == "var" || kind == "config" || kind == "field") {
+    let text = t_expr(node, holder)
+    if (in_list(seen, text)) { return seen }
+    return seen.push(text)
+  }
+  var acc = seen
+  for (child of value_children(node)) {
+    let ck = value_kind(child)
+    if (ck == "record" || ck == "list") { acc = redaction_leaves(child, holder, acc) }
+  }
+  return acc
+}
+
+fn redaction_args(node: Any, holder: Str) -> Str {
+  return "() => [".concat(redaction_leaves(node, holder, []).join(", ")).concat("]")
+}
+
+// The declared inverse as `_declared_undo_as_fn` shapes it: a `call` whose
+// callee is a `var` becomes an `fn` call of that name.
+fn undo_is_var_call(inv: Any) -> Bool {
+  return node_kind(inv) == "call" && node_kind(value_field(inv, "callee")) == "var"
+}
+
+fn undo_render(inv: Any, holder: Str) -> Str {
+  if (undo_is_var_call(inv)) {
+    return fn_ident(value_str(value_field(value_field(inv, "callee"), "name"))).concat("(").concat(t_args(value_field(inv, "args"), holder)).concat(")")
+  }
+  return t_expr(inv, holder)
+}
+
+fn undo_redaction(inv: Any, holder: Str) -> Str {
+  if (undo_is_var_call(inv)) { return redaction_args(value_field(inv, "args"), holder) }
+  return redaction_args(inv, holder)
+}
+
+// ------------------------------------------------------------ render state
+
+// The walk's accumulator: the activation body being rendered, the bindings in
+// scope, the witnessed-inverse holder counter, the activity registry (names in
+// first-registration order with their signature and retry class) and the
+// first refusal met.
+type St = { body: List[Str], locals: List[Str], wit: Int, names: List[Str], params: Map[Str, Str], returns: Map[Str, Str], retry: Map[Str, Str], err: Str }
+
+type Cx = { ir: Any, comp: Any, known: List[Str], mscope: List[Str] }
+
+fn with_err(st: St, e: Str) -> St {
+  if (st.err != "" || e == "") { return st }
+  return { body: st.body, locals: st.locals, wit: st.wit, names: st.names, params: st.params, returns: st.returns, retry: st.retry, err: e }
+}
+
+fn push_line(st: St, line: Str) -> St {
+  return { body: st.body.push(line), locals: st.locals, wit: st.wit, names: st.names, params: st.params, returns: st.returns, retry: st.retry, err: st.err }
+}
+
+fn settle(st: St) -> St {
+  if (st.err != "") { return st }
+  return with_err(st, first_refusal(st.body.join(newline())))
+}
+
+// ------------------------------------------------- evidence-derived retries
+
+fn is_validated(cx: Cx, call: Any) -> Bool {
+  if (node_kind(call) == "fn") {
+    return truthy(value_field(extern_decl(cx.ir, value_str(value_field(call, "name"))), "validated"))
+  }
+  return truthy(value_field(method_spec(cx.ir, call, cx.comp), "validated"))
+}
+
+// `_retry_class`: only a keyed emission extern (`idempotent(key: p)`) earns a
+// retry; `validated` pins to at-most-once, and `declared` or no register is
+// the at-most-once fall-through.
+fn retry_class(cx: Cx, call: Any) -> Str {
+  if (is_validated(cx, call)) { return "at-most-once" }
+  if (node_kind(call) == "fn") {
+    let ext = extern_decl(cx.ir, value_str(value_field(call, "name")))
+    if (value_has(ext, "idempotency_key")) { return "keyed" }
+  }
+  return "at-most-once"
+}
+
+// `register`: record the activity a crossing renders as.
+fn register(st: St, cx: Cx, call: Any) -> St {
+  var decl = absent(cx.ir)
+  if (node_kind(call) == "fn") {
+    decl = extern_decl(cx.ir, value_str(value_field(call, "name")))
+  } else {
+    decl = method_spec(cx.ir, call, cx.comp)
+  }
+  var ps: List[Str] = []
+  for (p of value_list(value_field(decl, "params"))) {
+    ps = ps.push(`${local_ident(value_str(value_field(p, "name")))}: ${t_type(value_field(p, "type"), cx.known)}`)
+  }
+  var returns = "void"
+  if (truthy(value_field(decl, "returns"))) { returns = t_type(value_field(decl, "returns"), cx.known) }
+  let name = activity_name(call)
+  let bad = first_refusal(name)
+  if (bad != "") { return with_err(st, bad) }
+  let retry = retry_class(cx, call)
+  if (in_list(cx.mscope, name)) { return with_err(st, refuse_reserved(name, "an activity name")) }
+  if (!in_list(st.names, name)) {
+    return { body: st.body, locals: st.locals, wit: st.wit, names: st.names.push(name), params: st.params.set(name, ps.join(", ")), returns: st.returns.set(name, `Promise<${returns}>`), retry: st.retry.set(name, retry), err: st.err }
+  }
+  if (map_get(st.retry, name) != retry) {
+    return { body: st.body, locals: st.locals, wit: st.wit, names: st.names, params: st.params, returns: st.returns, retry: st.retry.set(name, "at-most-once"), err: st.err }
+  }
+  return st
+}
+
+// `register_reachable`: every extern crossing reachable in `node`.
+fn register_reachable(st: St, cx: Cx, node: Any) -> St {
+  let vk = value_kind(node)
+  var acc = st
+  if (vk == "list") {
+    for (item of value_list(node)) { acc = register_reachable(acc, cx, item) }
+    return acc
+  }
+  if (vk != "record") { return st }
+  if (node_kind(node) == "fn" && has_extern(cx.ir, value_str(value_field(node, "name")))) {
+    acc = register(acc, cx, node)
+  }
+  for (child of value_children(node)) {
+    let ck = value_kind(child)
+    if (ck == "record" || ck == "list") { acc = register_reachable(acc, cx, child) }
+  }
+  return acc
+}
+
+fn register_undo(st: St, cx: Cx, inv: Any) -> St {
+  if (undo_is_var_call(inv)) {
+    var acc = st
+    let name = value_str(value_field(value_field(inv, "callee"), "name"))
+    if (has_extern(cx.ir, name)) {
+      // the `fn` node `_declared_undo_as_fn` builds carries only name and args
+      acc = register_fn_name(acc, cx, name)
+    }
+    return register_reachable(acc, cx, value_field(inv, "args"))
+  }
+  return register_reachable(st, cx, inv)
+}
+
+// Register an emission-extern-shaped crossing by name (the reshaped inverse
+// call). The extern's own declaration drives the signature and retry class.
+fn register_fn_name(st: St, cx: Cx, name: Str) -> St {
+  let ext = extern_decl(cx.ir, name)
+  var ps: List[Str] = []
+  for (p of value_list(value_field(ext, "params"))) {
+    ps = ps.push(`${local_ident(value_str(value_field(p, "name")))}: ${t_type(value_field(p, "type"), cx.known)}`)
+  }
+  var returns = "void"
+  if (truthy(value_field(ext, "returns"))) { returns = t_type(value_field(ext, "returns"), cx.known) }
+  let aname = mangle(plain_ident(name, "emission extern"))
+  let bad = first_refusal(aname)
+  if (bad != "") { return with_err(st, bad) }
+  var retry = "at-most-once"
+  if (!truthy(value_field(ext, "validated")) && value_has(ext, "idempotency_key")) { retry = "keyed" }
+  if (in_list(cx.mscope, aname)) { return with_err(st, refuse_reserved(aname, "an activity name")) }
+  if (!in_list(st.names, aname)) {
+    return { body: st.body, locals: st.locals, wit: st.wit, names: st.names.push(aname), params: st.params.set(aname, ps.join(", ")), returns: st.returns.set(aname, `Promise<${returns}>`), retry: st.retry.set(aname, retry), err: st.err }
+  }
+  if (map_get(st.retry, aname) != retry) {
+    return { body: st.body, locals: st.locals, wit: st.wit, names: st.names, params: st.params, returns: st.returns, retry: st.retry.set(aname, "at-most-once"), err: st.err }
+  }
+  return st
+}
+
+// ------------------------------------------------------------ component render
+
+fn emit_steps(st0: St, cx: Cx, steps: Any, indent: Str) -> St {
+  var st = st0
+  for (step of value_list(steps)) {
+    let kind = value_str(value_field(step, "step"))
+    if (kind == "emit") {
+      let fwd = value_field(step, "expr")
+      st = register(st, cx, fwd)
+      if (value_has(step, "compensate")) {
+        let cc = value_field(step, "compensate")
+        st = register(st, cx, cc)
+        st = push_line(st, `${indent}saga.push({ name: ${ts_json_dumps(crossing_label(cc))}, run: async () => { await ${activity_call(cc, "")} }, args: ${redaction_args(value_field(cc, "args"), "")} })  // write-ahead: registered before the forward await`)
+      }
+      st = push_line(st, `${indent}await ${activity_call(fwd, "")}`)
+      st = settle(st)
+    }
+    if (kind == "effect" || kind == "let-effect") {
+      let acq = value_field(step, "acquire")
+      let inv = value_field(step, "undo")
+      let has_undo = value_has(step, "undo")
+      st = register_reachable(st, cx, acq)
+      st = register_reachable(st, cx, inv)
+      var wundo = absent(cx.ir)
+      if (node_kind(acq) == "fn" && !has_undo) {
+        wundo = declared_undo(cx.ir, value_str(value_field(acq, "name")))
+      }
+      let has_wundo = value_kind(wundo) == "record"
+      let has_bind = kind == "let-effect" && value_has(step, "bind")
+      var holder_ref = ""
+      var bind = ""
+      if (has_bind) {
+        holder_ref = value_str(value_field(step, "bind"))
+        bind = local_ident(holder_ref)
+        if (in_list(st.locals, bind)) {
+          st = with_err(st, `rebinding of ${q(bind)} (bindings are single-assignment)`)
+        }
+        st = { body: st.body, locals: st.locals.push(bind), wit: st.wit, names: st.names, params: st.params, returns: st.returns, retry: st.retry, err: st.err }
+        if (in_list(body_reserved(), bind)) { st = with_err(st, refuse_reserved(bind, "a binding")) }
+      }
+      var holder = ""
+      if (has_wundo) {
+        holder = bind
+        if (!has_bind) {
+          let n = st.wit + 1
+          st = { body: st.body, locals: st.locals, wit: n, names: st.names, params: st.params, returns: st.returns, retry: st.retry, err: st.err }
+          holder = `wit${n}`
+          holder_ref = holder
+        }
+        st = register_undo(st, cx, wundo)
+      }
+      if (has_undo && has_bind) {
+        st = push_line(st, `${indent}let ${bind}: unknown = undefined`)
+        st = push_line(st, `${indent}saga.push({ name: ${ts_json_dumps(bind.concat(".undo"))}, run: async () => { if (${bind} !== undefined) { await ${t_expr(inv, "")} } }, args: ${redaction_args(inv, "")} })  // write-ahead: no-op if the acquire never landed`)
+        st = push_line(st, `${indent}${bind} = await ${t_expr(acq, "")}`)
+      } else if (has_undo) {
+        st = push_line(st, `${indent}saga.push({ name: "undo", run: async () => { await ${t_expr(inv, "")} }, args: ${redaction_args(inv, "")} })  // write-ahead: registered before the forward await`)
+        st = push_line(st, `${indent}await ${t_expr(acq, "")}`)
+      } else if (has_bind) {
+        st = push_line(st, `${indent}const ${bind} = await ${t_expr(acq, "")}`)
+      } else if (has_wundo) {
+        st = push_line(st, `${indent}const ${holder} = await ${t_expr(acq, "")}`)
+      } else {
+        st = push_line(st, `${indent}await ${t_expr(acq, "")}`)
+      }
+      if (has_wundo) {
+        let label = value_str(value_field(acq, "name")).concat(".undo")
+        st = push_line(st, `${indent}if (${holder}.kind === 'Ok') {`)
+        st = push_line(st, `${indent}  saga.push({ name: ${ts_json_dumps(label)}, run: async () => { await ${undo_render(wundo, holder_ref)} }, args: ${undo_redaction(wundo, holder_ref)} })  // item 243: declared inverse, registered on Ok`)
+        st = push_line(st, `${indent}}`)
+      }
+      st = settle(st)
+    }
+    if (kind == "if") {
+      st = push_line(st, `${indent}if (${t_expr(value_field(step, "cond"), "")}) {`)
+      st = settle(st)
+      st = emit_steps(st, cx, value_field(step, "then"), indent.concat("  "))
+      if (truthy(value_field(step, "else"))) {
+        st = push_line(st, `${indent}} else {`)
+        st = emit_steps(st, cx, value_field(step, "else"), indent.concat("  "))
+      }
+      st = push_line(st, `${indent}}`)
+    }
+  }
+  return st
+}
+
+fn fresh_body(st: St) -> St {
+  return { body: [], locals: [], wit: 0, names: st.names, params: st.params, returns: st.returns, retry: st.retry, err: st.err }
+}
+
+type Rendered = { st: St, lines: List[Str] }
+
+fn render_component(st0: St, ir: Any, comp: Any, mscope: List[Str]) -> Rendered {
+  let name = plain_ident(value_str(value_field(comp, "name")), "component")
+  var st = fresh_body(st0)
+  st = with_err(st, first_refusal(name))
+  for (key of value_keys(value_field(comp, "requires"))) {
+    st = with_err(st, first_refusal(plain_ident(key, "requirement")))
+  }
+  let known = value_keys(value_field(ir, "types"))
+  let cx: Cx = { ir: ir, comp: comp, known: known, mscope: mscope }
+  if (st.err != "") { return { st: st, lines: [] } }
+  st = emit_steps(st, cx, value_field(comp, "body"), "    ")
+  if (st.err != "") { return { st: st, lines: [] } }
+  let fields = value_list(value_field(comp, "config"))
+  var lines: List[Str] = []
+  var signature = ""
+  if (fields.length() > 0) {
+    signature = `input: ${name}Input`
+    lines = lines.push(`export interface ${name}Input {`)
+    for (f of fields) {
+      let fname = plain_ident(value_str(value_field(f, "name")), "config field")
+      st = with_err(st, first_refusal(fname))
+      lines = lines.push(`  ${fname}: ${t_type(value_field(f, "type"), known)}`)
+    }
+    lines = lines.push("}")
+    lines = lines.push("")
+  }
+  lines = lines.push(`// The residue envelope revl recover guarantees (outstanding/worldRemaining/proof), exposed for live inspection while an aborting ${name} run drains (attack 7).`)
+  lines = lines.push(`export const ${name}Residue = defineQuery<Residue[]>(${ts_json_dumps(name.concat(".residue"))})`)
+  lines = lines.push("")
+  lines = lines.push(`export async function ${name}(${signature}): Promise<void> {`)
+  lines = lines.push("  // The compensation stack IS the derived saga: pushed write-ahead,")
+  lines = lines.push("  // drained LIFO in the G7 order recovery.py uses, not hand-authored.")
+  lines = lines.push("  const saga: SagaStep[] = []")
+  lines = lines.push("  const residue: Residue[] = []")
+  lines = lines.push(`  setHandler(${name}Residue, () => residue)`)
+  lines = lines.push("  try {")
+  lines = lines.concat(st.body)
+  lines = lines.push("    // clean completion: the saga stack is discharged, never run.")
+  lines = lines.push("  } catch (err) {")
+  lines = lines.push("    // ABORT. Phase 2: pop LIFO, continue-and-record, honour the")
+  lines = lines.push("    // WORKFLOW-SIDE budget between compensations. A byte-for-byte")
+  lines = lines.push("    // port of runtime.ts::runPhase2 (HIGH 1).")
+  lines = lines.push("    const deadline = Date.now() + COMPENSATION_BUDGET_MS  // frozen to workflow-task time; replay-safe")
+  lines = lines.push("    for (const step of saga.reverse()) {")
+  lines = lines.push("      if (Date.now() >= deadline) {")
+  lines = lines.push("        residue.push({ kind: 'compensation-residue', name: step.name,")
+  lines = lines.push("                       reason: 'deadline-expired', outcome: 'not-attempted' })")
+  lines = lines.push("        continue  // record and skip; the budget stops the phase, not one call")
+  lines = lines.push("      }")
+  lines = lines.push("      // the per-call cutoff is each compensation activity's")
+  lines = lines.push("      // startToCloseTimeout, NOT this budget (HIGH 1).")
+  lines = lines.push("      try { await step.run() }")
+  lines = lines.push("      catch (e) { residue.push({ kind: 'compensation-residue', name: step.name, error: redactResidueError(e, step.args()) }) }")
+  lines = lines.push("    }")
+  lines = lines.push("    // Residue sink (attack 7): a durable record, plus the same")
+  lines = lines.push("    // envelope on the workflow-failure details, so a failed run")
+  lines = lines.push("    // still carries the proof revl recover produces.")
+  lines = lines.push("    const report = { outstanding: residue, worldRemaining: saga.length, proof: 'revl-saga-abort' }")
+  lines = lines.push("    await recordResidue(report)")
+  lines = lines.push("    throw ApplicationFailure.create({ message: 'saga aborted', type: 'SagaAbort', nonRetryable: true, details: [report] })")
+  lines = lines.push("  }")
+  lines = lines.push("}")
+  return { st: st, lines: lines }
+}
+
+// ------------------------------------------------------------ retry rendering
+
+fn names_in(st: St, retry: Str) -> List[Str] {
+  var out: List[Str] = []
+  for (n of st.names) {
+    if (map_get(st.retry, n) == retry) { out = out.push(n) }
+  }
+  return list_sort(out)
+}
+
+fn proxy_group(names: List[Str], policy: Str) -> List[Str] {
+  var o: List[Str] = []
+  o = o.push(`const { ${names.join(", ")} } = proxyActivities<typeof activities>({`)
+  o = o.push(`  startToCloseTimeout: "1 minute",  // revl perCallMs `.concat(dash()).concat(" per-call, Temporal-honoured (HIGH 1)"))
+  o = o.push(`  retry: ${policy},`)
+  o = o.push("})")
+  return o
+}
+
+fn render_retry_policies(st: St) -> List[Str] {
+  let amo = names_in(st, "at-most-once")
+  let keyed = names_in(st, "keyed")
+  var o: List[Str] = []
+  o = o.push("// item 253 §3: RETRY POLICIES ARE DERIVED, NEVER AUTHORED. Every")
+  o = o.push("// activity below sits in the class the item-309/440 idempotency ledger")
+  o = o.push("// put it in, and `at-most-once` is the fall-through: a crossing whose")
+  o = o.push("// evidence does not PROVE re-delivery is safe keeps revl's own")
+  o = o.push("// at-most-once semantics, because a Temporal retry fires on every")
+  o = o.push("// transient failure and would turn an unproven claim into a")
+  o = o.push("// double-apply. Raising one of these by hand defeats the derivation.")
+  o = o.push("const AT_MOST_ONCE = { maximumAttempts: 1 }")
+  if (keyed.length() > 0) {
+    o = o.push("// A crossing whose declaration carries `idempotent(key: <param>)`:")
+    o = o.push("// dedup-safe BY CONSTRUCTION (item 309's `keyed` register, the")
+    o = o.push("// forward half of item 440's REDISPATCH_FREE set), so a redelivery")
+    o = o.push("// is the remote's dedup, not a second effect. BOUNDED on purpose ".concat(dash()))
+    o = o.push("// an unbounded forward retry never reaches the catch, so the")
+    o = o.push("// compensation phase would never run and the saga could not abort.")
+    o = o.push(`const DEDUP_SAFE_RETRY = { initialInterval: "1 second", backoffCoefficient: 2, maximumInterval: "30 seconds", maximumAttempts: 5 }`)
+  }
+  if (amo.length() > 0) { o = o.concat(proxy_group(amo, "AT_MOST_ONCE")) }
+  if (keyed.length() > 0) { o = o.concat(proxy_group(keyed, "DEDUP_SAFE_RETRY")) }
+  return o
+}
+
+// ------------------------------------------------------------ module render
+
+fn module_header(runtime_import: Str) -> List[Str] {
+  var o: List[Str] = []
+  o = o.push("// Generated by revl backends/typescript/emit.py (--target temporal) ".concat(dash()).concat(" do not edit."))
+  o = o.push("// Target: the Temporal TypeScript SDK. This is a CODE-GENERATION target: it")
+  o = o.push("// emits the workflow/activity split, the derived write-ahead saga, and the")
+  o = o.push("// two-phase drain revl proves at compile time. It does NOT provide durable")
+  o = o.push("// execution; a Temporal cluster runs it (docs/design/253-temporal-target.md §5).")
+  o = o.push(`import { proxyActivities, ApplicationFailure, setHandler, defineQuery } from ${ts_json_dumps(runtime_import)}`)
+  o = o.push("import type * as activities from './activities'")
+  o = o.push("")
+  return o
+}
+
+fn module_scaffold() -> List[Str] {
+  var o: List[Str] = []
+  o = o.push("")
+  o = o.push("// revl budgetMs (runtime.ts:880): a SINGLE Phase-2 total budget, checked")
+  o = o.push("// workflow-side BETWEEN compensations (HIGH 1). Never a per-activity timeout.")
+  o = o.push("const COMPENSATION_BUDGET_MS = 5000")
+  o = o.push("")
+  o = o.push("type SagaStep = { name: string; run: () => Promise<unknown>; args: () => unknown[] }")
+  o = o.push("type Residue = Record<string, unknown>")
+  o = o.push("type SagaReport = { outstanding: Residue[]; worldRemaining: number; proof: string }")
+  o = o.push("")
+  o = o.push("// A compensation activity's error text is HOST TEXT this workflow did not")
+  o = o.push("// write, and it crosses into ApplicationFailure.details, which PERSISTS IN")
+  o = o.push("// TEMPORAL HISTORY for the namespace retention period, plus the residue")
+  o = o.push("// record and the live residue query (item 421 F7). `Secret[Str]` erases to")
+  o = o.push("// plain `string` in RevlActivities, so a compensation implementer gets no")
+  o = o.push("// type-level warning before a confidential value ends up embedded in a")
+  o = o.push("// thrown Error's message (e.g. `throw new Error('close failed for '+h)`).")
+  o = o.push("// Mirror of backends/typescript/bridge.ts's seamFailure/REDACTED_ARG (item")
+  o = o.push("// 421 F5): the values this compensation call was made with (SagaStep.args,")
+  o = o.push("// evaluated lazily so a write-ahead referent is read at failure time, not")
+  o = o.push("// frozen at its pre-acquire undefined) are scrubbed out of the error text")
+  o = o.push("// before it is kept anywhere, so the exception TYPE and the sentence around")
+  o = o.push("// it survive but the caller's own bytes do not.")
+  o = o.push("const REDACTED_ARG = '<redacted:arg>'")
+  o = o.push("const MIN_MATCHABLE_ARG = 3")
+  o = o.push("function argNeedles(value: unknown, into: Set<string>): void {")
+  o = o.push("  if (value === null || value === undefined || typeof value === 'boolean') return")
+  o = o.push("  if (typeof value === 'string') {")
+  o = o.push("    if (value.length >= MIN_MATCHABLE_ARG) into.add(value)")
+  o = o.push("    return")
+  o = o.push("  }")
+  o = o.push("  if (typeof value === 'number' || typeof value === 'bigint') {")
+  o = o.push("    const form = String(value)")
+  o = o.push("    if (form.length >= MIN_MATCHABLE_ARG) into.add(form)")
+  o = o.push("    return")
+  o = o.push("  }")
+  o = o.push("  if (Array.isArray(value)) {")
+  o = o.push("    for (const item of value) argNeedles(item, into)")
+  o = o.push("    return")
+  o = o.push("  }")
+  o = o.push("  if (typeof value === 'object') {")
+  o = o.push("    for (const item of Object.values(value as Record<string, unknown>)) argNeedles(item, into)")
+  o = o.push("  }")
+  o = o.push("}")
+  o = o.push("function redactResidueError(error: unknown, args: unknown[]): string {")
+  o = o.push("  let text = String(error)")
+  o = o.push("  const needles = new Set<string>()")
+  o = o.push("  argNeedles(args ?? [], needles)")
+  o = o.push("  for (const needle of [...needles].sort((a, b) => b.length - a.length)) {")
+  o = o.push("    if (needle && text.includes(needle)) text = text.split(needle).join(REDACTED_ARG)")
+  o = o.push("  }")
+  o = o.push("  return text")
+  o = o.push("}")
+  o = o.push("")
+  o = o.push("// The binary-operator helpers the workflow body's operators lower to, shared")
+  o = o.push("// VERBATIM with the cordis tier's module (issue #3874: `_t_expr` renders a")
+  o = o.push("// `bin` through the same `emit._binop`, so an Int `+ - *` here traps past")
+  o = o.push("// 2^63 through `revlI64` exactly like the main typescript tier, `==`/`!=`")
+  o = o.push("// go through `revlEq`, Str ordering through `revlStrCmp`, and Int32 through")
+  o = o.push("// `revlI32`). Same texts, so one guarantee does not read as two bugs.")
+  return o.concat(op_helpers())
+}
+
+fn ir_version_ok(ir: Any) -> Bool {
+  let v = value_field(ir, "ir_version")
+  if (value_kind(v) != "int") { return false }
+  let s = num_str(v)
+  return s == "1" || s == "2" || s == "3"
+}
+
+
+
+// `emit_temporal(ir, runtime_import=...)`.
+pub fn emit_ts_temporal_with(ir: Any, runtime_import: Str) -> Str {
+  if (value_kind(ir) != "record") { return "<<REFUSED>>IR document must be an object" }
+  if (!ir_version_ok(ir)) {
+    let v = value_field(ir, "ir_version")
+    var shown = num_str(v)
+    if (value_kind(v) == "str") { shown = q(value_str(v)) }
+    return `<<REFUSED>>unsupported ir_version: ${shown}`
+  }
+  let comps = value_list(value_field(ir, "components"))
+  if (comps.length() == 0) {
+    return "<<REFUSED>>--target temporal needs at least one component: a Temporal workflow is a rendering of a component activation (docs/design/253-temporal-target.md §1)"
+  }
+  let refusal = refuse_outside_allowlist(ir)
+  if (refusal != "") { return "<<REFUSED>>".concat(refusal) }
+  let names = check_temporal_names(ir)
+  if (names.err != "") { return "<<REFUSED>>".concat(names.err) }
+  var st: St = { body: [], locals: [], wit: 0, names: [], params: Map.empty(), returns: Map.empty(), retry: Map.empty(), err: "" }
+  var rendered: List[Str] = []
+  var seen: List[Str] = []
+  for (comp of comps) {
+    let cname = value_str(value_field(comp, "name"))
+    if (in_list(seen, cname)) { return `<<REFUSED>>duplicate component name: ${q(cname)}` }
+    seen = seen.push(cname)
+    let r = render_component(st, ir, comp, names.scope)
+    st = r.st
+    if (st.err != "") { return "<<REFUSED>>".concat(st.err) }
+    rendered = rendered.concat(r.lines).push("")
+  }
+  if (!in_list(st.names, "recordResidue")) {
+    st = { body: st.body, locals: st.locals, wit: st.wit, names: st.names.push("recordResidue"), params: st.params.set("recordResidue", "report: SagaReport"), returns: st.returns.set("recordResidue", "Promise<void>"), retry: st.retry.set("recordResidue", "at-most-once"), err: st.err }
+  }
+  var out = module_header(runtime_import)
+  out = out.concat(render_retry_policies(st))
+  out = out.concat(module_scaffold())
+  out = out.concat(rendered)
+  out = out.push("// ---- activities.ts (implement the crossings; host IO lives here) ----")
+  out = out.push("export interface RevlActivities {")
+  for (n of list_sort(st.names)) {
+    out = out.push(`  ${n}(${map_get(st.params, n)}): ${map_get(st.returns, n)}`)
+  }
+  out = out.push("}")
+  return out.join(newline()).concat(newline())
+}
+
+pub fn emit_ts_temporal_src(ir: Any) -> Str {
+  return emit_ts_temporal_with(ir, "@temporalio/workflow")
+}
+
+fn op_helpers() -> List[Str] {
+  var o: List[Str] = []
+  o = o.push("const REVL_I64_MIN = -(2n ** 63n)")
+  o = o.push("const REVL_I64_MAX = 2n ** 63n - 1n")
+  o = o.push("function revlI64(v: bigint): bigint {")
+  o = o.push("  if (BigInt.asIntN(64, v) !== v) throw new RangeError('revl: Int overflow')")
+  o = o.push("  return v")
+  o = o.push("}")
+  o = o.push("")
+  o = o.push("const REVL_I32_MIN = -(2 ** 31)")
+  o = o.push("const REVL_I32_MAX = 2 ** 31 - 1")
+  o = o.push("function revlI32(v: number): number {")
+  o = o.push("  if (v < REVL_I32_MIN || v > REVL_I32_MAX) throw new RangeError('revl: Int32 overflow')")
+  o = o.push("  return v")
+  o = o.push("}")
+  o = o.push("")
+  o = o.push("function revlEq(a: unknown, b: unknown): boolean {")
+  o = o.push("  if (a === b) return true")
+  o = o.push("  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) {")
+  o = o.push("    return false")
+  o = o.push("  }")
+  o = o.push("  const arrA = Array.isArray(a), arrB = Array.isArray(b)")
+  o = o.push("  if (arrA !== arrB) return false")
+  o = o.push("  if (arrA && arrB) {")
+  o = o.push("    const xs = a as unknown[], ys = b as unknown[]")
+  o = o.push("    return xs.length === ys.length && xs.every((x, i) => revlEq(x, ys[i]))")
+  o = o.push("  }")
+  o = o.push("  if (a instanceof Map && b instanceof Map) {")
+  o = o.push("    // revl equality is structural and order-independent (syntax-2.0 §3.4);")
+  o = o.push("    // for maps that means same key set, equal value under every key.")
+  o = o.push("    if (a.size !== b.size) return false")
+  o = o.push("    for (const [k, v] of a.entries()) {")
+  o = o.push("      if (!b.has(k) || !revlEq(v, b.get(k))) return false")
+  o = o.push("    }")
+  o = o.push("    return true")
+  o = o.push("  }")
+  o = o.push("  const ka = Object.keys(a as object), kb = Object.keys(b as object)")
+  o = o.push("  if (ka.length !== kb.length) return false")
+  o = o.push("  return ka.every((k) => Object.prototype.hasOwnProperty.call(b, k)")
+  o = o.push("    && revlEq((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))")
+  o = o.push("}")
+  o = o.push("")
+  o = o.push("function revlStrCmp(a: string, b: string): number {")
+  o = o.push("  const A = Array.from(a), B = Array.from(b)")
+  o = o.push("  const n = Math.min(A.length, B.length)")
+  o = o.push("  for (let i = 0; i < n; i++) {")
+  o = o.push("    const x = A[i].codePointAt(0) as number, y = B[i].codePointAt(0) as number")
+  o = o.push("    if (x !== y) return x < y ? -1 : 1")
+  o = o.push("  }")
+  o = o.push("  return A.length === B.length ? 0 : (A.length < B.length ? -1 : 1)")
+  o = o.push("}")
+  o = o.push("")
+  return o
+}
+

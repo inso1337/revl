@@ -1,0 +1,13 @@
+// One loop pushes the same literal text onto a List[Bind] and a List[Param]
+// (issue #3144).
+type Bind = { name: Str, ty: Str }
+type Param = { name: Str, ty: Str }
+pub fn f(names: List[Str]) -> Int {
+  var bs: List[Bind] = []
+  var ps: List[Param] = []
+  for (nm of names) {
+    bs = bs.push({ name: nm, ty: "Int" })
+    ps = ps.push({ name: nm, ty: "Int" })
+  }
+  return bs.length() + ps.length()
+}

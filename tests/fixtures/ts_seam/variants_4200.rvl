@@ -1,0 +1,51 @@
+// A variant argument in every position (issue #4200). A go provider takes no
+// variant inside a record (issue #4206).
+//=py,ts,rust,go ops.payload(3) => 3
+//=py,ts,rust,go ops.payload(9007199254740993) => 9007199254740993
+//=py,ts,rust,go ops.nullary(3) => -2
+//=py,ts,rust,go ops.nested(3) => 3
+//=py,ts,rust,go ops.flat(3) => -3
+//=py,ts,rust ops.held(3) => 13
+//=py,ts,rust,go ops.listed(3) => 1
+//=py,ts,rust,go ops.tagged(3) => Pro
+type Acc = Pro(Int) | Sta
+type Deep = Wrap(Acc) | Flat(Str)
+type Tag = { kind: Str, value: Int }
+type Holder = { acc: Acc, tag: Tag }
+fn num(a: Acc) -> Int { return match a { Pro(v) => v, Sta => 0 - 2 } }
+service S {
+  fn one(a: Acc) -> Int
+  fn deep(d: Deep) -> Int
+  fn held(h: Holder) -> Int
+  fn listed(xs: List[Acc]) -> Int
+  fn tagged(t: Tag) -> Str
+}
+component P provides s: S {
+  provide s {
+    fn one(a) { return num(a) }
+    fn deep(d) { return match d { Wrap(a) => num(a), Flat(t) => 0 - 3 } }
+    fn held(h) { return num(h.acc) + h.tag.value }
+    fn listed(xs) { return num(xs[0]) + num(xs[1]) }
+    fn tagged(t) { return t.kind }
+  }
+}
+service Ops {
+  fn payload(k: Int) -> Int
+  fn nullary(k: Int) -> Int
+  fn nested(k: Int) -> Int
+  fn flat(k: Int) -> Int
+  fn held(k: Int) -> Int
+  fn listed(k: Int) -> Int
+  fn tagged(k: Int) -> Str
+}
+component C requires s: S provides ops: Ops {
+  provide ops {
+    fn payload(k) { return s.one(Pro(k)) }
+    fn nullary(k) { return s.one(Sta) }
+    fn nested(k) { return s.deep(Wrap(Pro(k))) }
+    fn flat(k) { return s.deep(Flat("x")) }
+    fn held(k) { return s.held({ acc: Pro(k), tag: { kind: "Sta", value: 10 } }) }
+    fn listed(k) { return s.listed([Sta, Pro(k)]) }
+    fn tagged(k) { return s.tagged({ kind: "Pro", value: k }) }
+  }
+}

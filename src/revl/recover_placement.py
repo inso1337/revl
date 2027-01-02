@@ -166,8 +166,9 @@ class _PlacementBinding:
         wanted = set().union(set(), *self.keys.values())
         self.refused = reactivation_refusals(self.ir, wanted)
         self.module, self.runtime = emit_unactivated(self.ir, self.config, self.cleanup)
-        self.session, _booted, self.services = boot_providers(
-            self.ir, wanted - set(self.refused), self.config)
+        self.session, self.booted, self.services = boot_providers(
+            self.ir, self.module, wanted - set(self.refused), self.config,
+            placed=True)
         return {entry["name"]: self._world(path, plans[entry["name"]],
                                            self.keys[entry["name"]])
                 for entry, path in recorded}
@@ -181,7 +182,8 @@ class _PlacementBinding:
             files=self.files, digest=self.digest, module=self.module,
             runtime=self.runtime, wal_path=path,
             services={k: v for k, v in self.services.items() if k in keys},
-            booted=_provider_closure(self.ir, keys - set(refused)),
+            booted=[name for name in _provider_closure(self.ir, keys - set(refused))
+                    if name in self.booted],
             provider_session=None, cleanup=[], foreign=foreign,
             foreign_handles=foreign_handles, refused=refused,
             declared=declared_inverses(self.ir),
@@ -214,6 +216,8 @@ def _describe(world, keys: set, ir: dict, entries: list) -> dict:
     described = world.describe()
     described["reached"], described["unreached"] = _reach(
         ir, entries, keys - set(world.refused))
+    described["reached"] = {key: where for key, where in described["reached"].items()
+                            if where["component"] in world.booted}
     return described
 
 

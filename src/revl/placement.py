@@ -76,6 +76,7 @@ from .deploy import (ADMISSION_PEER_BOUND, ADMISSION_SEALED,
                      REPLAY_WINDOW_PER_PEER, SeamAdmission,
                      render_seam_admissions)
 from .compiler import compile_files
+from .composition import unfit_config
 from .distribute import distributability
 from .errors import RevlError
 from .peer_offer import PlacementSlot, offer_admission, offer_eligible
@@ -2185,7 +2186,7 @@ def seam_readmission(files, running_ir: dict, component: str, backend: str,
 
 
 def swap_admission(files, running_ir: dict, component: str, backend: str,
-                   from_backend: str | None = None):
+                   from_backend: str | None = None, config: dict | None = None):
     """Admit a candidate provider for `component`, re-hosted on `backend`,
     against the *running* manifest. Returns ``(candidate_ir, None)`` when the
     swap is admissible, or ``(None, diagnostic)`` when it is refused — in which
@@ -2225,6 +2226,13 @@ def swap_admission(files, running_ir: dict, component: str, backend: str,
                                   replacing=(component,))
     except RevlError as exc:
         return None, str(exc)
+    # issue #4253: an edit can retype a field, so the placement's table for the
+    # component is held to the candidate's declarations
+    unfit = unfit_config(candidate, {component: (config or {}).get(component)},
+                         "<placement>",
+                         {component} if _canonical_backend(backend) == "node" else ())
+    if unfit is not None:
+        return None, str(unfit)
 
     running_comp = next((c for c in running_ir.get("components") or []
                          if c.get("name") == component), None)
@@ -2454,6 +2462,167 @@ def capability_realm_diagnostic(processes: dict, ir: dict,
                         f"pinned to realm {str(host_realm)!r} — a realm-isolated "
                         "component must stay on a host consistent with its realm "
                         "(G2's per-(key, realm) disjointness at placement time)")
+    return None
+
+
+# ---------------------------------------------------------------------------
+# general placement constraints (first slice: `memory_mib`, `outbound_network`)
+# ---------------------------------------------------------------------------
+#
+# Any process may state what it needs of the target it is placed on, and a
+# target may declare the capacity it has. Both are placement-file data:
+#
+#     [targets.edge]
+#     memory_mib = 4096                  # the capacity this target DECLARES
+#
+#     [processes.worker]
+#     components = ["Worker"]
+#     target = "edge"                    # the declared target it is placed on
+#
+#     [processes.worker.constraints]
+#     memory_mib = 2048                  # checked against the target at plan time
+#     outbound_network = "forbidden"     # checked against the placement at plan time
+#
+# Both are checked before anything spawns, and a constraint the target cannot
+# report is refused rather than assumed met: a `memory_mib` demand on a process
+# that names no target, or whose target declares no `memory_mib`, is refused.
+# The memory figure is a DECLARED capacity, the way `[[processes.<p>.devices]]`
+# `memory_mib` is (docs/model-scheduling.md); nothing measures it at run time.
+# `outbound_network = "forbidden"` is refused on a process the placement itself
+# gives a network: the `net` capability (offered, or required by a component
+# placed there), a sandbox granting `net = "all"`, a network `address` it serves
+# at, or a key it consumes from a process served at an `address`.
+# docs/capability-realm-placement.md lists every placement constraint word.
+
+#: Every key `[processes.<p>.constraints]` knows; an unknown one is refused by
+#: name, so a typo cannot silently drop a constraint.
+CONSTRAINT_KEYS = ("memory_mib", "outbound_network")
+#: Every key `[targets.<t>]` knows: the capacity a target declares.
+TARGET_CAPACITY_KEYS = ("memory_mib",)
+#: The words `outbound_network` accepts.
+OUTBOUND_NETWORK_WORDS = ("forbidden", "allowed")
+#: The capability name that bears the network (`[capabilities]`, item 119).
+NETWORK_CAPABILITY = "net"
+
+
+def _positive_mib(value) -> bool:
+    """A MiB figure is a positive integer; a TOML boolean is not one."""
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _network_bearers(pname: str, pconf: dict, processes: dict, ir: dict,
+                     required_caps: dict[str, set[str]]) -> list[str]:
+    """Why the placement gives process `pname` a network, one reason each;
+    empty when it gives it none."""
+    reasons: list[str] = []
+    if NETWORK_CAPABILITY in _offered_capabilities(pconf):
+        reasons.append(f"it offers the `{NETWORK_CAPABILITY}` capability")
+    placed = list(pconf.get("components") or [])
+    needing = sorted(c for c in placed
+                     if NETWORK_CAPABILITY in (required_caps.get(c) or set()))
+    if needing:
+        reasons.append(f"component(s) {', '.join(needing)} placed there require "
+                       f"the `{NETWORK_CAPABILITY}` capability")
+    sandbox = pconf.get("sandbox")
+    if isinstance(sandbox, dict) and sandbox.get("net") == "all":
+        reasons.append('its [sandbox] grants net = "all"')
+    if pconf.get("address"):
+        reasons.append("it serves a network seam at its `address`")
+    components = {c["name"]: c for c in ir.get("components") or []}
+    needed: set[str] = set()
+    for cname in placed:
+        needed.update((components.get(cname) or {}).get("requires") or {})
+    for other in sorted(processes):
+        oconf = processes[other] or {}
+        if other == pname or not oconf.get("address"):
+            continue
+        served: set[str] = set()
+        for cname in oconf.get("components") or []:
+            served.update((components.get(cname) or {}).get("provides") or {})
+        keys = sorted(needed & served)
+        if keys:
+            reasons.append(f"it consumes {', '.join(keys)} from process "
+                           f"{other!r} over a network seam")
+    return reasons
+
+
+def placement_constraint_diagnostic(placement: dict, ir: dict) -> str | None:
+    """The plan-time verdict on `[targets]` and `[processes.<p>.constraints]`:
+    a diagnostic naming the first unsatisfied constraint, the process and the
+    target, or `None`. A placement that declares neither is a no-op here."""
+    processes = placement.get("processes")
+    if not isinstance(processes, dict):
+        return None
+    targets = placement.get("targets")
+    if targets is None:
+        targets = {}
+    if not isinstance(targets, dict):
+        return "placement `[targets]` must be a table of named targets"
+    for tname in sorted(targets):
+        capacity = targets[tname]
+        if not isinstance(capacity, dict):
+            return f"[targets.{tname}] must be a table, got {capacity!r}"
+        unknown = sorted(set(capacity) - set(TARGET_CAPACITY_KEYS))
+        if unknown:
+            return (f"[targets.{tname}] has unknown key(s) "
+                    f"{', '.join(repr(k) for k in unknown)}; a target declares "
+                    f"{', '.join(TARGET_CAPACITY_KEYS)}")
+        if "memory_mib" in capacity and not _positive_mib(capacity["memory_mib"]):
+            return (f"[targets.{tname}] `memory_mib` must be a positive integer, "
+                    f"got {capacity['memory_mib']!r}")
+    required_caps = _required_capabilities(placement)
+    for pname in sorted(processes):
+        pconf = processes[pname] or {}
+        tname = pconf.get("target")
+        if tname is not None and (not isinstance(tname, str) or tname not in targets):
+            known = ", ".join(sorted(targets)) or "none"
+            return (f"process {pname!r} names target {tname!r}, which no "
+                    f"[targets] table declares (declared: {known})")
+        raw = pconf.get("constraints")
+        if raw is None:
+            continue
+        if not isinstance(raw, dict):
+            return f"process {pname!r} `constraints` must be a table, got {raw!r}"
+        unknown = sorted(set(raw) - set(CONSTRAINT_KEYS))
+        if unknown:
+            return (f"process {pname!r} [constraints]: unknown key(s) "
+                    f"{', '.join(repr(k) for k in unknown)}; this build reads "
+                    f"{', '.join(CONSTRAINT_KEYS)}. A misspelled constraint is "
+                    f"refused rather than ignored")
+        if "memory_mib" in raw:
+            want = raw["memory_mib"]
+            if not _positive_mib(want):
+                return (f"process {pname!r} [constraints]: `memory_mib` must be "
+                        f"a positive integer, got {want!r}")
+            if tname is None:
+                return (f"process {pname!r} constrains memory_mib = {want} but "
+                        f"names no `target`, so no declared capacity can satisfy "
+                        f"it; a constraint no target reports is refused rather "
+                        f"than assumed met")
+            have = targets[tname].get("memory_mib")
+            if have is None:
+                return (f"process {pname!r} constrains memory_mib = {want} but "
+                        f"its target {tname!r} declares no memory_mib; a "
+                        f"constraint the target cannot report is refused rather "
+                        f"than assumed met (add memory_mib to [targets.{tname}])")
+            if want > have:
+                return (f"process {pname!r} constrains memory_mib = {want} but "
+                        f"its target {tname!r} declares memory_mib = {have}; "
+                        f"place it on a target that declares at least {want}")
+        if "outbound_network" in raw:
+            word = raw["outbound_network"]
+            if not isinstance(word, str) or word not in OUTBOUND_NETWORK_WORDS:
+                return (f"process {pname!r} [constraints]: `outbound_network` "
+                        f"must be one of "
+                        f"{', '.join(repr(w) for w in OUTBOUND_NETWORK_WORDS)}, "
+                        f"got {word!r}")
+            if word == "forbidden":
+                reasons = _network_bearers(pname, pconf, processes, ir,
+                                           required_caps)
+                if reasons:
+                    return (f"process {pname!r} constrains outbound_network = "
+                            f"'forbidden' but this placement gives it a "
+                            f"network: {'; '.join(reasons)}")
     return None
 
 
@@ -3063,6 +3232,7 @@ def seam_typing(ir: dict, key_services: dict) -> dict:
         for method, spec in ((services.get(service) or {}).get("methods") or {}).items():
             spec = spec or {}
             table[method] = {
+                "names": [(p or {}).get("name") for p in spec.get("params") or []],
                 "params": [(p or {}).get("type") for p in spec.get("params") or []],
                 "returns": spec.get("returns"),
             }
@@ -3663,7 +3833,7 @@ def _build_java(ir: dict, tmp: Path) -> str:
     if compile_runner.returncode:
         raise RuntimeError(f"javac (runner) failed:\n{compile_runner.stderr.strip()}")
     compile_components = _childproc.run(
-        ["javac", "--release", "17", "-cp", str(out), "-d", str(out), str(gen / "Components.java")],
+        ["javac", "-parameters", "--release", "17", "-cp", str(out), "-d", str(out), str(gen / "Components.java")],
         capture_output=True,
     )
     if compile_components.returncode:
@@ -3980,7 +4150,7 @@ def _build_java_real(ir: dict, tmp: Path, jdk_bin: str, cordis_classes: str) -> 
         raise RuntimeError(f"java emit failed:\n{refusal}") from refusal
     (gen / "Components.java").write_text(components, encoding="utf-8")
     compile_result = _childproc.run(
-        [str(Path(jdk_bin) / "javac"), "--release", "21", "-cp", cordis_classes, "-d", str(out),
+        [str(Path(jdk_bin) / "javac"), "-parameters", "--release", "21", "-cp", cordis_classes, "-d", str(out),
          str(_JAVA_DIR / "placement" / "Estop.java"),
          str(_JAVA_DIR / "placement" / "RealPlacementRunner.java"), str(gen / "Components.java")],
         capture_output=True,
@@ -4263,6 +4433,34 @@ def _halt_all(children: dict, backends: dict, has_inventory,
     return disposition
 
 
+def _placed_components(processes: dict, components: dict) -> tuple[dict, str | None]:
+    """`(component -> process, problem)`: every component in exactly one process."""
+    placed: dict[str, str] = {}
+    for pname, pconf in processes.items():
+        for cname in pconf.get("components") or []:
+            if cname not in components:
+                return placed, f"process {pname!r} lists unknown component {cname!r}"
+            if cname in placed:
+                return placed, (f"component {cname!r} is placed in both "
+                                f"{placed[cname]!r} and {pname!r}")
+            placed[cname] = pname
+    unplaced = [c for c in components if c not in placed]
+    if unplaced:
+        return placed, f"components not placed in any process: {', '.join(unplaced)}"
+    return placed, None
+
+
+def _unfit_placed(ir: dict, config: dict, where: str, placed: dict,
+                  processes: dict) -> object:
+    """`unfit_config` over a placement. ts reads a variant in its own form, so
+    a tag is not judged for what a node process loads (an extern may be)."""
+    native = {c for c, p in placed.items()
+              if _canonical_backend(processes[p].get("backend", "py")) == "node"}
+    if native:
+        native |= {e["name"] for e in ir.get("externs") or []}
+    return unfit_config(ir, config, where, native)
+
+
 def _estop_halt_report(record: dict, latch: str, roster: dict,
                        backends: dict, disposition: dict,
                        inventories: dict) -> str:
@@ -4365,9 +4563,21 @@ def _estop_halt_report(record: dict, latch: str, roster: dict,
     return "\n".join(lines)
 
 
+def _placement_tables(placement: dict, ir: dict, seat_env):
+    """`(placement, config, problem)`: the tier-expanded placement and the
+    per-component config tables every spec is cut from. `seat_env` is the run's
+    `--env` step (issue #4035), or None without `--env`; it runs only on a
+    placement that expanded."""
+    placement, problem = expand_tiers(placement, [c["name"] for c in ir.get("components") or []])
+    config = placement.get("config") or {}
+    if seat_env and not problem:
+        config, problem = seat_env(ir, config)
+    return placement, config, problem
+
+
 def run_placement(files, placement_path: str, once: bool = False,
                   estop_latch: str | None = None, wal: str | None = None,
-                  providers: str | None = None) -> int:
+                  providers: str | None = None, seat_env=None) -> int:
     # item 443: the operator E-Stop. `--estop-latch FILE` (or the ambient
     # REVL_ESTOP_LATCH) arms it; UNARMED is the default, and a placement that
     # never arms one runs byte-identically to the pre-443 conductor — no
@@ -4402,12 +4612,11 @@ def run_placement(files, placement_path: str, once: bool = False,
     # `[processes]` topology (one process per distinct tier). A classic
     # `[processes]` manifest is returned unchanged, so everything below runs
     # identically and is byte-identical for existing placements.
-    placement, tier_err = expand_tiers(placement, [c["name"] for c in ir.get("components") or []])
-    if tier_err:
-        print(f"error: {tier_err}", file=sys.stderr)
+    placement, config, problem = _placement_tables(placement, ir, seat_env)
+    if problem:
+        print(f"error: {problem}", file=sys.stderr)
         return 1
     processes = placement.get("processes") or {}
-    config = placement.get("config") or {}
     # composition-wide seam-deadline default; a process may override it, and a
     # process may set per-operation deadlines (docs/seam-deadlines.md).
     default_deadline = placement.get("seam_deadline", DEFAULT_SEAM_DEADLINE)
@@ -4417,20 +4626,12 @@ def run_placement(files, placement_path: str, once: bool = False,
 
     components = {c["name"]: c for c in ir.get("components") or []}
 
-    placed: dict[str, str] = {}
-    for pname, pconf in processes.items():
-        for cname in pconf.get("components") or []:
-            if cname not in components:
-                print(f"error: process {pname!r} lists unknown component {cname!r}", file=sys.stderr)
-                return 1
-            if cname in placed:
-                print(f"error: component {cname!r} is placed in both {placed[cname]!r} and {pname!r}",
-                      file=sys.stderr)
-                return 1
-            placed[cname] = pname
-    unplaced = [c for c in components if c not in placed]
-    if unplaced:
-        print(f"error: components not placed in any process: {', '.join(unplaced)}", file=sys.stderr)
+    # issue #4253: a config value the field cannot take is refused here too,
+    # before any process is spawned
+    placed, problem = _placed_components(processes, components)
+    problem = problem or _unfit_placed(ir, config, placement_path, placed, processes)
+    if problem:
+        print(f"error: {problem}", file=sys.stderr)
         return 1
 
     # runtimes before processes: an unrunnable backend is a diagnostic here,
@@ -4545,6 +4746,12 @@ def run_placement(files, placement_path: str, once: bool = False,
     tee_problem = tee_placement_diagnostic(placement)
     if tee_problem:
         return abort(tee_problem)
+
+    # --- general placement constraints (`memory_mib`, `outbound_network`):
+    # refused before anything spawns; a no-op without them (see the helper).
+    constraint_problem = placement_constraint_diagnostic(placement, ir)
+    if constraint_problem:
+        return abort(constraint_problem)
 
     # --- plan-time residency (item 515, issue #1189 §11.6 item 1): a host
     # whose arm wrote `prefer resident` is scheduled against what its server
@@ -5848,7 +6055,7 @@ def run_placement(files, placement_path: str, once: bool = False,
 
         # --- admission gate: refuse without touching the running composition
         candidate, error = swap_admission(files, ir, component, to_backend,
-                                          from_backend=backends.get(old))
+                                          from_backend=backends.get(old), config=config)
         if error is not None:
             for i, text in enumerate(error.splitlines()):
                 print(f"  {'swap refused:' if i == 0 else '             '} {text}", flush=True)

@@ -202,7 +202,7 @@ use "./emit_ts_core.rvl" {
   extern_needs_int_coercion, fn_type_arrow_index, ident, ind, ir_nodes,
   is_js_global, is_js_reserved, literal_of, local_ident, mangle, mangle_module,
   member, method_body, module_reserved, node_method, prop_key, py_strip,
-  register_compensation, render_lit, revl_helpers, split_type_args, ts_bin_op,
+  register_compensation, render_lit, revl_helpers, split_type_args, ts_bin_op, ts_list_type,
   ts_expr, ts_host_key, ts_is_map_cas, ts_json_dumps, ts_return_type, ts_type,
   v3_stmt
 }
@@ -1145,7 +1145,7 @@ fn ts_type_v1(name: Str, known_types: List[Str]) -> Str {
     let head = name.slice(0, bi)
     let inner = name.slice(bi + 1, n - 1)
     if (inner != "") {
-      if (head == "List") { return ts_type_v1(inner, known_types).concat("[]") }
+      if (head == "List") { return ts_list_type(ts_type_v1(inner, known_types)) }
       if (head == "Opt") { return ts_type_v1(inner, known_types).concat(" | undefined") }
       if (head == "Map") {
         let parts = naive_split(inner)

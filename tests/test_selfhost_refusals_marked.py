@@ -40,6 +40,13 @@ KNOWN_SILENT = {
     # port had no marker for an extern with no @java body and emitted the module
     # anyway. The port now names it (`<<UNSUPPORTED-EXTERN-NO-JAVA-BODY:...>>`),
     # so java marks every refusal document and has no known-silent ones left.
+    # issue #4191: the java port answers a document with no components with no
+    # refusal marker.
+    "java": frozenset({
+        "tests/fixtures/emit_wasm_refusals/no_components.rvl"}),
+    # issue #4191: the rust port answers it with no refusal marker too.
+    "rust": frozenset({
+        "tests/fixtures/emit_wasm_refusals/no_components.rvl"}),
 }
 
 

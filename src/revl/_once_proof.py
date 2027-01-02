@@ -33,6 +33,7 @@ not output, and an in-process checker cannot defend against it.
 
 from __future__ import annotations
 
+import json
 import secrets
 
 #: The spec key that tells a placement runner to read the token off stdin.
@@ -47,6 +48,9 @@ class OnceProof:
         self.token = token or secrets.token_hex(16)
         self._tag = f"[{name}#{self.token}] "
         self.up = self.down = self.no_residue = self.residue_left = False
+        #: the component states the child reported just before `UP` (issue
+        #: #4128), or None from a runner that does not report them
+        self.components: dict | None = None
 
     def send(self, stdin) -> None:
         """Hand the token to the child as its first stdin line, then close
@@ -86,6 +90,10 @@ class OnceProof:
             self.no_residue = True
         elif word == "RESIDUE-LEFT":
             self.residue_left = True
+        elif word == "COMPONENTS":
+            # for the runner only: the child's `load` lines already show it
+            self.components = json.loads(rest.split(None, 1)[1])
+            return ""
         return f"[{self.name}] {rest}"
 
     def verdict(self) -> dict:

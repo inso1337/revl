@@ -6482,6 +6482,30 @@ class _V3Emitter:
         payload = (node.get("args") or [None])[0]
         return self._make_tagged(ty, node.get("case"), payload, scope, where)
 
+    def _discarded_type(self, node: Any) -> str | None:
+        """The `expected` of an expression whose value nobody reads (an
+        expression statement, or a `return` from a function with no result):
+        "Unit" for a match with an arm that has no value, so the other arms
+        drop theirs, and None for everything else."""
+        return "Unit" if self._has_void_arm(node) else None
+
+    def _has_void_arm(self, node: Any) -> bool:
+        """Is this a match with an arm that calls a function with no result,
+        directly or through a nested match?"""
+        if not isinstance(node, dict) or node.get("kind") != "match":
+            return False
+        for arm in node.get("arms") or []:
+            body = arm.get("body") or {}
+            if self._has_void_arm(body):
+                return True
+            callee = body.get("callee") or {}
+            if body.get("kind") == "call" and callee.get("kind") == "var":
+                name = callee.get("name")
+                sig = self.fn_sigs.get(name) or self.extern_sigs.get(name)
+                if sig is not None and _is_unit_type(sig["returns"]):
+                    return True
+        return False
+
     def _match_expr(self, node: dict, scope: _Scope, where: str, expected: str | None) -> _E:
         scrut = self._expr(node.get("scrutinee"), scope, where)
         layout = self._tagged_layout(scrut.ty)
@@ -6530,20 +6554,33 @@ class _V3Emitter:
         # `_check_type` does for a declared type — otherwise the module fails
         # wasm validation instead of being honestly refused.
         self._check_type(result_ty, f"{where}: match result")
+        # With no result the chain is a plain `(if ...)`: every arm runs and
+        # leaves the stack as it found it (issue #4165).
+        void = _is_unit_type(result_ty)
 
         def arm_body(arm: dict) -> str:
             inner = arm_scope(arm)
-            arm_value = self._expr(arm.get("body"), inner, where, result_ty)
+            arm_node = arm.get("body") or {}
+            arm_expected = result_ty
+            if void:
+                arm_expected = "Unit" if arm_node.get("kind") == "match" else None
+            arm_value = self._expr(arm_node, inner, where, arm_expected)
+            arm_void = _is_unit_type(arm_value.ty)
+            if arm_void and not void:
+                raise EmitError(
+                    f"{where}: match arm is void but the match result is {result_ty!r}")
             # An arm whose own width disagrees with the match result width would
             # emit a value of the wrong wasm type into the `(if (result W))` —
             # the "match mixing value widths" soundness hole. Refuse it here.
-            if _wasm_ty(arm_value.ty) != _wasm_ty(result_ty):
+            if not void and _wasm_ty(arm_value.ty) != _wasm_ty(result_ty):
                 raise EmitError(
                     f"{where}: match arm has value type {arm_value.ty!r} but the "
                     f"match result is {result_ty!r}; the widths disagree and this "
                     f"tier has no representation to bridge them — the arms must "
                     f"share one lowerable width")
             body = arm_value.wat
+            if void and not arm_void:
+                body = f"{body}\n      (drop)"
             bind = arm.get("bind")
             if not bind:
                 return body
@@ -6556,10 +6593,11 @@ class _V3Emitter:
 
         wildcard = next((a for a in arms if a.get("pattern") == "_"), None)
         chain = arm_body(wildcard) if wildcard is not None else "(unreachable)"
+        result = "" if void else f" (result {_wasm_ty(result_ty)})"
         for arm in reversed([a for a in arms if a.get("pattern") != "_"]):
             tag = self._tag_of(scrut.ty, arm.get("pattern"))
             cond = f"(i32.eq (i32.load (local.get ${mloc})) (i32.const {tag}))"
-            chain = (f"(if (result {_wasm_ty(result_ty)})\n        {cond}\n"
+            chain = (f"(if{result}\n        {cond}\n"
                      f"        (then {arm_body(arm)})\n        (else {chain}))")
         wat = f"{scrut.wat}\n      (local.set ${mloc})\n      {chain}"
         return _E(wat, result_ty)
@@ -6862,6 +6900,10 @@ class _V3Emitter:
                 if _is_unit_type(value_ty):
                     raise EmitError(f"{where}: cannot bind a void expression")
                 value = self._expr(stmt.get("value"), scope, where, value_ty)
+                # an assignment is typed by its local above, so a call with no
+                # result shows only on the lowered value
+                if _is_unit_type(value.ty):
+                    raise EmitError(f"{where}: cannot bind a void expression")
                 self._declare_local(f"l_{name}", value_ty, where)
                 out.append(value.wat)
                 out.append(f"(local.set $l_{name})")
@@ -6873,9 +6915,13 @@ class _V3Emitter:
                         raise EmitError(f"{where}: bare return in a typed function")
                     out.append("return")
                 else:
-                    value = self._expr(stmt.get("expr"), scope, where, expected_return)
-                    if not _is_unit_type(value.ty):
-                        out.append(value.wat)
+                    wanted = (self._discarded_type(stmt.get("expr"))
+                              if _is_unit_type(expected_return) else None)
+                    value = self._expr(stmt.get("expr"), scope, where, wanted or expected_return)
+                    if _is_unit_type(value.ty) and not _is_unit_type(expected_return):
+                        raise EmitError(f"{where}: void expression returned from a typed function")
+                    # a call with no result still runs before the `return`
+                    out.append(value.wat)
                     out.append("return")
             elif step == "if":
                 cond = self._expr(stmt.get("cond"), scope, where, "Bool")
@@ -6894,7 +6940,8 @@ class _V3Emitter:
                     out.append("  )")
                 out.append(")")
             elif step == "expr":
-                value = self._expr(stmt.get("expr"), scope, where)
+                value = self._expr(stmt.get("expr"), scope, where,
+                                   self._discarded_type(stmt.get("expr")))
                 out.append(value.wat)
                 if not _is_unit_type(value.ty):
                     out.append("(drop)")
@@ -7447,6 +7494,41 @@ def _refuse_fault_tests(ir) -> None:
         f"module that is not emitted for this tier."
     )
 
+
+def _refuse_skip_tests(ir) -> None:
+    """issue #3449 fail-closed guard (PR #4241 review): a test carrying the
+    `skip` modifier on a tier whose emitter does not implement it is REFUSED
+    by name, never emitted with the modifier dropped. A dropped skip runs the
+    body and counts it as passed, which docs/design/dx/1-test-and-assert.md
+    #3449 forbids ("a skipped unit is never counted as passed on any tier").
+    The py tier implements the modifier (backends/python/emit.py
+    `_emit_tests`); the doc-specified wasm mechanism (a `__revl_skip_<n>`
+    export the harness calls before the test export, an unconditional skip
+    being a unit the harness does not call) is the cross-tier port follow-up.
+    Until that lands this tier refuses, naming the tier, the test and the
+    reason, so the gate reports TIER_REFUSED and no runner can silently
+    execute a skipped body. `lifecycle test` units never reach this emitter
+    from the wasm runner (they are stripped before emit and driven by
+    backends/wasm/lifecycle.py), so the driver carries the same guard for
+    them in src/revl/test.py `_run_wasm_lifecycle`."""
+    carrying = [
+        (test.get("name"), (test.get("skip") or {}).get("reason"))
+        for test in (ir or {}).get("tests") or []
+        if test.get("skip")
+    ]
+    if not carrying:
+        return
+    named = ", ".join(
+        f"test {name!r} (reason: {reason!r})" for name, reason in carrying)
+    raise EmitError(
+        f"`skip` on {named}: the wasm tier does not implement the skip "
+        f"modifier yet, so it refuses the document rather than run a skipped "
+        f"test's body and count it as passed "
+        f"(docs/design/dx/1-test-and-assert.md #3449). Run it on the py tier, "
+        f"or drop the `skip` modifier for this tier."
+    )
+
+
 def _refuse_lifecycle_tests(tests: list) -> None:
     """`lifecycle test` blocks (syntax-2.0 §7.1) are reference-tier only.
 
@@ -7900,6 +7982,7 @@ def emit(ir: dict, record: bool = False, prune: bool = True) -> dict[str, str]:
     _refuse_ui_transaction_units(ir)
 
     _refuse_fault_tests(ir)
+    _refuse_skip_tests(ir)
 
     _refuse_lifecycle_tests(ir.get("tests") or [])
     version = ir.get("ir_version")

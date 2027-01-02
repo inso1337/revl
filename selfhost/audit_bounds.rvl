@@ -1,0 +1,892 @@
+// The audit-bound analyses of `revl audit`, ported from the reference modules
+// src/revl/inverse.py, src/revl/resources.py, src/revl/distribute.py and
+// src/revl/boundary.py (with the name-keyed emission fixed point of
+// src/revl/emission_analysis.py that boundary.py reads). Self-host rewrite,
+// wave 2 (#84).
+//
+// Every entry point reads the lowered IR document as a `Value` (the same form
+// the self-host emitters read) and answers either a plain value or the python
+// `json.dumps` text of the reference's result, so the differential oracle
+// (tests/test_selfhost_audit_bounds.py) compares bytes. A python `set` result
+// is answered as its sorted list. The reference modules stay until the
+// reference wave deletes them.
+
+use "../stdlib/value.rvl" {
+  value_kind, value_is_null, value_field, value_keys, value_list, value_str,
+  value_bool, value_int
+}
+use "../stdlib/list.rvl" { list_sort, list_contains }
+use "./types.rvl" { parse_type, int_str }
+
+// ------------------------------------------------------------ value helpers
+
+fn is_rec(v: Any) -> Bool { return value_kind(v) == "record" }
+
+fn is_str(v: Any) -> Bool { return value_kind(v) == "str" }
+
+fn fld(v: Any, k: Str) -> Any { return value_field(v, k) }
+
+// A string field, "" when absent or not a string (the reference's None).
+fn sfld(v: Any, k: Str) -> Str {
+  let x = value_field(v, k)
+  if (value_kind(x) == "str") { return value_str(x) }
+  return ""
+}
+
+// `x is not None` on a dict `get`.
+fn present(v: Any, k: Str) -> Bool { return !value_is_null(value_field(v, k)) }
+
+// Python truthiness.
+fn truthy(v: Any) -> Bool {
+  let k = value_kind(v)
+  if (k == "null") { return false }
+  if (k == "bool") { return value_bool(v) }
+  if (k == "str") { return value_str(v) != "" }
+  if (k == "int") { return value_int(v) != 0 }
+  if (k == "record") { return value_keys(v).length() > 0 }
+  if (k == "list") { return value_list(v).length() > 0 }
+  return true
+}
+
+// `x or []` for a list-valued field.
+fn items(v: Any) -> List[Any] {
+  if (value_kind(v) == "list") { return value_list(v) }
+  return []
+}
+
+// A set of strings kept as a list without duplicates.
+fn add_u(xs: List[Str], x: Str) -> List[Str] {
+  if (list_contains(xs, x)) { return xs }
+  return xs.push(x)
+}
+
+fn union_u(xs: List[Str], ys: List[Str]) -> List[Str] {
+  var out = xs
+  for (y of ys) { out = add_u(out, y) }
+  return out
+}
+
+fn subset(xs: List[Str], ys: List[Str]) -> Bool {
+  for (x of xs) { if (!list_contains(ys, x)) { return false } }
+  return true
+}
+
+fn map_list(m: Map[Str, List[Str]], k: Str) -> List[Str] {
+  return match m.lookup(k) { Some(v) => v, None => [] }
+}
+
+// f-string rendering of a value the reference formats with `{}`.
+fn fstr(v: Any) -> Str {
+  let k = value_kind(v)
+  if (k == "str") { return value_str(v) }
+  if (k == "null") { return "None" }
+  return jdump(v)
+}
+
+// ------------------------------------------------------------ json text
+
+fn hex4(n: Int) -> Str {
+  let digits = "0123456789abcdef"
+  var out = ""
+  var shift = 4096
+  while (shift >= 1) {
+    let d = n.div_floor(shift).mod(16)
+    out = out.concat(digits.slice(d, d + 1))
+    shift = shift.div_floor(16)
+  }
+  return out
+}
+
+// python `json.dumps` of one string (ensure_ascii).
+fn jstr(s: Str) -> Str {
+  var out = "\""
+  var i = 0
+  let n = s.length()
+  while (i < n) {
+    let cp = s.charCodeAt(i)
+    if (cp == 92) {
+      out = out.concat("\\\\")
+    } else if (cp == 34) {
+      out = out.concat("\\\"")
+    } else if (cp == 8) {
+      out = out.concat("\\b")
+    } else if (cp == 12) {
+      out = out.concat("\\f")
+    } else if (cp == 10) {
+      out = out.concat("\\n")
+    } else if (cp == 13) {
+      out = out.concat("\\r")
+    } else if (cp == 9) {
+      out = out.concat("\\t")
+    } else if (cp >= 32 && cp <= 126) {
+      out = out.concat(s.slice(i, i + 1))
+    } else if (cp < 65536) {
+      out = out.concat("\\u").concat(hex4(cp))
+    } else {
+      let rest = cp - 65536
+      out = out.concat("\\u").concat(hex4(55296 + rest.div_floor(1024)))
+      out = out.concat("\\u").concat(hex4(56320 + rest.mod(1024)))
+    }
+    i = i + 1
+  }
+  return out.concat("\"")
+}
+
+fn jlist(xs: List[Str]) -> Str {
+  var parts: List[Str] = []
+  for (x of xs) { parts = parts.push(jstr(x)) }
+  return "[".concat(parts.join(", ")).concat("]")
+}
+
+// python `json.dumps` of an IR value: objects in document order, the default
+// separators.
+fn jdump(v: Any) -> Str {
+  let k = value_kind(v)
+  if (k == "null") { return "null" }
+  if (k == "str") { return jstr(value_str(v)) }
+  if (k == "bool") { if (value_bool(v)) { return "true" } return "false" }
+  if (k == "int") { return int_str(value_int(v)) }
+  if (k == "list") {
+    var parts: List[Str] = []
+    for (x of value_list(v)) { parts = parts.push(jdump(x)) }
+    return "[".concat(parts.join(", ")).concat("]")
+  }
+  if (k == "record") {
+    var parts: List[Str] = []
+    for (key of value_keys(v)) {
+      parts = parts.push(jstr(key).concat(": ").concat(jdump(value_field(v, key))))
+    }
+    return "{".concat(parts.join(", ")).concat("}")
+  }
+  return "null"
+}
+
+fn jobj(pairs: List[Str]) -> Str { return "{".concat(pairs.join(", ")).concat("}") }
+
+fn jkv(k: Str, v: Str) -> Str { return jstr(k).concat(": ").concat(v) }
+
+// ------------------------------------------------------------ inverse.py
+
+fn inverse_classes() -> List[Str] {
+  return ["declared", "generated", "compensation", "forward", "irreversible", "unknown"]
+}
+
+// The inverse provenance of one declared extern (or null for a crossing with
+// no declaration behind it).
+pub fn inverse_class(ext: Any) -> Str {
+  if (!truthy(ext)) { return "unknown" }
+  let cls = sfld(ext, "class")
+  if (cls == "emission") {
+    if (present(ext, "compensate")) { return "compensation" }
+    if (truthy(fld(ext, "deferred")) && truthy(fld(ext, "register"))) { return "forward" }
+    return "irreversible"
+  }
+  if ((cls == "acquire" || cls == "witnessed") && present(ext, "undo")) { return "declared" }
+  return "unknown"
+}
+
+// The trust rank of an inverse class; a class outside the vocabulary is 0.
+pub fn inverse_rank(cls: Str) -> Int {
+  let names = inverse_classes()
+  var i = 0
+  while (i < names.length()) {
+    if (names[i] == cls) { return names.length() - i }
+    i += 1
+  }
+  return 0
+}
+
+// ------------------------------------------------------------ resources.py
+
+fn primitive_type_names() -> List[Str] {
+  return ["Int", "Int32", "Float", "F64", "Num", "Str", "Bool", "Bytes",
+          "Unit", "Any", "Never", "Value"]
+}
+
+fn structural_heads() -> List[Str] { return ["Opt", "List", "Map", "Result"] }
+
+fn is_upper_ascii(cp: Int) -> Bool { return cp >= 65 && cp <= 90 }
+
+// R0: is `returns` a bare nominal opaque handle type?
+pub fn acquire_return_is_nominal_handle(returns: Str) -> Bool {
+  if (returns == "") { return false }
+  let p = parse_type(returns)
+  let head = p.head
+  if (head == "" || head == "->") { return false }
+  if (p.args.length() > 0) { return false }
+  if (list_contains(primitive_type_names(), head) || list_contains(structural_heads(), head)) {
+    return false
+  }
+  if (!is_upper_ascii(head.charCodeAt(0))) { return false }
+  if (head.slice(0, 1) == "{" || head.indexOf("->") >= 0) { return false }
+  return true
+}
+
+// The acquire-return handle types, sorted.
+pub fn resource_base(externs: Any) -> List[Str] {
+  var out: List[Str] = []
+  for (ext of items(externs)) {
+    let ret = sfld(ext, "returns")
+    if (sfld(ext, "class") == "acquire" && ret != "" && ret != "Unit") {
+      out = add_u(out, ret)
+    }
+  }
+  return list_sort(out)
+}
+
+// A regex `\w` character (ASCII word characters, and any non-ASCII scalar).
+fn is_word(cp: Int) -> Bool {
+  return (cp >= 48 && cp <= 57) || (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122)
+    || cp == 95 || cp > 127
+}
+
+fn word_at(s: Str, i: Int) -> Bool {
+  if (i < 0 || i >= s.length()) { return false }
+  return is_word(s.charCodeAt(i))
+}
+
+// `re.search(r"\b<word>\b", text)`.
+fn has_word(text: Str, word: Str) -> Bool {
+  let m = word.length()
+  let n = text.length()
+  var i = 0
+  while (i + m <= n) {
+    if (text.slice(i, i + m) == word) {
+      let left = word_at(text, i - 1) != word_at(text, i)
+      let right = word_at(text, i + m - 1) != word_at(text, i + m)
+      if (m == 0) {
+        if (left) { return true }
+      } else if (left && right) {
+        return true
+      }
+    }
+    i += 1
+  }
+  return false
+}
+
+// The first resource type (in sorted order) named anywhere in `t`, or "".
+pub fn resource_in(t: Str, resources: List[Str]) -> Str {
+  if (t == "") { return "" }
+  for (r of list_sort(resources)) {
+    if (has_word(t, r)) { return r }
+  }
+  return ""
+}
+
+fn resource_in_v(t: Any, resources: List[Str]) -> Str {
+  if (!is_str(t)) { return "" }
+  return resource_in(value_str(t), resources)
+}
+
+// The transitive closure of resource-typedness over the type table, sorted.
+pub fn resource_taint(externs: Any, types: Any) -> List[Str] {
+  var tainted = resource_base(externs)
+  var changed = true
+  while (changed) {
+    changed = false
+    for (name of value_keys(types)) {
+      let spec = value_field(types, name)
+      if (is_rec(spec) && !list_contains(tainted, name)) {
+        var members: List[Any] = []
+        let kind = sfld(spec, "kind")
+        if (kind == "record") {
+          let fields = fld(spec, "fields")
+          for (f of value_keys(fields)) { members = members.push(value_field(fields, f)) }
+        } else if (kind == "variant") {
+          for (c of items(fld(spec, "cases"))) { members = members.push(fld(c, "payload")) }
+        }
+        var hit = false
+        for (m of members) { if (resource_in_v(m, tainted) != "") { hit = true } }
+        if (hit) {
+          tainted = tainted.push(name)
+          changed = true
+        }
+      }
+    }
+  }
+  return list_sort(tainted)
+}
+
+// The bare callee name of a lowered call or fn expression, or "".
+fn callee_name(expr: Any) -> Str {
+  if (!is_rec(expr)) { return "" }
+  if (sfld(expr, "kind") == "fn" && is_str(fld(expr, "name"))) { return sfld(expr, "name") }
+  let callee = fld(expr, "callee")
+  if (is_rec(callee) && is_str(fld(callee, "name"))) { return sfld(callee, "name") }
+  return ""
+}
+
+// O1: the declared inverse callees, sorted.
+pub fn closing_ops(externs: Any) -> List[Str] {
+  var ops: List[Str] = []
+  for (ext of items(externs)) {
+    let cls = sfld(ext, "class")
+    if (cls == "acquire" || cls == "witnessed") {
+      let name = callee_name(fld(ext, "undo"))
+      if (name != "") { ops = add_u(ops, name) }
+    }
+  }
+  return list_sort(ops)
+}
+
+type Row = { kind: Str, callee: Str, index: Int, text: Str }
+
+fn row_before(a: Row, b: Row) -> Bool {
+  if (a.kind != b.kind) { return a.kind < b.kind }
+  if (a.callee != b.callee) { return a.callee < b.callee }
+  return a.index < b.index
+}
+
+// A stable insertion sort (python `list.sort` is stable).
+fn sort_rows(rows: List[Row]) -> List[Row] {
+  var out: List[Row] = []
+  for (r of rows) {
+    var res: List[Row] = []
+    var placed = false
+    for (o of out) {
+      if (!placed && row_before(r, o)) {
+        res = res.push(r)
+        placed = true
+      }
+      res = res.push(o)
+    }
+    if (!placed) { res = res.push(r) }
+    out = res
+  }
+  return out
+}
+
+fn row_text(kind: Str, callee: Str, cls: Str, param: Any, index: Int, ty: Any,
+            resource: Str) -> Str {
+  return jobj([jkv("kind", jstr(kind)), jkv("callee", callee), jkv("class", cls),
+               jkv("param", jdump(param)), jkv("index", int_str(index)),
+               jkv("type", jdump(ty)), jkv("resource", jstr(resource))])
+}
+
+// F10: every declared position where a resource handle leaves revl's sight,
+// as the json text of the reference's row list.
+pub fn retention_surface(externs: Any, types: Any, services: Any) -> Str {
+  let taint = resource_taint(externs, types)
+  if (taint.length() == 0) { return "[]" }
+  let inverses = closing_ops(externs)
+  var rows: List[Row] = []
+  for (ext of items(externs)) {
+    let name = fld(ext, "name")
+    if (!(is_str(name) && list_contains(inverses, value_str(name)))) {
+      var index = 0
+      for (param of items(fld(ext, "params"))) {
+        let carried = resource_in_v(fld(param, "type"), taint)
+        if (carried != "") {
+          rows = rows.push({
+            kind: "extern", callee: sfld(ext, "name"), index: index,
+            text: row_text("extern", jdump(name), jdump(fld(ext, "class")),
+                           fld(param, "name"), index, fld(param, "type"), carried)
+          })
+        }
+        index += 1
+      }
+    }
+  }
+  for (svc of list_sort(value_keys(services))) {
+    let methods = fld(value_field(services, svc), "methods")
+    for (method of list_sort(value_keys(methods))) {
+      let decl = value_field(methods, method)
+      var index = 0
+      for (param of items(fld(decl, "params"))) {
+        let carried = resource_in_v(fld(param, "type"), taint)
+        if (carried != "") {
+          let callee = svc.concat(".").concat(method)
+          var cls = "plain"
+          if (truthy(fld(decl, "emission"))) { cls = "emission" }
+          rows = rows.push({
+            kind: "service-method", callee: callee, index: index,
+            text: row_text("service-method", jstr(callee), jstr(cls),
+                           fld(param, "name"), index, fld(param, "type"), carried)
+          })
+        }
+        index += 1
+      }
+    }
+  }
+  var parts: List[Str] = []
+  for (r of sort_rows(rows)) { parts = parts.push(r.text) }
+  return "[".concat(parts.join(", ")).concat("]")
+}
+
+// ------------------------------------------------------------ distribute.py
+
+// svc name -> {verdict, reasons, resources}, as json text.
+pub fn distributability(ir: Any) -> Str {
+  let resources = resource_taint(fld(ir, "externs"), fld(ir, "types"))
+  let services = fld(ir, "services")
+  var out: List[Str] = []
+  for (name of value_keys(services)) {
+    let svc = value_field(services, name)
+    var problems: List[Str] = []
+    var hits: List[Str] = []
+    let methods = fld(svc, "methods")
+    for (method of value_keys(methods)) {
+      let spec = value_field(methods, method)
+      var tys: List[Any] = []
+      for (param of items(fld(spec, "params"))) { tys = tys.push(fld(param, "type")) }
+      if (truthy(fld(spec, "returns"))) { tys = tys.push(fld(spec, "returns")) }
+      var resource = ""
+      for (t of tys) {
+        if (resource == "") { resource = resource_in_v(t, resources) }
+      }
+      if (truthy(fld(spec, "emission"))) {
+        problems = problems.push(method.concat(": emission (sync)"))
+      } else if (!truthy(fld(spec, "async"))) {
+        problems = problems.push(method.concat(": not async fn"))
+      }
+      if (resource != "") {
+        problems = problems.push(method.concat(": resource type ").concat(resource).concat(" crosses"))
+        hits = hits.push(jobj([jkv("method", jstr(method)), jkv("type", jstr(resource))]))
+      }
+    }
+    var entry = ""
+    if (problems.length() > 0) {
+      entry = jobj([jkv("verdict", jstr("address-space-bound")), jkv("reasons", jlist(problems)),
+                    jkv("resources", "[".concat(hits.join(", ")).concat("]"))])
+    } else {
+      entry = jobj([jkv("verdict", jstr("transport-safe")),
+                    jkv("reasons", jlist(["all operations async fn",
+                                          "all params/returns value-typed"])),
+                    jkv("resources", "[]")])
+    }
+    out = out.push(jkv(name, entry))
+  }
+  return jobj(out)
+}
+
+// ------------------------------------------------------------ call walks
+
+type Calls = { found: List[Str], values: List[Str] }
+
+// emission_analysis._calls_in with the value channel on.
+fn calls_in(node: Any, acc: Calls, callee_pos: Bool) -> Calls {
+  let k = value_kind(node)
+  if (k == "record") {
+    let kind = sfld(node, "kind")
+    var found = acc.found
+    var values = acc.values
+    if (kind == "fn" && is_str(fld(node, "name"))) { found = add_u(found, sfld(node, "name")) }
+    let callee = fld(node, "callee")
+    if (kind == "call" && is_rec(callee) && sfld(callee, "kind") == "var"
+        && is_str(fld(callee, "name"))) {
+      found = add_u(found, sfld(callee, "name"))
+    } else if (kind == "var" && !callee_pos && is_str(fld(node, "name"))) {
+      values = add_u(values, sfld(node, "name"))
+    }
+    var out: Calls = { found: found, values: values }
+    for (key of value_keys(node)) {
+      out = calls_in(value_field(node, key), out, key == "callee" && kind == "call")
+    }
+    return out
+  }
+  if (k == "list") {
+    var out = acc
+    for (x of value_list(node)) { out = calls_in(x, out, false) }
+    return out
+  }
+  return acc
+}
+
+// boundary._fn_call_names.
+fn fn_call_names(node: Any, acc: List[Str]) -> List[Str] {
+  let k = value_kind(node)
+  if (k == "record") {
+    var out = acc
+    if (sfld(node, "kind") == "fn" && is_str(fld(node, "name"))) {
+      out = add_u(out, sfld(node, "name"))
+    }
+    if (sfld(node, "kind") == "call") {
+      let callee = fld(node, "callee")
+      if (is_rec(callee) && sfld(callee, "kind") == "var" && is_str(fld(callee, "name"))) {
+        out = add_u(out, sfld(callee, "name"))
+      }
+    }
+    for (key of value_keys(node)) { out = fn_call_names(value_field(node, key), out) }
+    return out
+  }
+  if (k == "list") {
+    var out = acc
+    for (x of value_list(node)) { out = fn_call_names(x, out) }
+    return out
+  }
+  return acc
+}
+
+// `ir["functions"]` as a list of fn decls, whichever shape it has.
+fn fn_decls(ir: Any) -> List[Any] {
+  let fns = fld(ir, "functions")
+  if (is_rec(fns)) {
+    var out: List[Any] = []
+    for (k of value_keys(fns)) { out = out.push(value_field(fns, k)) }
+    return out
+  }
+  return items(fns)
+}
+
+// emission_analysis._emitting_extern_names: the least fixed point, by extern
+// name, over the emission and witnessed seeds.
+fn emitting_extern_names(fns: List[Any], externs: Any) -> Map[Str, List[Str]] {
+  var caps: Map[Str, List[Str]] = Map.empty()
+  for (ext of items(externs)) {
+    let cls = sfld(ext, "class")
+    if (cls == "emission" || cls == "witnessed") {
+      caps = caps.set(sfld(ext, "name"), [sfld(ext, "name")])
+    }
+  }
+  var order: List[Str] = []
+  var calls: Map[Str, List[Str]] = Map.empty()
+  var passed: Map[Str, List[Str]] = Map.empty()
+  for (f of fns) {
+    let name = sfld(f, "name")
+    let c = calls_in(fld(f, "body"), { found: [], values: [] }, false)
+    order = add_u(order, name)
+    calls = calls.set(name, c.found)
+    passed = passed.set(name, c.values)
+  }
+  var changed = true
+  while (changed) {
+    changed = false
+    for (name of order) {
+      var reached: List[Str] = []
+      for (callee of map_list(calls, name)) { reached = union_u(reached, map_list(caps, callee)) }
+      for (r of list_sort(map_list(passed, name))) {
+        let rc = map_list(caps, r)
+        if (rc.length() > 0) {
+          reached = add_u(reached, "*")
+          reached = union_u(reached, rc)
+        }
+      }
+      let mine = map_list(caps, name)
+      if (reached.length() > 0 && !subset(reached, mine)) {
+        caps = caps.set(name, union_u(mine, reached))
+        changed = true
+      }
+    }
+  }
+  return caps
+}
+
+// boundary._extern_reachability: fn name -> reachable extern names. Callees
+// are visited in sorted order; the reference visits them in python set order,
+// which only matters for a cycle among functions.
+type Reach = { done: Map[Str, List[Str]], found: List[Str] }
+
+fn resolve(name: Str, trail: List[Str], direct: Map[Str, List[Str]], externs: List[Str],
+           done: Map[Str, List[Str]]) -> Reach {
+  if (done.has(name)) { return { done: done, found: map_list(done, name) } }
+  if (list_contains(trail, name)) { return { done: done, found: [] } }
+  var memo = done
+  var found: List[Str] = []
+  for (callee of list_sort(map_list(direct, name))) {
+    if (list_contains(externs, callee)) {
+      found = add_u(found, callee)
+    } else if (direct.has(callee)) {
+      let r = resolve(callee, trail.push(name), direct, externs, memo)
+      memo = r.done
+      found = union_u(found, r.found)
+    }
+  }
+  return { done: memo.set(name, found), found: found }
+}
+
+fn extern_reachability(ir: Any, externs: List[Str]) -> Map[Str, List[Str]] {
+  var direct: Map[Str, List[Str]] = Map.empty()
+  var order: List[Str] = []
+  for (f of fn_decls(ir)) {
+    let name = sfld(f, "name")
+    order = add_u(order, name)
+    direct = direct.set(name, fn_call_names(f, []))
+  }
+  var done: Map[Str, List[Str]] = Map.empty()
+  for (name of order) { done = resolve(name, [], direct, externs, done).done }
+  return done
+}
+
+// ------------------------------------------------------------ boundary.py
+
+type Label = { label: Str, caps: Any }
+
+type Stats = {
+  emissions: List[Str], compensated: List[Str], host_em: List[Str], awaits: Int,
+  cap_keys: List[Str], caps: Map[Str, List[Str]]
+}
+
+fn svc_methods(ir: Any, svc: Any) -> Any {
+  if (!is_str(svc)) { return value_field(ir, " absent ") }
+  return fld(value_field(fld(ir, "services"), value_str(svc)), "methods")
+}
+
+fn method_spec(methods: Any, name: Any) -> Any {
+  if (!is_str(name)) { return value_field(methods, " absent ") }
+  return value_field(methods, value_str(name))
+}
+
+// boundary._call_emission_label.
+fn call_emission_label(ir: Any, comp: Any, node: Any) -> List[Label] {
+  var out: List[Label] = []
+  if (!is_rec(node) || sfld(node, "kind") != "call") { return out }
+  let target = fld(node, "target")
+  if (is_rec(target) && sfld(target, "kind") == "req") {
+    let svc = method_spec(fld(comp, "requires"), fld(target, "name"))
+    let spec = method_spec(svc_methods(ir, svc), fld(node, "method"))
+    if (truthy(fld(spec, "emission"))) {
+      out = out.push({ label: fstr(fld(target, "name")).concat(".").concat(fstr(fld(node, "method"))),
+                       caps: fld(spec, "capabilities") })
+    }
+  }
+  let callee = fld(node, "callee")
+  if (is_rec(callee) && sfld(callee, "kind") == "field") {
+    let recv = fld(callee, "target")
+    if (is_rec(recv) && sfld(recv, "kind") == "instance-get") {
+      let spec = method_spec(svc_methods(ir, fld(recv, "service")), fld(callee, "name"))
+      if (truthy(fld(spec, "emission"))) {
+        out = out.push({ label: fstr(fld(recv, "key")).concat(".").concat(fstr(fld(callee, "name"))),
+                         caps: fld(spec, "capabilities") })
+      }
+    }
+  }
+  return out
+}
+
+fn str_items(v: Any) -> List[Str] {
+  var out: List[Str] = []
+  for (x of items(v)) { out = out.push(value_str(x)) }
+  return out
+}
+
+fn note_emission(s: Stats, label: Str, declared: Any) -> Stats {
+  var caps = ["*"]
+  if (!value_is_null(declared)) { caps = list_sort(str_items(declared)) }
+  return { emissions: add_u(s.emissions, label), compensated: s.compensated,
+           host_em: s.host_em, awaits: s.awaits, cap_keys: add_u(s.cap_keys, label),
+           caps: s.caps.set(label, caps) }
+}
+
+fn collect_arrows(node: Any, acc: Map[Str, Any]) -> Map[Str, Any] {
+  let k = value_kind(node)
+  if (k == "record") {
+    var out = acc
+    let v = fld(node, "value")
+    if (sfld(node, "step") == "let" && is_rec(v) && sfld(v, "kind") == "arrow") {
+      out = out.set(fstr(fld(node, "name")), v)
+    }
+    for (key of value_keys(node)) { out = collect_arrows(value_field(node, key), out) }
+    return out
+  }
+  if (k == "list") {
+    var out = acc
+    for (x of value_list(node)) { out = collect_arrows(x, out) }
+    return out
+  }
+  return acc
+}
+
+fn param_emission_methods(node: Any, param: Str, acc: List[Any]) -> List[Any] {
+  let k = value_kind(node)
+  if (k == "record") {
+    var out = acc
+    let tgt = fld(node, "target")
+    if (sfld(node, "kind") == "call" && is_rec(tgt) && sfld(tgt, "kind") == "name"
+        && is_str(fld(tgt, "id")) && sfld(tgt, "id") == param) {
+      out = out.push(fld(node, "method"))
+    }
+    for (key of value_keys(node)) { out = param_emission_methods(value_field(node, key), param, out) }
+    return out
+  }
+  if (k == "list") {
+    var out = acc
+    for (x of value_list(node)) { out = param_emission_methods(x, param, out) }
+    return out
+  }
+  return acc
+}
+
+fn walk_expr(ir: Any, comp: Any, arrows: Map[Str, Any], node: Any, s0: Stats) -> Stats {
+  let k = value_kind(node)
+  if (k == "record") {
+    var s = s0
+    for (l of call_emission_label(ir, comp, node)) { s = note_emission(s, l.label, l.caps) }
+    let callee = fld(node, "callee")
+    if (sfld(node, "kind") == "call" && is_rec(callee) && sfld(callee, "kind") == "name"
+        && is_str(fld(callee, "id")) && arrows.has(sfld(callee, "id"))) {
+      let arrow = match arrows.lookup(sfld(callee, "id")) { Some(a) => a, None => node }
+      let svc_params = fld(arrow, "service_params")
+      let call_args = items(fld(node, "args"))
+      var i = 0
+      for (param of items(fld(arrow, "params"))) {
+        let svc = method_spec(svc_params, param)
+        if (!value_is_null(svc) && i < call_args.length()) {
+          let arg = call_args[i]
+          if (is_rec(arg) && sfld(arg, "kind") == "instance-get") {
+            var svc_name = fld(arg, "service")
+            if (!truthy(svc_name)) { svc_name = svc }
+            let methods = svc_methods(ir, svc_name)
+            for (mname of param_emission_methods(fld(arrow, "body"), fstr(param), [])) {
+              let spec = method_spec(methods, mname)
+              if (truthy(fld(spec, "emission"))) {
+                let label = fstr(fld(arg, "key")).concat(".").concat(fstr(mname))
+                s = note_emission(s, label, fld(spec, "capabilities"))
+              }
+            }
+          }
+        }
+        i += 1
+      }
+    }
+    for (key of value_keys(node)) { s = walk_expr(ir, comp, arrows, value_field(node, key), s) }
+    return s
+  }
+  if (k == "list") {
+    var s = s0
+    for (x of value_list(node)) { s = walk_expr(ir, comp, arrows, x, s) }
+    return s
+  }
+  return s0
+}
+
+fn walk_steps(ir: Any, comp: Any, arrows: Map[Str, Any], steps: List[Any], s0: Stats) -> Stats {
+  var s = s0
+  for (step of steps) {
+    let kind = sfld(step, "step")
+    if (kind == "await") {
+      s = { emissions: s.emissions, compensated: s.compensated, host_em: s.host_em,
+            awaits: s.awaits + 1, cap_keys: s.cap_keys, caps: s.caps }
+    }
+    if (kind == "emit" && present(step, "compensate")) {
+      let expr = fld(step, "expr")
+      let labels = call_emission_label(ir, comp, expr)
+      if (labels.length() > 0) {
+        var comp_set = s.compensated
+        for (l of labels) { comp_set = add_u(comp_set, l.label) }
+        s = { emissions: s.emissions, compensated: comp_set, host_em: s.host_em,
+              awaits: s.awaits, cap_keys: s.cap_keys, caps: s.caps }
+      } else if (is_rec(expr) && is_str(fld(expr, "name"))) {
+        s = { emissions: s.emissions, compensated: s.compensated,
+              host_em: add_u(s.host_em, sfld(expr, "name")), awaits: s.awaits,
+              cap_keys: s.cap_keys, caps: s.caps }
+      }
+    }
+    s = walk_expr(ir, comp, arrows, step, s)
+    if (kind == "provide") {
+      for (method of items(fld(step, "methods"))) {
+        s = walk_steps(ir, comp, arrows, items(fld(method, "body")), s)
+      }
+    }
+  }
+  return s
+}
+
+fn ref_provenance(r: Any) -> Str {
+  var prefix = ""
+  if (truthy(fld(r, "root"))) { prefix = fstr(fld(r, "root")).concat(":") }
+  return prefix.concat(fstr(fld(r, "path"))).concat("#").concat(fstr(fld(r, "symbol")))
+}
+
+fn find_extern(externs: Any, name: Str) -> Any {
+  var hit = value_field(externs, " absent ")
+  for (ext of items(externs)) { if (sfld(ext, "name") == name) { hit = ext } }
+  return hit
+}
+
+fn extern_entry(externs: Any, name: Str) -> Str {
+  if (name == "*") {
+    return jobj([jkv("name", jstr("*")), jkv("class", jstr("first-class dispatch")),
+                 jkv("backends", "[]"), jkv("inverse", jstr(inverse_class(value_field(externs, " absent "))))])
+  }
+  let ext = find_extern(externs, name)
+  var backends: List[Str] = value_keys(fld(ext, "bodies"))
+  backends = union_u(backends, value_keys(fld(ext, "refs")))
+  var pairs = [jkv("name", jstr(name)), jkv("class", jdump(fld(ext, "class"))),
+               jkv("inverse", jstr(inverse_class(ext))),
+               jkv("backends", jlist(list_sort(backends)))]
+  if (truthy(fld(ext, "capabilities"))) {
+    pairs = pairs.push(jkv("capabilities", jlist(list_sort(str_items(fld(ext, "capabilities"))))))
+  }
+  let refs = fld(ext, "refs")
+  if (truthy(refs)) {
+    var rp: List[Str] = []
+    for (tier of value_keys(refs)) { rp = rp.push(jkv(tier, jstr(ref_provenance(value_field(refs, tier))))) }
+    pairs = pairs.push(jkv("refs", jobj(rp)))
+  }
+  return jobj(pairs)
+}
+
+// G8: the enumerable boundary surface per component, as json text.
+pub fn boundary(ir: Any) -> Str {
+  let externs_v = fld(ir, "externs")
+  var externs: List[Str] = []
+  for (ext of items(externs_v)) { externs = add_u(externs, sfld(ext, "name")) }
+  let reach = extern_reachability(ir, externs)
+  let fn_caps = emitting_extern_names(fn_decls(ir), externs_v)
+  var out: List[Str] = []
+  for (comp of items(fld(ir, "components"))) {
+    let body = fld(comp, "body")
+    let arrows = collect_arrows(body, Map.empty())
+    let s0: Stats = { emissions: [], compensated: [], host_em: [], awaits: 0,
+                      cap_keys: [], caps: Map.empty() }
+    let s = walk_steps(ir, comp, arrows, items(body), s0)
+    var host: List[Str] = []
+    var unknown = false
+    for (name of fn_call_names(body, [])) {
+      if (list_contains(externs, name)) {
+        host = add_u(host, name)
+      } else {
+        host = union_u(host, map_list(reach, name))
+        for (c of map_list(fn_caps, name)) {
+          if (c == "*") { unknown = true } else { host = add_u(host, c) }
+        }
+      }
+    }
+    let vals = calls_in(body, { found: [], values: [] }, false).values
+    for (r of vals) {
+      for (c of map_list(fn_caps, r)) {
+        if (c == "*") { unknown = true } else { host = add_u(host, c) }
+      }
+    }
+    if (unknown) { host = add_u(host, "*") }
+    var caps_pairs: List[Str] = []
+    for (label of list_sort(s.cap_keys)) {
+      caps_pairs = caps_pairs.push(jkv(label, jlist(map_list(s.caps, label))))
+    }
+    var ext_entries: List[Str] = []
+    for (name of list_sort(host)) { ext_entries = ext_entries.push(extern_entry(externs_v, name)) }
+    var pairs = [jkv("emissions", jlist(list_sort(s.emissions))),
+                 jkv("capabilities", jobj(caps_pairs)),
+                 jkv("compensated", int_str(s.compensated.length())),
+                 jkv("awaits", int_str(s.awaits)),
+                 jkv("externs", "[".concat(ext_entries.join(", ")).concat("]"))]
+    if (truthy(fld(comp, "taint"))) { pairs = pairs.push(jkv("taint", jdump(fld(comp, "taint")))) }
+    if (s.host_em.length() > 0) {
+      pairs = pairs.push(jkv("compensatedHostEmissions", jlist(list_sort(s.host_em))))
+    }
+    out = out.push(jkv(fstr(fld(comp, "name")), jobj(pairs)))
+  }
+  return jobj(out)
+}
+
+// ------------------------------------------------------------ tests
+
+test "inverse classes follow the declared facts" {
+  assert inverse_rank("declared") == 6
+  assert inverse_rank("unknown") == 1
+  assert inverse_rank("bogus") == 0
+}
+
+test "a resource name matches on word boundaries only" {
+  assert resource_in("Opt[Sock]", ["Sock"]) == "Sock"
+  assert resource_in("Socket", ["Sock"]) == ""
+  assert resource_in("List[Conn]", ["Sock", "Conn"]) == "Conn"
+}
+
+test "an acquire return is a nominal handle only when bare" {
+  assert acquire_return_is_nominal_handle("Sock")
+  assert !acquire_return_is_nominal_handle("Int")
+  assert !acquire_return_is_nominal_handle("Opt[Sock]")
+  assert !acquire_return_is_nominal_handle("sock")
+}
