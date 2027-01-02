@@ -37,7 +37,7 @@ from .lower import IR_SCHEMA_REVISIONS, IR_TOPLEVEL_FIELDS, check_and_lower
 from .lower import _same_file_two_copies
 from .parser import ExternDecl, FnDecl, Parser, Program, ServiceDecl, TypeDecl, parse_text
 from .type_arity import check_declared_type_arity as _check_declared_type_arity
-from .typecheck import _BUILTIN_TYPE_NAMES, format_type, parse_type
+from .typecheck import FN_HEAD, _BUILTIN_TYPE_NAMES, format_type, parse_type
 
 
 # issue #2547: the rule for files under `.revl/export/`, an
@@ -1834,6 +1834,9 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     # included module declares `pub` is left out: that body is missing an
     # import, not reaching into another module's implementation.
     merged.module_private = _module_private_spellings(included, root_ids)
+    # issue #3987: the same refusal for a non-`pub` type named by its bare
+    # spelling, also read off the spellings the author wrote.
+    _refuse_foreign_private_types(included, root_ids)
     _apply_module_privacy(included, carried, root_ids)
 
     for module in included:
@@ -2460,6 +2463,96 @@ def _module_private_spellings(included: list[_LoadedModule],
     return {name: where for name, where in private.items() if name not in public}
 
 
+class _TypeRefs(dict):
+    """A `type_renames` that renames nothing and records every type name the
+    module walk reads, with the line it was read on (issue #3987).
+    `_rewrite_module` is the one list of the positions where a module names a
+    type; the privacy check reads that list instead of keeping a second one."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.line = 0
+        self.seen: list[tuple[str, int]] = []
+
+    def __bool__(self) -> bool:
+        return True
+
+    def get(self, name, default=None):
+        self.seen.append((name, self.line))
+        return default
+
+    def read(self, t: str) -> None:
+        # the head of an application is a name too: `Box[Int]` names `Box`
+        head, args = parse_type(t)
+        if head is not None and head != FN_HEAD:
+            self.seen.append((head, self.line))
+        for arg in args:
+            if arg:
+                self.read(arg)
+
+
+_TYPE_NAMING_DECLS = ("type_decls", "fn_decls", "externs", "services",
+                      "components", "tests", "prop_tests")
+
+
+def _refuse_foreign_private_types(included: list[_LoadedModule],
+                                  root_ids: set[int]) -> None:
+    """Refuse a body or signature that names a non-`pub` type of ANOTHER `use`d
+    module by its bare spelling (issue #3987), with the G1 module-private
+    diagnostic a named import of the type earns (`_import_named`) and a bare
+    call of a private fn earns (issue #3004).
+
+    The merged program keeps one flat type table, so `let h: Hidden = ...`
+    resolved in any file once some included module declared `type Hidden`,
+    although `use "./m.rvl" { Hidden }` is refused. The rule is the one
+    `_module_private_spellings` states for fns and externs: a root module's
+    declaration is the composition's own and stays shared, and a spelling some
+    included module declares `pub` is a missing import, not a reach into
+    another module's implementation. A spelling a root declares is left alone
+    for the first reason. A value of a private type still crosses files (a
+    `pub fn` may return one); only its NAME is the module's own."""
+    taken: set[str] = set()
+    private: dict[str, tuple[int, str]] = {}
+    for module in included:
+        for decl in module.program.type_decls:
+            if decl.public or id(module) in root_ids:
+                taken.add(decl.name)
+            else:
+                private.setdefault(decl.name,
+                                   (id(module), relpath_or_abs(module.path)))
+    private = {name: at for name, at in private.items() if name not in taken}
+    if not private:
+        return
+    for module in included:
+        program = module.program
+        own = {decl.name for decl in program.type_decls} | set(module.named_types)
+        foreign = {name: where for name, (owner, where) in private.items()
+                   if owner != id(module) and name not in own}
+        if not foreign:
+            continue
+        for attr in _TYPE_NAMING_DECLS:
+            for decl in getattr(program, attr):
+                refs = _TypeRefs()
+                refs.line = getattr(decl, "line", 0)
+                _rewrite_module(
+                    _ast.Program(program.filename, **{attr: [decl]}), {}, refs)
+                # a type parameter of the declaration shadows a type name
+                shadowed = set(getattr(decl, "type_params", ()) or ())
+                if attr == "type_decls":
+                    shadowed |= set(decl.params or ())
+                for name, line in refs.seen:
+                    if name in foreign and name not in shadowed:
+                        where = foreign[name]
+                        raise RevlError(
+                            program.filename, line,
+                            f"`{name}` is module-private in `{where}` and "
+                            f"cannot be imported (G1)",
+                            hint=f"mark `type {name}` as `pub type {name}` in "
+                                 f"{where} and import it by name: "
+                                 f"`use \"...\" {{ {name} }}`",
+                            code="G1", category="binding")
+
+
 def _apply_module_privacy(included: list[_LoadedModule],
                           carried: list | None = None,
                           root_ids: set[int] | None = None) -> None:
@@ -2569,6 +2662,9 @@ def _subst_type(t: str | None, renames: dict[str, str]) -> str | None:
     private type is rewritten inside `List[Ctx]`, `Opt[Ctx]`, `(Ctx) -> T`)."""
     if not t or not renames:
         return t
+    if isinstance(renames, _TypeRefs):
+        renames.read(t)
+        return t
     head, args = parse_type(t)
     if args:
         return format_type(head, [_subst_type(a, renames) for a in args])
@@ -2602,6 +2698,12 @@ def _rewrite_module(program: Program, val_renames: dict[str, str],
             fld.type = subst(fld.type)
         for case in td.cases:
             case.payload = subst(case.payload)
+            # issue #3987: an alias right-hand side (`type Rows = List[Row]`)
+            # is carried as the sole case's name, a spelling no case can have,
+            # so it is a type position for the privacy check to read
+            if (isinstance(type_renames, _TypeRefs) and case.payload is None
+                    and parse_type(case.name)[1]):
+                type_renames.read(case.name)
     # item 130 Slice 5: an event decl names its RECORD, so a renamed private
     # record must carry its contract along. Left behind, the event would keep a
     # bare name that now resolves to whichever same-named record survived the
@@ -2635,6 +2737,9 @@ def _rewrite_module(program: Program, val_renames: dict[str, str],
     for test in program.tests:
         _rewrite_body(test.body, val_renames, type_renames, set())
     for ptest in program.prop_tests:
+        # issue #3987: a generated input's declared type is a type position
+        for p in ptest.params:
+            p.type = subst(p.type)
         _rewrite_body(ptest.body, val_renames, type_renames,
                       {p.name for p in ptest.params})
     # an extern's undo/compensate expressions can call renamed helpers
@@ -2702,6 +2807,8 @@ def _rewrite_stmt(stmt, val_renames, type_renames, bound: set[str]) -> None:
     def subst(t):
         return _subst_type(t, type_renames)
 
+    if isinstance(type_renames, _TypeRefs):
+        type_renames.line = getattr(stmt, "line", None) or type_renames.line
     if isinstance(stmt, _ast.LetStmt):
         stmt.type = subst(stmt.type)
         _rewrite_expr(stmt.value, val_renames, type_renames, bound)

@@ -21,20 +21,20 @@ use "./lexer.rvl" { Token, lex_src, mk_tok }
 
 // ---------------------------------------------------------------- AST
 
-type BinN     = { op: Str, l: Expr, r: Expr, paren: Bool }
-type UnN      = { op: Str, e: Expr }
+pub type BinN     = { op: Str, l: Expr, r: Expr, paren: Bool }
+pub type UnN      = { op: Str, e: Expr }
 pub type CallN    = { target: Expr, args: List[Expr] }
 pub type OptCallN = { target: Expr, name: Str, args: List[Expr] }
 pub type FieldN   = { target: Expr, name: Str }
-type IndexN   = { target: Expr, idx: Expr }
-type IfN      = { cond: Expr, then_: Expr, els: Expr }
+pub type IndexN   = { target: Expr, idx: Expr }
+pub type IfN      = { cond: Expr, then_: Expr, els: Expr }
 pub type InitN = { name: Str, value: Expr }
 type RecN     = { fields: List[InitN] }
 type ListN    = { items: List[Expr] }
 pub type ParamN = { name: Str, ty: Str }
 
 
-type ArrowN   = { params: List[ParamN], body: Expr, ret: Str }
+pub type ArrowN   = { params: List[ParamN], body: Expr, ret: Str }
 // A statement-block match arm (`Some(n) => { let d = n * 2  d + 1 }`): the
 // `let`/`var` bindings the tail reads, and the tail — the arm's VALUE. `body`
 // stays `null` for a block arm and the block lives in `blk`/`blkTail`, because
@@ -43,7 +43,7 @@ type ArrowN   = { params: List[ParamN], body: Expr, ret: Str }
 // exist; only the two lowerings that can see them read `blk`/`blkTail`.
 pub type ArmLetN = { name: Str, mutable: Bool, ty: Str, value: Expr }
 pub type ArmN = { pat: Str, bind: Str, body: Expr, blk: List[ArmLetN], blkTail: Expr, isBlk: Bool }
-type MatchN   = { scrut: Expr, arms: List[ArmN] }
+pub type MatchN   = { scrut: Expr, arms: List[ArmN] }
 pub type PartN = { kind: Str, text: Str, e: Expr }
 type TemplN   = { parts: List[PartN] }
 // item 391: the node carries its LINE and whether a message was written.

@@ -1470,10 +1470,14 @@ def _read_frame(conn: socket.socket, *, deadline: Optional[float] = None,
             break
         chunks.append(chunk)
         total += len(chunk)
-        if b"\n" in chunk:
-            break
+        # Issue #4456 (P3-PP-003): check the limit BEFORE the newline. The old
+        # order let a single recv (up to 64KB) that contained a newline break
+        # the loop before the limit was ever checked — overshooting the frame
+        # limit by one whole recv.
         if total > limit:
             raise DispatchError(f"frame exceeded {limit} bytes with no newline")
+        if b"\n" in chunk:
+            break
     return b"".join(chunks).split(b"\n", 1)[0]
 
 

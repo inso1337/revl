@@ -232,3 +232,25 @@ def test_a_dripping_answer_returns_at_the_operators_timeout(call):
     assert finished.is_set()
     assert answer["link"] == pd.LINK_PEER_UNREACHABLE, answer
     assert elapsed < 2.5, f"the answer held the operator for {elapsed:.2f}s"
+
+
+def test_the_frame_limit_is_checked_before_the_newline():
+    """Issue #4456 (P3-PP-003): the old `_read_frame` checked for a newline
+    BEFORE the size limit, so a single recv (up to 64KB) that contained a
+    newline broke the loop before the limit was ever checked — overshooting
+    the frame limit by one whole recv. The limit is now checked first."""
+    import socket as _socket
+
+    left, right = _socket.socketpair()
+    try:
+        # Send a chunk that is over the limit AND contains a newline. On the
+        # base tree the newline check fired first and the frame was accepted;
+        # the limit must fire first now.
+        limit = 16
+        payload = b"x" * 32 + b"\n"  # 33 bytes > 16, with a newline
+        right.sendall(payload)
+        right.close()
+        with pytest.raises(pd.DispatchError, match="exceeded"):
+            pd._read_frame(left, limit=limit)
+    finally:
+        left.close()
