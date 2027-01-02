@@ -368,6 +368,26 @@ fn is_emitter_reserved(name: Str) -> Bool {
   return false
 }
 
+// `_mangle(name, EMITTER_RESERVED)`, the reference `_ident` at the
+// "extern parameter name" role (issue #4016 hold): the injective one-rung
+// ladder over JS keywords and the scaffolding names, and NOTHING else. An
+// extern's wrappers declare their parameters through this spelling (`host` ->
+// `host_`, and the user's own `host_` -> `host__`, which keeps the ladder
+// injective), because the wrappers hold no author text and read the runtime
+// `host` themselves; the function holding the verbatim `@ts` body declares the
+// source spelling through `ident` instead, so the body's `host` reads the
+// argument. A parameter outside both families is unchanged, so a document
+// that names no scaffolding parameter emits byte-identically to before.
+pub fn mangle_scaffold(name: Str) -> Str {
+  var root = name
+  while (root.length() > 0) {
+    if (is_js_reserved(root) || is_emitter_reserved(root)) { return name.concat("_") }
+    if (root.charAt(root.length() - 1) != "_") { return name }
+    root = root.slice(0, root.length() - 1)
+  }
+  return name
+}
+
 pub fn module_reserved(root: Str) -> Bool {
   return is_js_global(root) || is_ts_imported(root) || has_ts_helper_prefix(root)
 }

@@ -201,7 +201,7 @@ use "./emit_ts_core.rvl" {
   emit_compensated, empty_list_types, extern_is_computer_use,
   extern_needs_int_coercion, fn_type_arrow_index, ident, ind, ir_nodes,
   is_js_global, is_js_reserved, literal_of, local_ident, mangle, mangle_module,
-  member, method_body, module_reserved, node_method, prop_key, py_strip,
+  mangle_scaffold, member, method_body, module_reserved, node_method, prop_key, py_strip,
   register_compensation, render_lit, revl_helpers, split_type_args, ts_bin_op, ts_list_type,
   ts_expr, ts_host_key, ts_is_map_cas, ts_json_dumps, ts_return_type, ts_type,
   v3_stmt
@@ -878,12 +878,26 @@ fn emit_externs(externs: List[Any], ui_externs: List[Str], module: Map[Str, Str]
     let name = mangle_module(value_str(value_field(ext, "name")))
     var parts = []
     var args = []
+    var body_parts = []
     for (p of value_list(value_field(ext, "params"))) {
-      parts = parts.push(`${ident(value_str(value_field(p, "name")))}: ${ts_type(value_str(value_field(p, "type")))}`)
-      args = args.push(ident(value_str(value_field(p, "name"))))
+      let pname = value_str(value_field(p, "name"))
+      let ptype = ts_type(value_str(value_field(p, "type")))
+      parts = parts.push(`${mangle_scaffold(pname)}: ${ptype}`)
+      args = args.push(mangle_scaffold(pname))
+      body_parts = body_parts.push(`${ident(pname)}: ${ptype}`)
     }
     let params = parts.join(", ")
     let arg_list = args.join(", ")
+    // issue #4016 (the PR #4032 hold, the selfhost twin): the function holding
+    // the verbatim `@ts` body declares its parameters by their SOURCE spelling
+    // through `ident` (the JS keyword ladder only), so the body's `host` reads
+    // the argument, as the reference emitter's `body_params` does. The
+    // wrappers keep `params`/`arg_list` through `mangle_scaffold` (the
+    // scaffolding ladder, `host` -> `host_`): they hold no author text and
+    // read the runtime `host` themselves, so a wrapper parameter spelled
+    // `host` would shadow the runtime import and miscompile
+    // (`host.secretResult(...)` on the argument, a runtime TypeError).
+    let body_params = body_parts.join(", ")
     let returns = ts_return_type(value_field(ext, "returns"))
     let bodies = value_field(ext, "bodies")
     // item 421 F6 (ported per item 429(d), the ts end): an extern whose DECLARED
@@ -939,7 +953,7 @@ fn emit_externs(externs: List[Any], ui_externs: List[Str], module: Map[Str, Str]
           out = out.push("}")
           out = out.push("")
         }
-        out = out.push(`${export_kw}async function ${impl}(${params}): Promise<${returns}> {`)
+        out = out.push(`${export_kw}async function ${impl}(${body_params}): Promise<${returns}> {`)
       } else {
         if (secret_return) {
           out = out.push(`${public == name ? "export " : ""}function ${public}(${params}): ${returns} {`)
@@ -947,7 +961,7 @@ fn emit_externs(externs: List[Any], ui_externs: List[Str], module: Map[Str, Str]
           out = out.push("}")
           out = out.push("")
         }
-        out = out.push(`${export_kw}function ${impl}(${params}): ${returns} {`)
+        out = out.push(`${export_kw}function ${impl}(${body_params}): ${returns} {`)
       }
       // item 256: a bound secret is the FIRST body local of the emission
       // extern it is bound to, and nowhere else.

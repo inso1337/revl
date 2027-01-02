@@ -24,6 +24,7 @@ tier test in ``tests/`` is actually run under the switch by some CI job.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -399,6 +400,11 @@ def _render_report(results: list, report: str, function_specs: list | None = Non
     if report == "tap":
         lines = ["TAP version 13", f"1..{len(results)}"]
         for index, result in enumerate(results, 1):
+            if result["status"] == "skip":
+                # issue #3449: TAP's own directive for a skipped test
+                lines.append(f"ok {index} - {result['name']} "
+                             f"# SKIP {result.get('reason', '')}")
+                continue
             mark = "ok" if result["status"] == "pass" else "not ok"
             lines.append(f"{mark} {index} - {result['name']} "
                          f"# time={result['duration_ms']:.2f}ms")
@@ -409,6 +415,11 @@ def _render_report(results: list, report: str, function_specs: list | None = Non
         "failed": sum(1 for r in results if r["status"] == "fail"),
         "total": len(results),
     }
+    skipped = sum(1 for r in results if r["status"] == "skip")
+    if skipped:
+        # issue #3449: present only when a test was skipped, so a skip-free
+        # payload stays byte-identical
+        payload["skipped"] = skipped
     if collected is not None:
         payload["collected"] = collected
     if ran is not None:
@@ -486,6 +497,12 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
     backend_dir = str(BACKENDS / "python")
     if backend_dir not in sys.path:
         sys.path.insert(0, backend_dir)
+    # issue #3449: the skip sentinel is the shared runtime's `_RevlSkip` class
+    # (backends/python/runtime.py, stdlib-only), caught by isinstance below:
+    # the same module object the emitted module imports it from, so one class
+    # identity per process. Imported here, after the path insert, lazily like
+    # the fault helpers.
+    from runtime import _RevlSkip as _SkipSentinel  # noqa: PLC0415
     from .fault import prop_units, roundtrip_units  # noqa: PLC0415 — no cordis to find them
 
     prop_entries = prop_units(ir)
@@ -542,6 +559,7 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
                 f"; {len(collected_tests(ir))} collected")
 
     failures = 0
+    skipped = 0  # issue #3449: tests a `skip` modifier skipped, never passes
     results = []  # per-test {"name", "status", "duration_ms"} for --report
     function_specs = []  # issue #2705: per-fn `ensures` outcomes for --report
     for name, test_fn in entries:
@@ -552,6 +570,15 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
             failures += 1
             detail = str(error).strip() or "assertion failed"
             status = "fail"
+        except _SkipSentinel as error:
+            # issue #3449: a `skip` modifier fired before the body ran. Caught
+            # by isinstance against the shared runtime's sentinel class, not by
+            # a marker attribute: only the genuine sentinel skips, so a real
+            # failure can never be masked as a skip (the review concern on
+            # PR #4241: an arbitrary exception carrying a `_revl_skip`
+            # attribute used to read as a skip here).
+            detail = str(error)
+            status = "skip"
         except Exception as error:  # noqa: BLE001 — the runner reports every failure
             failures += 1
             detail = f"{type(error).__name__}: {error}"
@@ -560,12 +587,18 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
             detail = None
             status = "pass"
         duration_ms = round((time.perf_counter() - started) * 1000, 3)
-        results.append({"name": name, "status": status, "duration_ms": duration_ms})
+        row = {"name": name, "status": status, "duration_ms": duration_ms}
+        if status == "skip":
+            row["reason"] = detail
+            skipped += 1
+        results.append(row)
         finished.append(name)
         if report is None:
             suffix = f" ({duration_ms:.2f}ms)" if verbose else ""
             if status == "pass":
                 print(f"PASS {name}{suffix}")
+            elif status == "skip":
+                print(f"SKIP {name}: {detail}{suffix}")
             else:
                 print(f"FAIL {name}: {detail}{suffix}")
 
@@ -647,11 +680,29 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
                              ran=ran_total))
     # issue #3508: the summary states how many tests were collected beside how
     # many ran, so a runner without `--report json` has the same liveness check
+    # issue #3449: a skipped test ran no body, so it is counted apart from
+    # the passes and never inside the "of N" total
+    ran_total -= skipped
     summary[0] = (f"{ran_total - failures} of {ran_total} test(s) passed"
                   if failures else _passed(ran_total))
+    if skipped:
+        summary[0] += f", {skipped} skipped"
     summary.append(f"{len(collected_tests(ir))} collected")
     if failures:
         return ("fail", "; ".join(summary))
+    if skipped and ran_total == 0:
+        # issue #3449 skip-masking guard (PR #4241 review concern 1): every
+        # test was skipped, so NO test body ran anywhere in this run, and a
+        # green verdict would then prove nothing while hiding whatever the
+        # skipped bodies would have shown. `skip` must not become a way to
+        # make a red suite green, so the degenerate all-skipped run fails
+        # loudly instead of passing. A mixed run (at least one body ran)
+        # keeps the design doc's exit 0; the skipped count stays surfaced in
+        # the summary and in --report json/tap either way.
+        return ("fail", "; ".join(summary)
+                + f"; all {skipped} test(s) were skipped and no test body ran: "
+                  "a suite that executes nothing cannot pass (skip-masking "
+                  "guard, issue #3449); unskip at least one test or remove it")
     return ("pass", "; ".join(summary))
 
 
@@ -794,7 +845,7 @@ def _ts_foreground(argv: list, cwd: Path, timeout: int,
             process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE, text=True,
                                        encoding="utf-8", errors="surrogateescape",
-                                       start_new_session=True, env=env)
+                                       env=env, **_ts_group_spawn_kwargs())
             stdout, stderr = process.communicate(timeout=timeout)
         except BaseException:
             # Any exit from the wait (the bound, a signal, ...) must take the
@@ -813,14 +864,48 @@ def _ts_foreground(argv: list, cwd: Path, timeout: int,
     return _captured(list(argv), process.returncode, stdout, stderr)
 
 
+def _ts_group_spawn_kwargs() -> dict:
+    """Popen kwargs that make the child the root of a group that can be stopped.
+
+    POSIX: its own session, so its pid is the group id. Windows has no
+    sessions or `os.killpg`: a new process group instead, and the tree is
+    ended with `taskkill /T` (see `_ts_signal_group`).
+    """
+    if hasattr(os, "killpg"):
+        return {"start_new_session": True}
+    return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+
+
+def _ts_signal_group(process: subprocess.Popen, force: bool) -> None:
+    """End the child's process tree: SIGTERM or SIGKILL to the POSIX group,
+    `taskkill /T` (plus `/F` when forced) to the tree on Windows. Raises
+    OSError when it cannot signal; the caller falls back to the child alone."""
+    if hasattr(os, "killpg"):
+        os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
+        return
+    command = ["taskkill", "/T", "/PID", str(process.pid)]
+    if force:
+        command.insert(1, "/F")
+    done = subprocess.run(command, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, check=False, text=True,
+                          encoding="utf-8", errors="surrogateescape")
+    if force and done.returncode != 0:
+        # e.g. access denied: let the caller end the leader directly so the
+        # final `communicate()` cannot block on a child taskkill left alive.
+        raise OSError(f"taskkill /F /T exited {done.returncode}")
+
+
 def _ts_stop_group(process: subprocess.Popen, grace: int) -> None:
     """SIGTERM the child's group, then SIGKILL whatever is left after `grace`.
 
     The SIGKILL is sent even when the leader exited in time: a vitest fork
     worker can outlive its parent (issue #2229), and the group id still names it.
+    On Windows the same two steps are `taskkill /T` then `taskkill /T /F`;
+    taskkill without /F usually cannot stop a windowless node, so a Windows
+    bound waits out the grace before the forced step.
     """
     try:
-        os.killpg(process.pid, signal.SIGTERM)
+        _ts_signal_group(process, force=False)
     except OSError:
         process.terminate()
     try:
@@ -828,7 +913,7 @@ def _ts_stop_group(process: subprocess.Popen, grace: int) -> None:
     except subprocess.TimeoutExpired:
         pass
     try:
-        os.killpg(process.pid, signal.SIGKILL)
+        _ts_signal_group(process, force=True)
     except OSError:
         if process.poll() is None:
             process.kill()
@@ -1025,6 +1110,29 @@ def _crates_io_reachable() -> bool:
     return _CRATES_IO
 
 
+def _rust_test_target_dir() -> Path:
+    """The shared cargo target dir for rust test documents: `CARGO_TARGET_DIR`
+    when set, else the gitignored `backends/rust/target/`.  It is shared on
+    purpose, so the cordis-rs dependency graph is compiled ONCE across
+    documents instead of from scratch per document (PERF-90, issue #4447);
+    the same reason `placement._rust_runner_target_dir` shares one.  Cargo's
+    own lock on the target dir serializes concurrent builds, and every
+    document stages its crate under a content key with its own crate name
+    (see `run_rust`), so two documents never clobber each other's binary.
+    """
+    override = os.environ.get("CARGO_TARGET_DIR")
+    return Path(override) if override else backends_root() / "rust" / "target"
+
+
+def _write_if_changed(path: Path, text: str) -> None:
+    """Write `text` to `path` only when the content differs, so re-running an
+    unchanged document leaves the file's mtime and cargo's fingerprint
+    untouched and the rebuild a no-op."""
+    if path.exists() and path.read_text(encoding="utf-8") == text:
+        return
+    path.write_text(text, encoding="utf-8")
+
+
 def run_rust(ir: dict) -> tuple[str, str]:
     """Emit a throwaway crate and run its ``#[test]``s under ``cargo test``.
 
@@ -1032,6 +1140,14 @@ def run_rust(ir: dict) -> tuple[str, str]:
     coeffect, residue-accounted), so a timer document routes to real execution
     here like py/ts — no timer follow-on skip. Only wasm/java still refuse
     timers as a documented follow-on (see ``_timer_follow_on``).
+
+    The crate is staged under the SHARED target dir (`_rust_test_target_dir`)
+    in a directory named by the hash of its emitted source, with the crate
+    name carrying the same key: identical documents land on the same crate
+    and cargo has nothing to recompile, different documents never share a
+    binary, and the dependency graph is built once for all of them
+    (issue #4447).  The staged tree lives in the gitignored target dir, never
+    in a temporary directory that is deleted after the run.
     """
     if shutil.which("cargo") is None:
         return ("skip", Absent("cargo not installed"))
@@ -1042,16 +1158,20 @@ def run_rust(ir: dict) -> tuple[str, str]:
     try:
         emit = _emitter("rust")
         source = _emit_cached("rust", _without_fault_tests(ir))
-        cargo_toml = emit.cargo_toml("revl_test")
+        key = hashlib.sha256(source.encode("utf-8")).hexdigest()[:12]
+        cargo_toml = emit.cargo_toml(f"revl_test_{key}")
     except Exception as error:  # noqa: BLE001 — an emit refusal is a tier failure
         return ("fail", f"emitter refused: {error}")
-    with tempfile.TemporaryDirectory(prefix="revl_test_rust_") as tmpd:
-        tmp = Path(tmpd)
-        (tmp / "src").mkdir()
-        (tmp / "src" / "lib.rs").write_text(source, encoding="utf-8")
-        (tmp / "Cargo.toml").write_text(cargo_toml, encoding="utf-8")
-        result = _capture(["cargo", "test"], cwd=tmp, timeout=600)
-        output = (result.stdout + result.stderr).strip()
+    target_dir = _rust_test_target_dir()
+    crate = target_dir / "revl-test-crates" / key
+    (crate / "src").mkdir(parents=True, exist_ok=True)
+    _write_if_changed(crate / "src" / "lib.rs", source)
+    _write_if_changed(crate / "Cargo.toml", cargo_toml)
+    result = _capture(["cargo", "test", "--manifest-path",
+                       str(crate / "Cargo.toml"),
+                       "--target-dir", str(target_dir)],
+                      cwd=crate, timeout=600)
+    output = (result.stdout + result.stderr).strip()
     if output:
         print(output)
     if result.returncode != 0:
@@ -1418,6 +1538,33 @@ def _run_wasm_lifecycle(ir: dict, lifecycle: list) -> tuple[str, str]:
     *with a reason*, per test — never a false pass. A missing cordis-wasm
     runtime is a skip-with-reason for the whole lifecycle portion, exactly as
     the py tier skips a missing cordis-py."""
+    # issue #3449 fail-closed guard (PR #4241 review): the wasm emitter never
+    # sees `lifecycle test` units (they are stripped before emit), so a `skip`
+    # modifier on one would reach this driver unseen and its body would run
+    # and count as passed. Refuse by name, with the same sentence the wasm
+    # emitter raises for the plain tests it does see; the doc-specified wasm
+    # mechanism (`__revl_skip_<n>` export, docs/design/dx/1-test-and-assert.md
+    # #3449) is the cross-tier port follow-up. This is a hard failure, not a
+    # per-test classify skip: a skipped unit is never counted as passed, and
+    # it is never silently run either.
+    carrying = [
+        (test.get("name"), (test.get("skip") or {}).get("reason"))
+        for test in lifecycle
+        if test.get("skip")
+    ]
+    if carrying:
+        named = ", ".join(
+            f"test {name!r} (reason: {reason!r})" for name, reason in carrying)
+        # "emitter refused:" keeps the one rendering every other tier gives
+        # this class of failure (see the py runner's issue #1393 note): the
+        # driver stands in for the emitter for the units the runner strips
+        # before emit.
+        return ("fail",
+                f"emitter refused: `skip` on {named}: the wasm tier does not "
+                f"implement the skip modifier yet, so it refuses rather than "
+                f"run a skipped test's body and count it as passed "
+                f"(docs/design/dx/1-test-and-assert.md #3449). Run it on the "
+                f"py tier, or drop the `skip` modifier for this tier.")
     from .run_wasm import (  # noqa: PLC0415 — sibling driver; reused, not edited
         _cordis_wasm_dir,
         _cordis_wasm_python,

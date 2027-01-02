@@ -2069,6 +2069,17 @@ def _format(template: str, args: list[str], arg_types: list | None = None) -> st
     i = 0
     while i < len(template):
         c = template[i]
+        if c == "$" and i + 1 < len(template) and template[i + 1] == "$":
+            # A4 (issue #4349): the frontend escapes a literal `$` as `$$` in
+            # a format template. Emit one literal dollar and skip both chars
+            # BEFORE the `$N` scan; otherwise the second `$` starts a
+            # phantom placeholder that eats the following digits and an
+            # argument (`cost: $$9.99 for $0` rendered `cost: $%v.99 for %v`
+            # with one argument for two verbs).
+            out.append("$")
+            text.append("$")
+            i += 2
+            continue
         if c == "$" and i + 1 < len(template) and template[i + 1].isdigit():
             j = i + 1
             while j < len(template) and template[j].isdigit():
@@ -13030,6 +13041,36 @@ def _refuse_fault_tests(ir) -> None:
     )
 
 
+def _refuse_skip_tests(ir) -> None:
+    """issue #3449 fail-closed guard (PR #4241 review): a test carrying the
+    `skip` modifier on a tier whose emitter does not implement it is REFUSED
+    by name, never emitted with the modifier dropped. A dropped skip runs the
+    body and counts it as passed, which docs/design/dx/1-test-and-assert.md
+    #3449 forbids ("a skipped unit is never counted as passed on any tier").
+    The py tier implements the modifier (backends/python/emit.py
+    `_emit_tests`); the doc-specified go mechanism (`t.Skip(reason)` plus a
+    `--- SKIP:` count in the runner) is the cross-tier port follow-up. Until
+    that lands this tier refuses, naming the tier, the test and the reason,
+    so the gate reports TIER_REFUSED and no runner can silently execute a
+    skipped body."""
+    carrying = [
+        (test.get("name"), (test.get("skip") or {}).get("reason"))
+        for test in (ir or {}).get("tests") or []
+        if test.get("skip")
+    ]
+    if not carrying:
+        return
+    named = ", ".join(
+        f"test {name!r} (reason: {reason!r})" for name, reason in carrying)
+    raise EmitError(
+        f"`skip` on {named}: the go tier does not implement the skip modifier "
+        f"yet, so it refuses the document rather than run a skipped test's "
+        f"body and count it as passed "
+        f"(docs/design/dx/1-test-and-assert.md #3449). Run it on the py tier, "
+        f"or drop the `skip` modifier for this tier."
+    )
+
+
 def _refuse_deferred_emissions(ir: dict) -> None:
     """Roadmap 245 Decision 2 tier gate: a CALL to a `deferred` emission needs a
     session-owner runtime (the deferral queue and the commit verb) this tier does
@@ -13156,6 +13197,7 @@ _DOCUMENT_REFUSALS = (
     _refuse_deferred_emissions,
     _refuse_validated_emissions,
     _refuse_fault_tests,
+    _refuse_skip_tests,
     _refuse_codec,
 )
 

@@ -390,7 +390,20 @@ def test_d_a_refusal_shows_its_place_and_an_overdeep_request_is_answered(tmp_pat
         server.close()
         return [reply.get("value") or reply["error"] for reply in replies]
 
-    assert asyncio.run(run(b'{"$kind": "Sta", "$value": "Sta"}', b"[" * 3000 + b"]" * 3000,
-                           b"[" * 90000 + b"]" * 90000, b'{"$kind": "Sta"}')) == [
-        "SeamTagError: argument 0 of svc.ping (`v`): expected one of Sta",
-        "RecursionError: the arguments nest too deep", "the request nests too deep", "pong"]
+    # Index 1 is the depth-3000 request. WHICH phase refuses it is the
+    # interpreter's choice, not the bridge's: on 3.11 the json C scanner
+    # counts its nesting against the Python recursion limit (default 1000),
+    # so the parse itself refuses and the reply is "the request nests too
+    # deep"; on 3.12+ the scanner runs under a separate, larger C recursion
+    # limit, the parse succeeds, and the decode walk refuses instead, answered
+    # through seam_failure as "RecursionError: the arguments nest too deep".
+    # Both are the error reply this test pins; what must not happen is a
+    # dropped connection or a crash. The depth-90000 request is too deep to
+    # READ on every supported interpreter, so its text is pinned exact.
+    replies = asyncio.run(run(b'{"$kind": "Sta", "$value": "Sta"}', b"[" * 3000 + b"]" * 3000,
+                              b"[" * 90000 + b"]" * 90000, b'{"$kind": "Sta"}'))
+    assert replies[0] == "SeamTagError: argument 0 of svc.ping (`v`): expected one of Sta"
+    assert replies[1] in ("RecursionError: the arguments nest too deep",
+                          "the request nests too deep")
+    assert replies[2] == "the request nests too deep"
+    assert replies[3] == "pong"
