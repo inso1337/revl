@@ -15772,20 +15772,25 @@ def _f9_reads_not_retains(node, env: "Env") -> set:
 
     One more slot retains WITHOUT escaping, and is admitted for it (issue
     #3974): the ARGUMENTS of a host method call whose receiver is an
-    ACTIVATION-scope host local (`cells.insert("k", w)` on the activation's
-    own `Map`). That is the owner-pool store — the handle moves into the
-    component's own state, where the frame-adopted safety net
-    (`Frame.acquire`'s `lambda w: w.dispose()`) lives exactly as long as the
-    holder, so the instance cannot outlive it. That is what lets a provide
-    method REPLACE a held resource: release the pooled handle early, spawn the
-    replacement, and park the new handle in the pool."""
+    ACTIVATION-scope host local of family `Map` (`cells.insert("k", w)` on
+    the activation's own `Map`). The family guard is deliberate (hardening
+    follow-up to #4325): `Map` is today the only family whose verb args are
+    never type-compared (`_HOST_UNCOMPARED_ARG_FAMILIES`), so the guard
+    changes no program that compiles today, and it keeps a future family
+    with uncompared or wildcard-compatible args (an `Any`/`Value` param)
+    from silently widening the admission. That is the owner-pool store —
+    the handle moves into the component's own state, where the frame-adopted
+    safety net (`Frame.acquire`'s `lambda w: w.dispose()`) lives exactly as
+    long as the holder, so the instance cannot outlive it. That is what lets
+    a provide method REPLACE a held resource: release the pooled handle
+    early, spawn the replacement, and park the new handle in the pool."""
     kind = node.get("kind")
     if kind == "instance-get":
         return {"target"}
     if kind == "call" and node.get("method") and isinstance(node.get("target"), dict):
         skip = {"target"}
         recv = _node_local_name(node.get("target"))
-        if recv is not None and recv in (getattr(env, "host_locals", None) or {}):
+        if recv is not None and (getattr(env, "host_locals", None) or {}).get(recv) == "Map":
             skip.add("args")
         return skip
     return set()
