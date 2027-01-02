@@ -81,6 +81,40 @@ _MIN_MATCHABLE_ARG = 3
 
 _secret_values: set = set()
 
+#: PERF-13 (issue #4363): redaction re-derived the needle set from every
+#: registered secret on EVERY call — `_needles` walks each secret and renders
+#: every escaped face, then `_replace_all` re-sorted — and the funnel runs on
+#: every trace event and every recorded error message (~285 µs a call with 51
+#: secrets registered, measured). The derived list changes only when a secret
+#: is registered or forgotten, so it is cached here under a generation counter
+#: bumped at those two points. A derivation that races a registration stores
+#: the generation it READ, so the next call re-derives rather than serving a
+#: list that misses a just-registered secret; the counter is bumped AFTER the
+#: value is added, so a derivation that read the new generation has already
+#: seen the value. Redaction must never lag a registration.
+_NEEDLES_GEN = 0
+_NEEDLES_CACHE: tuple | None = None  # (generation, longest-first needle list)
+
+
+def _bump_needles_gen() -> None:
+    global _NEEDLES_GEN
+    _NEEDLES_GEN += 1
+
+
+def _registered_needles() -> list:
+    """The longest-first needle list every registered secret renders."""
+    global _NEEDLES_CACHE
+    gen = _NEEDLES_GEN
+    cached = _NEEDLES_CACHE
+    if cached is not None and cached[0] == gen:
+        return cached[1]
+    needles: set = set()
+    for secret in _secret_values:
+        _needles(secret, needles, _MIN_MARKABLE)
+    ordered = sorted(needles, key=len, reverse=True)
+    _NEEDLES_CACHE = (gen, ordered)
+    return ordered
+
 # The declared field types of the record types a declared `Secret[T]` reaches,
 # filled by :func:`declare_secret_types`. Empty for a module that declares no
 # secret record, which is why the walk below treats an absent entry as "not a
@@ -210,7 +244,9 @@ def register_secret_value(value: Any) -> None:
     cannot promote an unrelated value, and it is per-process — nothing is
     written down."""
     if isinstance(value, (str, bytes)) and len(value) >= _MIN_MARKABLE:
-        _secret_values.add(value)
+        if value not in _secret_values:
+            _secret_values.add(value)
+            _bump_needles_gen()
 
 
 def _key_texts(key: Any) -> tuple:
@@ -424,6 +460,7 @@ def forget_secret_values() -> None:
     """Drop every remembered value. For tests, and for a host that wants the
     marking not to outlive one composition."""
     _secret_values.clear()
+    _bump_needles_gen()
 
 
 # ---------------------------------------------------------------------------
@@ -652,10 +689,15 @@ def _needles(value: Any, into: set, minimum: int,
             _needles(item, into, minimum, _path)
 
 
-def _replace_all(text: str, needles: Iterable, placeholder: str) -> str:
+def _replace_all(text: str, needles: Iterable, placeholder: str,
+                 presorted: bool = False) -> str:
     """Replace each needle with `placeholder`, LONGEST FIRST so a needle that
-    contains another does not leave the shorter one's tail behind."""
-    for needle in sorted(set(needles), key=len, reverse=True):
+    contains another does not leave the shorter one's tail behind.
+
+    `presorted` takes a longest-first list that is already deduplicated (the
+    registered-secret cache hands one over) and skips the re-sort."""
+    ordered = needles if presorted else sorted(set(needles), key=len, reverse=True)
+    for needle in ordered:
         if needle and needle in text:
             text = text.replace(needle, placeholder)
     return text
@@ -669,10 +711,7 @@ def redact_text(text: Any) -> Any:
     composition registered no secret: the common case returns immediately."""
     if not _secret_values or not isinstance(text, str) or not text:
         return text
-    needles: set = set()
-    for secret in _secret_values:
-        _needles(secret, needles, _MIN_MARKABLE)
-    return _replace_all(text, needles, REDACTED)
+    return _replace_all(text, _registered_needles(), REDACTED, presorted=True)
 
 
 def redact_call_text(text: Any, args: Any = ()) -> Any:
