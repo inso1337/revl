@@ -18786,8 +18786,8 @@ fn tk_infer_raw(e: Expr, env: Vec<Bind>) -> TInf {
     Expr::Templ(t) => tk_parts(&t.parts, 0i64, env.clone()),
     Expr::Match(m) => { let m = *m; tk_match(m, env.clone()) },
     Expr::Hole(h) => tk_ok(h.ty),
-    Expr::OptField(f) => { let f = *f; tk_optchain(f.target.clone(), &(vec![]), env.clone()) },
-    Expr::OptCall(c) => { let c = *c; tk_optchain(c.target.clone(), &c.args, env.clone()) },
+    Expr::OptField(f) => { let f = *f; tk_optchain(f.target.clone(), &f.name, &(vec![]), false, env.clone()) },
+    Expr::OptCall(c) => { let c = *c; tk_optchain(c.target.clone(), &c.name, &c.args, true, env.clone()) },
     Expr::Arrow(a) => { let a = *a; tk_arrow(a, env.clone()) },
     _ => tk_ok(String::from("")),
 };
@@ -20748,7 +20748,7 @@ fn tk_fn_args(ps: &[String], argTys: &[String], i: i64, nps: i64, what: &str, en
     return tk_fn_args(ps, argTys, (i).checked_add(1i64).expect("revl: Int overflow"), nps, what, env);
 }
 
-fn tk_optchain(target: Expr, args: &[Expr], env: Vec<Bind>) -> TInf {
+fn tk_optchain(target: Expr, member: &str, args: &[Expr], is_call: bool, env: Vec<Bind>) -> TInf {
     let t = tk_infer(target.clone(), env.clone());
     if (t.v != "") {
         return t;
@@ -20760,7 +20760,28 @@ fn tk_optchain(target: Expr, args: &[Expr], env: Vec<Bind>) -> TInf {
     if (a.v != "") {
         return a.r;
     }
-    return tk_ok(String::from(""));
+    if (tk_wild(&t.ty) || (parse_head(t.ty.clone()) != "Opt")) {
+        return tk_ok(String::from(""));
+    }
+    let inner = type_arg1(&t.ty);
+    if is_call {
+        if (inner == "") {
+            let u = tk_unknown_recv_check(member, &a.tys, &env);
+            return if u.hit { tk_opt_wrap(u.r.clone()) } else { tk_ok(String::from("")) };
+        }
+        return tk_opt_wrap(tk_builtin_check(member, inner, &a.tys, &env));
+    }
+    if ((inner == "") || (parse_head(inner.clone()) == "Opt")) {
+        return tk_ok(String::from(""));
+    }
+    return tk_opt_wrap(tk_ok(infer_field(inner, member, &env)));
+}
+
+fn tk_opt_wrap(r: TInf) -> TInf {
+    if ((r.v != "") || (r.ty == "")) {
+        return r;
+    }
+    return tk_ok(if (parse_head(r.ty.clone()) == "Opt") { r.ty.clone() } else { (String::from("Opt[").revl_concat(&r.ty)).revl_concat("]") });
 }
 
 fn tk_low_stdlib_proven(t: String) -> bool {
