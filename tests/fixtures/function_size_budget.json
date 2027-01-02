@@ -354,8 +354,14 @@
    },
    "_revl_record_preamble": {
     "recorded": 253,
-    "ceiling": 253,
-    "raised": []
+    "ceiling": 285,
+    "raised": [
+     {
+      "to": 285,
+      "why": "grew in #4633 (fix(wal): compiled-tier sinks resume the seq counter on reopen): the revl_wal_resume_seq scan and the open-path resume added lines; recorded at the measured size",
+      "pr": 4633
+     }
+    ]
    },
    "_emit_bridge": {
     "recorded": 216,
