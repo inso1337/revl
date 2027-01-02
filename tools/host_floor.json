@@ -66,7 +66,8 @@
     "tools/checker_reference_census.py",
     "tools/gate_reference_census.py",
     "tools/build_gate_crate.py",
-    "tests/test_selfhost_host_body.py"
+    "tests/test_selfhost_host_body.py",
+    "tests/test_revl_lsp_version_startup_4446.py"
   ],
   "reference": [
     "src/revl/lexer.py",

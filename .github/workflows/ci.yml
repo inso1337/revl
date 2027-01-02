@@ -2507,6 +2507,9 @@ jobs:
       # rides this job. The drift gate needs no toolchain and already runs in
       # the frontend job's plain `pytest tests/ -q`.
       - run: pytest tests/test_gate_crate_admit.py -q
+      # issue #4446: the revl-lsp --version startup gate builds the binary, so
+      # it needs cargo and rides this job too.
+      - run: pytest tests/test_revl_lsp_version_startup_4446.py -q
       # item 333 slice 2: the rust in-process gate harness
       # (bench/inprocess_gate_rust) builds a standalone consumer of the gate
       # crate and runs it, so it needs cargo and rides this job too. It has to
