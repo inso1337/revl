@@ -5561,10 +5561,8 @@ class _V3Emitter:
     def _expr(self, node: Any, scope: _Scope, where: str, expected: str | None = None) -> _E:
         if not isinstance(node, dict) or "kind" not in node:
             raise EmitError(f"{where}: malformed v3 expression {node!r}")
-        # Widening sites (docs/arithmetic.md): the frontend marks every
-        # implicit numeric conversion so each backend emits it at the same
-        # place. Int32 -> Int is a sign-extend; Int/Int32 -> Float is the
-        # binary64 conversion every tier performs (Int / Int is Float).
+        # Widening sites (docs/arithmetic.md): the frontend marks every implicit
+        # conversion so each backend emits it at the same place (Int/Int is Float).
         if node.get("widen") == "Int":
             inner = {k: v for k, v in node.items() if k != "widen"}
             operand = self._expr(inner, scope, where, "Int32")
@@ -5588,15 +5586,13 @@ class _V3Emitter:
             if isinstance(value, bool):
                 return _E("(i32.const 1)" if value else "(i32.const 0)", "Bool")
             if isinstance(value, int) and not isinstance(value, bool):
-                # an Int literal is a 64-bit *value*; only offsets and counts
-                # stay i32.const
+                # an Int literal is a 64-bit *value*; only offsets/counts stay i32.const
                 return _E(f"(i64.const {value})", "Int")
             if isinstance(value, str):
                 return _E(self._str_ptr(value), "Str")
             if isinstance(value, float):
-                # Float is a native f64 value (locals, fields, list elements,
-                # return values and the boundary all use it); a slot stores its
-                # bit pattern, see `_slot_value`.
+                # Float is a native f64 value everywhere (locals, fields, list
+                # elements, returns, the boundary); a slot stores its bit pattern.
                 return _E(f"(f64.const {_f64_literal(value)})", "Float")
             raise EmitError(f"{where}: literal {value!r} is not lowerable on this tier")
         if kind == "var":
@@ -5607,6 +5603,10 @@ class _V3Emitter:
             _ident(name, f"{where}: name")
             if name not in scope.slots:
                 raise EmitError(f"{where}: unbound name {name!r}")
+            if name not in scope.types:
+                raise EmitError(
+                    f"{where}: `{name}` is bound but typeless on this tier — reading an "
+                    f"effect bind is not lowerable here (issue #4661); hosted tiers emit it")
             return _E(scope.slots[name], scope.types[name])
         if kind == "bin":
             return self._bin_expr(node, scope, where)
