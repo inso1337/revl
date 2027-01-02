@@ -475,9 +475,9 @@ def _param_headers_refusal(tool: dict | None, arguments, headers) -> str | None:
             return f"Mcp-Param-{name} is not a valid header value"
         if isinstance(value, int) and not isinstance(value, bool):
             try:
-                if float(decoded) != float(value):
+                if int(decoded) != value:
                     return f"Mcp-Param-{name} does not match the body"
-            except ValueError:
+            except (ValueError, OverflowError):
                 return f"Mcp-Param-{name} does not match the body"
         elif decoded != expected:
             return f"Mcp-Param-{name} does not match the body"
