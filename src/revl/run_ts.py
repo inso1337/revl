@@ -144,6 +144,8 @@ def _spec(ir: dict, config: dict, files, module: str) -> dict:
         "module": module,
         "components": _load_order(ir),
         "config": config,
+        # issue #4017: where the config holds an `Int`, as exact decimal text.
+        "intConfig": _placement.int_config_text(ir, config),
         "provides": list({k for c in ir.get("components") or []
                           for k in (c.get("provides") or {})}),
         "proxies": {},

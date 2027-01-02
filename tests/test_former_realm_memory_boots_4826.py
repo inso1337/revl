@@ -200,7 +200,7 @@ def _boot_unload_load(tmp_path, path):
     unloaded = _call("revl_unload", {"force": True})
     assert unloaded.get("unloaded") is True, unloaded
     variant = tmp_path / "tenants_noapp.rvl"
-    variant.write_text(path.read_text().replace(APP, ""))
+    variant.write_text(path.read_text(encoding="utf-8").replace(APP, ""))
     reloaded = _call("revl_load", {"files": [str(variant)]})
     assert reloaded["ok"] is True, reloaded
     return variant

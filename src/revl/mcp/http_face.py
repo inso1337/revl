@@ -827,7 +827,7 @@ class HttpComposedServer:
                             f"missing request body for `{pname}`", code="request"))
                     try:
                         parsed_body = json.loads(body)
-                    except json.JSONDecodeError as exc:
+                    except (ValueError, RecursionError) as exc:
                         return HttpReply.json(_BAD_REQUEST, _err(
                             f"request body is not JSON ({exc})", code="request"))
                 err = _schema_error(parsed_body, entry.get("schema") or {})
@@ -1097,7 +1097,7 @@ def _decode_args(body: bytes, param_names: list[str]) -> tuple[list, str | None]
         return [], None
     try:
         parsed = json.loads(body)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         return [], f"request body is not JSON ({exc})"
     if isinstance(parsed, dict) and "args" in parsed:
         parsed = parsed["args"]

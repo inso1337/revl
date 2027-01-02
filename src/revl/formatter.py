@@ -64,6 +64,7 @@ from .errors import RevlError
 # `<` operators.  A table the lexer owns cannot drift from the lexer.
 
 _OPERATORS = _lexer.OPERATORS
+_OPERATORS_BY_FIRST = _lexer._OPERATORS_BY_FIRST
 _SINGLE_OPERATORS = set(_lexer.SINGLE_OPERATORS)
 _SYMBOLS = set(_lexer.SYMBOLS)
 
@@ -139,12 +140,11 @@ def _scan_one(source: str, filename: str, i: int, n: int, pieces: list) -> int:
                 j += 1
             pieces.append(_Piece(_COMMENT, source[i:j].rstrip()))
             i = j
-        elif any(source.startswith(op, i) for op in _OPERATORS):
-            for op in _OPERATORS:
-                if source.startswith(op, i):
-                    pieces.append(_Piece(_OP, op))
-                    i += len(op)
-                    break
+        elif c in _OPERATORS_BY_FIRST and (matched := next(
+                (op for op in _OPERATORS_BY_FIRST[c]
+                 if source.startswith(op, i)), None)) is not None:
+            pieces.append(_Piece(_OP, matched))
+            i += len(matched)
         elif c in _QUOTES:
             j = _scan_string(source, i, filename)
             pieces.append(_Piece(_VERBATIM, source[i:j]))

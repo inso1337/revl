@@ -25,7 +25,7 @@ class VersionError(ValueError):
     """A string that is not a semantic version."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class Version:
     major: int
     minor: int
@@ -83,6 +83,26 @@ class Version:
 
     def _triple(self) -> tuple[int, int, int]:
         return (self.major, self.minor, self.patch)
+
+    def __eq__(self, other: object) -> bool:
+        """Precedence-based equality, consistent with ``__lt__``.
+
+        Build metadata and the spelling of a numeric prerelease identifier do
+        not affect precedence (the semver spec ignores build metadata and
+        compares numeric identifiers numerically), so two versions that differ
+        only in those are equal. The dataclass default compared every field,
+        which disagreed with ``__lt__`` and broke antisymmetry: for
+        equal-precedence different-spelling versions both ``a > b`` and
+        ``b > a`` were true, so the update gate could be driven either way by
+        build-metadata spelling.
+        """
+        if not isinstance(other, Version):
+            return NotImplemented
+        return (self._triple() == other._triple()
+                and self._precedence() == other._precedence())
+
+    def __hash__(self) -> int:
+        return hash((self._triple(), self._precedence()))
 
     def __lt__(self, other: "Version") -> bool:
         if not isinstance(other, Version):  # pragma: no cover - defensive

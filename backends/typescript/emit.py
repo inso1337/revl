@@ -6352,6 +6352,17 @@ def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None,
             f"{_ident(p.get('name'), 'extern parameter name')}: {_ts_v3_type(p.get('type'))}"
             for p in ext.get("params") or []
         )
+        # issue #4016: the function holding the verbatim `@ts` body declares
+        # its parameters by their source spelling, so the body's `host` reads
+        # the argument, as on py (#3631) and go/java (#3620). The scaffolding
+        # ladder (`host` -> `host_`) stays on `params`, the wrappers' spelling:
+        # they hold no author text and read the runtime `host` themselves.
+        # The JS reserved-word rename still applies (a body cannot name one).
+        body_params = ", ".join(
+            f"{_mangle(_raw_ident(p.get('name'), 'extern parameter name'))}: "
+            f"{_ts_v3_type(p.get('type'))}"
+            for p in ext.get("params") or []
+        )
         returns = _ts_v3_type(ext.get("returns"))
         arg_list = ", ".join(
             _ident(p.get("name"), "extern parameter name")
@@ -6423,7 +6434,7 @@ def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None,
                 lines.append("}")
                 lines.append("")
             lines.append(
-                f"{export_kw}async function {impl}({params}): Promise<{returns}> {{")
+                f"{export_kw}async function {impl}({body_params}): Promise<{returns}> {{")
             for bind in _ts_secret_binds(ext):
                 lines.append("  " + bind)
             if config_bind:
@@ -6442,7 +6453,7 @@ def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None,
             lines.append(f"  return host.secretResult({impl}({arg_list}))")
             lines.append("}")
             lines.append("")
-        lines.append(f"{export_kw}function {impl}({params}): {returns} {{")
+        lines.append(f"{export_kw}function {impl}({body_params}): {returns} {{")
         for bind in _ts_secret_binds(ext):
             lines.append("  " + bind)
         if config_bind:
