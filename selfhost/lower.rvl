@@ -30879,8 +30879,20 @@ fn cir_method_stmts(ts: List[Token], lo: Int, hi: Int, cx: CCtx, sc: List[Bind],
     // the reads as a `rename` row: `let Some = step` binds `Some_` and the
     // call `Some(3)` on it reads the same id (issue #2490)
     let safe = safe_name(name, sc, hostSc)
+    // issue #2898: the reference's `_do_let` runs `_pin_empty_literal` on an
+    // annotated method-body binding, so an empty `[]` declared at `List[..]`
+    // and every `Map.empty()` carry the author's type as `expected`.
+    var declared = ""
+    if (atk(ts, lo + 2, ":")) {
+      let tr = type_at(ts, lo + 3)
+      declared = alias_subst(tr.ty, cx.al)
+    }
+    var vjs = ve.js
+    if (declared != "" && cir_pins_empty_literal(vjs, declared)) {
+      vjs = vjs.slice(0, vjs.length() - 1).concat(", \"expected\": ").concat(jstr(declared)).concat("}")
+    }
     let step = "{\"step\": \"let\", \"name\": ".concat(jstr(safe)).concat(", \"value\": ")
-      .concat(ve.js).concat(", \"mutable\": ").concat(mutable ? "true" : "false").concat("}")
+      .concat(vjs).concat(", \"mutable\": ").concat(mutable ? "true" : "false").concat("}")
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     // `var`-ness rides the SAME scope list under the reserved `mut <name>` key
     // the module-fn producer already uses, so the inverse-capture rule reads
@@ -34741,6 +34753,14 @@ fn apply_arg_markers(node: Str, expected: Str, actual: Str) -> Str {
 fn pins_empty_literal(node: Str, declared: Str) -> Bool {
   if (node.startsWith("{\"kind\":\"maplit\"")) { return true }
   return node == "{\"kind\":\"list\",\"items\":[]}" && declared.startsWith("List[")
+}
+
+// The same `_pin_empty_literal` decision over the COMPONENT dialect's spelling
+// (`": "` / `", "` separators), for an annotated provide-method `let`/`var`
+// (the reference's `_do_let`, issue #2898).
+fn cir_pins_empty_literal(node: Str, declared: Str) -> Bool {
+  if (node.startsWith("{\"kind\": \"maplit\"")) { return true }
+  return node == "{\"kind\": \"list\", \"items\": []}" && declared.startsWith("List[")
 }
 
 // `_pin_return_only_call` (issue #2545): an annotated `let`/`var` pins a call
