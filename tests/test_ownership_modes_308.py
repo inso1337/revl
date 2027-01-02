@@ -17,6 +17,7 @@ does NOT contain a genuine escape still admits.
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -25,6 +26,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from revl.compiler import compile_source  # noqa: E402
 from revl.errors import RevlError  # noqa: E402
+from revl.lower import _f9_reads_not_retains, _f9_walk  # noqa: E402
 
 # A nominal opaque handle `Sock`, its inverse `close_sock`, and the acquire.
 _BASE = (
@@ -358,9 +360,26 @@ def test_f9_instance_handle_returned_refused():
     assert "308" in msg and "F9" in msg
 
 
-def test_f9_instance_handle_stored_into_activation_state_refused():
-    msg = _refuse(_sup(
+def test_f9_instance_handle_stored_into_activation_state_admits():
+    """Issue #3974: storing a method-spawned handle into the component's OWN
+    activation state (the owner pool) is admitted — the frame-adopted safety
+    net lives exactly as long as that state, so the instance cannot outlive
+    its holder. This is what lets a provide method replace a held resource:
+    release the pooled handle early, spawn the replacement, park the new
+    handle in the pool."""
+    _admit(_sup(
         _SPAWN + '      effect cells.insert("k", w) undo cells.remove("k")\n'
+                 "      return 1\n",
+        activation="  let cells = effect Map.new() undo cells.drop()\n"))
+
+
+def test_f9_instance_handle_in_carrier_argument_refused():
+    """The owner-pool admission covers only the BARE handle as an argument of
+    a host method call on an activation-scope host local; a handle nested in
+    a carrier argument (`cells.insert("k", [w])`) still escapes and is
+    refused."""
+    msg = _refuse(_sup(
+        _SPAWN + '      effect cells.insert("k", [w]) undo cells.remove("k")\n'
                  "      return 1\n",
         activation="  let cells = effect Map.new() undo cells.drop()\n"))
     assert "request-scoped instance handle `w`" in msg
@@ -403,6 +422,50 @@ def test_f9_activation_scope_spawn_owner_pool_admits():
            "  let w = effect spawn Worker with { } undo w.dispose()\n"
            "  provide s { fn go() = w.task.run() }\n"
            "}\n")
+
+
+def _f9_pool_call() -> dict:
+    """The lowered shape of a host method call on a host local, as
+    `_lower_component_pure_expr_node` emits it (lower.py: `{"kind": "call",
+    "target": {"kind": "name", "id": <safe>}, "method": ..., "args": ...}`),
+    with a bare handle `w` as the second argument — the owner-pool store."""
+    return {"kind": "call", "target": {"kind": "name", "id": "cells"},
+            "method": "insert",
+            "args": [{"kind": "lit", "value": "k"}, {"kind": "name", "id": "w"}]}
+
+
+def test_f9_owner_pool_args_slot_requires_the_map_family():
+    """Hardening follow-up to #4325: the owner-pool `args` skip slot is added
+    only when the receiver's `host_locals` family is `Map`, not for any host
+    local. No compiling program reaches a non-Map store with a handle argument
+    today — `Map` is the only family whose verb args are never type-compared
+    (`_HOST_UNCOMPARED_ARG_FAMILIES`), so any other family's verb call refuses
+    the handle at the type/arity check before the F9 walk runs — so the guard
+    is pinned here at the lowerer level, on the syntactic case constructed
+    directly: one call node, three receiver families."""
+    call = _f9_pool_call()
+    assert _f9_reads_not_retains(
+        call, SimpleNamespace(host_locals={"cells": "Map"})) == {"target", "args"}
+    assert _f9_reads_not_retains(
+        call, SimpleNamespace(host_locals={"cells": "Subscription"})) == {"target"}
+    assert _f9_reads_not_retains(
+        call, SimpleNamespace(host_locals={})) == {"target"}
+
+
+def test_f9_owner_pool_store_on_a_non_map_family_is_refused():
+    """The walk-level consequence of the family guard: with the receiver
+    tagged a non-`Map` family the handle argument is no longer skipped, so the
+    walk refuses it like any other escape; with `Map` it is admitted (the
+    owner-pool store of issue #3974). Constructed at the lowerer level for the
+    same reason as the slot test above."""
+    call = _f9_pool_call()
+    _f9_walk(call, {"w"}, SimpleNamespace(host_locals={"cells": "Map"},
+                                          untrusted=False), "t.rvl", 1)
+    with pytest.raises(RevlError) as ei:
+        _f9_walk(call, {"w"},
+                 SimpleNamespace(host_locals={"cells": "Subscription"},
+                                 untrusted=False), "t.rvl", 1)
+    assert "request-scoped instance handle `w`" in str(ei.value)
 
 
 def test_f9_refusal_is_navigable_with_two_author_moves():

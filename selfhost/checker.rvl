@@ -49,8 +49,8 @@ use "../stdlib/list.rvl" { list_contains }
 // two copies of a value-flow relation are exactly the drift the module exists to
 // stop. `render_type` is part of every message this slice emits, so it is an
 // obligation and not a convenience.
-use "./types.rvl" { RecField, compatible, format_structural, join, parse_type,
-                    render_type, structural_parse }
+use "./types.rvl" { Parsed, RecField, compatible, format_structural, join,
+                    parse_type, render_type, structural_parse }
 
 // ---------------------------------------------------------------- env
 

@@ -108,7 +108,7 @@ A bad `profile`, `limit` or `cursor` is a `usage` refusal before the verb runs.
 `tools/profile_ab.py` replays the shape A/B corpus through both profiles and
 commits the per-answer received tokens to `bench/results/profile-ab.md`
 (reproduced by `tests/test_profile_ab.py`): across 216 answers on 136 briefs,
-the agent profile receives **29.6% fewer** tokens (median 779 to 444), is larger
+the agent profile receives **23.1% fewer** tokens (median 367 to 293), is larger
 on no answer and loses no fact the next loop step acts on. The profile adds no
 argument by default, so it leaves emitted tokens, and with them tokens-to-green
 (mean 149, median 130), unchanged. `tools/shape_ab.py` holds its replay at

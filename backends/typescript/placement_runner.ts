@@ -16,7 +16,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { Context } from 'cordis'
 
-import { argumentName, decodeAs, encodeAs, makeProxy, serve, signatureOf } from './bridge.ts'
+import { argumentName, decodeAs, encodeAs, makeProxy, parseWire, serve, signatureOf } from './bridge.ts'
 import { assertNoResidue, fiberStateName, plug, realmLabel, redactText, snapshotRuntime } from './runtime.ts'
 
 // The uncaught-failure funnel (issue #814, the ts half of the same rule the py
@@ -64,7 +64,22 @@ function fatal(reason: unknown): void {
 process.on('uncaughtException', fatal)
 process.on('unhandledRejection', fatal)
 
-const spec = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))
+// The spec carries the host's config values as JSON text, and plain
+// JSON.parse rounds an integer literal past 2^53 to a double — an `Int`
+// config field then boots with a different value than the py tier keeps
+// exact (the same loss issue #1566 closed on the seam wire). parseWire reads
+// the text keeping every integer literal exact — past 2^53 as a `bigint`,
+// which is what this tier's `Int` is — and reads the non-finite Float words
+// py's json.dumps writes, which JSON.parse refuses outright.
+function readSpec(specPath: string): any {
+  try {
+    return parseWire(fs.readFileSync(specPath, 'utf8'))
+  } catch {
+    fatal(`the spec file ${specPath} is not readable JSON`)
+  }
+}
+
+const spec = readSpec(process.argv[2])
 name = spec.name ?? 'proc'
 
 // issue #1621: the `--once` runner hands this process a per-run token as the
@@ -298,7 +313,18 @@ for (const [key, info] of Object.entries<any>(spec.proxies || {})) {
 // ts tier could not drive a faulting activation at all and the cross-tier
 // sweep skipped it.
 for (const cname of spec.components as string[]) {
+  // issue #4017: an `Int` is a `bigint` on this tier. parseWire reads the
+  // spec exact past 2^53 (#4337) but still reads a small integer as a
+  // `number`, where an in-body `Int` literal is a `bigint` — so the spec
+  // lists where each `Int` sits (field, then list indices and map/record
+  // keys) with its exact decimal text, and each is rebuilt by the declared
+  // type.
   const config = (spec.config || {})[cname]
+  for (const [path, text] of ((spec.intConfig || {})[cname] || []) as [(string | number)[], string][]) {
+    let at: any = config
+    for (const step of path.slice(0, -1)) at = at[step]
+    at[path[path.length - 1]] = BigInt(text)
+  }
   // issue #2252: a component the bundle does not export is a FATAL spec/build
   // mismatch, as in the rust (#2200) and go runners. `plug` on `undefined`
   // died on a TypeError that named nothing and left the components already

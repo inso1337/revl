@@ -16,6 +16,13 @@ backends/typescript/_gen/
 crates/*/target/
 examples/ecosystem-consumer-rs/target/
 examples/ecosystem-consumer-rs/Cargo.lock
+examples/wit/render-context/target/
+examples/wit/render-context/Cargo.lock
+
+# the shared cargo target dir for rust test documents: src/revl/test.py's
+# run_rust stages content-keyed crates under it so the cordis-rs dependency
+# graph is compiled once across documents (issue #4447)
+backends/rust/target/
 
 # the gate transpiled for JavaScript (tools/build_gate_js.py, roadmap item 335
 # slice 4). Not committed for the same reason the .wasm is not: the output is a

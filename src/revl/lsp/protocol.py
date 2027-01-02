@@ -69,7 +69,7 @@ def read_message(stream) -> dict | None:
         return None  # truncated at EOF
     try:
         return json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise MalformedFrame(f"body is not valid UTF-8 JSON: {exc}") from None
 
 

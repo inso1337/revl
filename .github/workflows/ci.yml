@@ -3023,6 +3023,7 @@ jobs:
           tests/test_fn_param_call_signature_2311.py
           tests/test_go_component_checked_arith_2259.py
           tests/test_go_component_int32_trap_2262.py
+          tests/test_go_format_dollar_escape_4349.py
           tests/test_go_lifecycle_residue_2505.py
           tests/test_host_map_journal_2009.py
           tests/test_char_class_record_target_go_java_3144.py
