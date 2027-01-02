@@ -3120,6 +3120,7 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
         # enclosing scope, and skipping it let every check above leak.
         # Parameters shadow into the unknown; free variables keep their types.
         refuse_self_declared_async(expr, filename)
+        refuse_duplicate_arrow_params(expr, filename)
         if getattr(expr, "param_types", None) is not None:
             # A checking position already resolved this node — a `let`, a
             # `return` or a call argument is checked and then *inferred*, the
@@ -3287,6 +3288,27 @@ def refuse_self_declared_async(expr, filename: str | None) -> None:
              "docs/design/async-function-values.md)",
         code="A1", category="async-propagation",
     )
+
+
+def refuse_duplicate_arrow_params(expr, filename: str | None) -> None:
+    """Issue #4674: an arrow may not declare the same parameter name twice.
+
+    The plain-fn path refuses a duplicate parameter ("duplicate parameter
+    `x` in fn f"); both arrow paths bound the name twice in silence, the
+    second binding shadowing the first, and the py emitter wrote both names
+    into a `lambda`, which Python refuses as a syntax error. Bare parameters
+    are not exempt: `(x, x) => x` is the same clash. Refused only in a
+    checking position (`filename` set), like the other arrow refusals; an
+    inference-only probe never raises."""
+    if not filename:
+        return
+    seen: set = set()
+    for name in expr.params:
+        if name in seen:
+            raise RevlError(
+                filename, getattr(expr, "line", 0) or 0,
+                f"duplicate parameter `{name}` in arrow function")
+        seen.add(name)
 
 
 def _resolve_arrow(expr, param_types: list, returns: str | None) -> str:
@@ -3688,6 +3710,7 @@ def _check_arrow(expr, expected: str, ehead, eargs, tenv: dict, types: dict,
     must still accept what this position will pass it (contravariance), so an
     annotation can only ever be wider than the expectation."""
     refuse_self_declared_async(expr, filename)
+    refuse_duplicate_arrow_params(expr, filename)
     if _is_wildcard(expected):
         infer_ast(expr, tenv, types, filename)
         return
