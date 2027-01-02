@@ -106,6 +106,10 @@
 
 ["function", "timer-emission-colouring-fallbacks-emission-is-async-returns", "emission_is_async", 3, 3]
 
+["reason", "ts-port-mangle-scaffold-fall-through", "issue #4016, the PR #4032 hold: `mangle_scaffold` is the reference `_mangle(name, EMITTER_RESERVED)` ladder (backends/typescript/emit.py) that an extern's wrappers declare their parameters through. Its escape branch IS covered (tests/fixtures/emit_ts_corpus/module_name_family.rvl's `scaffold_wrapper(host: Str)` and `scaffold_rung(host_: Str)` ladder `host` -> `host_` and `host_` -> `host__` through it), but the fall-through `return name` is reached only when the strip loop empties the root, i.e. only for a parameter named entirely of underscores. No corpus document declares one, and adding one would also drop `mangle`'s identical recorded fall-through below its budget (a measured fall fails this gate), so the count is recorded here with a hand-written budget of 1, the same shape `mangle`'s fall-through is recorded under ts-port-mangle-trailing-underscore."]
+
+["function", "ts-port-mangle-scaffold-fall-through", "mangle_scaffold", 1, 1]
+
 ["reason", "ts-port-mangle-trailing-underscore", "No ts corpus document names an identifier ending in `_`. So `mangle_js_global` never runs its step that strips trailing underscores to find a reserved or global root (`class__` to `class`), nor its fall-through return, and neither does `mangle`'s matching return. `underscore_tail` never counts an underscore, and `local_rung` (the module-scope escape rung) never raises its tail above zero."]
 
 ["function", "ts-port-mangle-trailing-underscore", "local_rung", 2, 2]
