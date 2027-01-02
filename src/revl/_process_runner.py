@@ -250,6 +250,11 @@ def _eval_probe(expr: str, namespace: dict, args_out: list | None = None,
             or call.keywords):
         raise ValueError("probe must be of the form key.method(arg, ...)")
     key, method = call.func.value.id, call.func.attr
+    if method.startswith("_"):
+        raise ValueError(
+            f"probe method {method!r} is refused: private and dunder names "
+            "are not dispatchable (issue #4486)"
+        )
     if key not in namespace:
         held = ", ".join(sorted(namespace)) or "none"
         raise ValueError(f"{key!r} is not a key this process holds (holds: {held})")
