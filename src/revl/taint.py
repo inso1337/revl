@@ -1892,7 +1892,8 @@ class _FlowChecker:
                  comp_config: dict | None = None,
                  component: str = "", action: str = "",
                  scope_env: dict | None = None,
-                 requires_map: dict | None = None) -> None:
+                 requires_map: dict | None = None,
+                 param_seeds: dict | None = None) -> None:
         self.model = model
         self.filename = filename
         self.line = line
@@ -1962,6 +1963,10 @@ class _FlowChecker:
         self.signatures = signatures or {}
         self.infer = infer
         self.qualname = qualname
+        # issue #4465: the origins this callable's DECLARED parameter
+        # qualifiers seeded, per parameter index — subtracted in infer-mode
+        # `endorse` so a kept origin is a body mint, not a param seed.
+        self.param_seeds = param_seeds or {}
         # whether a sink refusal actually raises. Off during the state fixpoint's
         # collection sweeps (Slice B3), where a body is re-walked only to discover
         # what taint it writes into component state — the refusal pass runs after.
@@ -2791,10 +2796,26 @@ class _FlowChecker:
                 return Taint(residual, value_taint.via) if residual else CLEAN
             for m in markers:
                 self.endorse_clears.setdefault(_param_index(m), set()).add(origin)
-            # keep the markers flowing (the parameter still reaches the return);
-            # drop the seeded concrete origins, whose precise per-origin
-            # contribution the call site reconstructs from the real argument.
-            return Taint(markers, value_taint.via)
+            # keep the markers flowing (the parameter still reaches the return),
+            # and keep every NON-endorsed concrete origin that the body itself
+            # minted. A body-minted origin (a source called inside the body) is
+            # NOT reconstructable at the call site from the real argument, so
+            # dropping it here vanished it from the signature's `mints` and let
+            # a mismatched endorse launder a body-minted Secret/Untrusted
+            # through the call boundary (issue #4465). The declared seeds of the
+            # parameters whose markers flow into this value are subtracted: those
+            # the call site reconstructs from the real argument, and keeping
+            # them would re-introduce a declared origin the argument never
+            # carried. The endorsed origin itself is excluded, mirroring the
+            # enforcing pass's origin-precise residual.
+            seeded: set = set()
+            for m in markers:
+                seeded |= set(self.param_seeds.get(_param_index(m), ()))
+            residual = frozenset(o for o in value_taint.origins
+                                 if _param_index(o) is None
+                                 and o != origin and o not in seeded)
+            kept = frozenset(markers) | residual
+            return Taint(kept, value_taint.via) if kept else CLEAN
         # the state-collection sweeps (Slice B3, enforce=False) re-walk method
         # bodies only to discover state writes and carry no declared-endorse slot;
         # the undeclared-endorse refusal belongs to the enforcing pass alone.
@@ -4416,6 +4437,7 @@ def _infer_signatures(fns, components, model: TaintModel, filename: str,
             # A config pseudo-callable's "parameters" are read as `config.<f>`,
             # not as names, so the markers are seeded into `config_env`.
             seed_target: dict = {}
+            seeded = _declared_param_origins(model, key)
             checker = _FlowChecker(model, source, line, signatures=signatures,
                                    infer=True, qualname=qual,
                                    known_callables=known, any_sink=any_sink,
@@ -4423,9 +4445,9 @@ def _infer_signatures(fns, components, model: TaintModel, filename: str,
                                    comp_config=comp_config,
                                    scope_env=scope_env,
                                    config_env=(seed_target if config_fields
-                                               else None))
+                                               else None),
+                                   param_seeds=seeded)
             env: dict = {}
-            seeded = _declared_param_origins(model, key)
             for i, pname in enumerate(params):
                 origins = {_param_marker(i)} | set(seeded.get(i, ()))
                 (seed_target if config_fields else env)[pname] = Taint(
