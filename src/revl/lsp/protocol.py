@@ -21,6 +21,16 @@ import json
 _HEADER_SEP = b"\r\n"
 _CONTENT_LENGTH = b"Content-Length:"
 
+#: Cap on one frame's declared Content-Length (issue #4489, P6-1). The HTTP
+#: face caps at 1 MiB and the MCP HTTP transport at 4 MiB; LSP frames carry
+#: full document text for didOpen/didChange, so the cap is larger — but a
+#: peer-declared length is never trusted without bound.
+MAX_FRAME = 16 * 1024 * 1024
+
+#: Cap on one header line. An uncapped readline() lets one header line
+#: allocate without bound (issue #4489, P6-1).
+MAX_HEADER = 64 * 1024
+
 
 class MalformedFrame(Exception):
     """A frame arrived but could not be decoded into a message.
@@ -46,9 +56,12 @@ def read_message(stream) -> dict | None:
     """
     length: int | None = None
     while True:
-        line = stream.readline()
+        line = stream.readline(MAX_HEADER + 1)
         if not line:
             return None  # EOF, mid-headers or between frames
+        if len(line) > MAX_HEADER and not line.endswith(b"\n"):
+            raise MalformedFrame(
+                f"header line exceeds {MAX_HEADER} bytes")
         if line in (_HEADER_SEP, b"\n"):
             break  # end of headers
         if line.lower().startswith(_CONTENT_LENGTH.lower()):
@@ -64,6 +77,9 @@ def read_message(stream) -> dict | None:
         # `stream.read(-1)` would swallow the rest of the stream and then try
         # to parse it as one body.
         raise MalformedFrame(f"Content-Length is negative: {length}")
+    if length > MAX_FRAME:
+        raise MalformedFrame(
+            f"Content-Length {length} exceeds the {MAX_FRAME}-byte frame cap")
     body = stream.read(length)
     if body is None or len(body) < length:
         return None  # truncated at EOF
