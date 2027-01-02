@@ -71,7 +71,10 @@ sections are ported since item 391. Realm placements (``isolate``/``intercept``/
 are ported since item 391's placement slice. Method-body ``let-effect`` is emitted (the
 ``_revl_frame.acquire`` form) but NOT cross-checked this slice: the surface admits
 ``spawn`` or result-declared host acquisitions there, whose ``cexpr`` lands in
-slice 5; it rejects bound witnessed acquisitions. ``let_pattern``
+slice 5, and since issue #3838 a witnessed extern call bound to a name
+(``let r = effect write(name, text)``), which renders through the method-time
+transactional seam; a site ``undo`` on that bound form is still refused.
+``let_pattern``
 (destructuring) is still unimplemented here but is no longer a *permanent*
 exclusion: item 179 made the reference's destructure temp deterministic (a
 per-``_Lines`` counter, not ``id(node)``), so a future slice can port it.
@@ -812,10 +815,14 @@ def test_witnessed_effects_register_each_success_once(emitted, monkeypatch):
 @pytest.mark.parametrize("body, message", [
     ('component C { if (true) { effect stash("x") } }',
      "only `fail` .* may appear in a component guard"),
+    # issue #3838: a witnessed extern call bound in a provide-method body is
+    # admitted now and the py tier renders it, so the witnessed-call boundary
+    # that still refuses there is a site `undo` on the bound form, which the
+    # reference refuses before the emitter ever sees the step.
     ('service S { emission fn save() }\n'
      'component C provides s: S { provide s { fn save() {'
-     ' let saved = effect stash("x") } } }',
-     "only `spawn`"),
+     ' let saved = effect stash("x") undo unstash(result) } } }',
+     "cannot declare a site `undo`"),
 ])
 def test_witnessed_source_boundaries_are_frontend_rejections(tmp_path, body, message):
     from revl.lower import RevlError
