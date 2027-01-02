@@ -188,7 +188,7 @@ the drift gate.
 
 * Reference keywords the self-host does not lex: (none at this generation)
 * Reference stdlib builtins the self-host does not lower as builtins:
-  `.cancel()`, `.done()`, `.result()`
+  `.abs()`, `.cancel()`, `.ceil()`, `.done()`, `.floor()`, `.floor_to_int()`, `.max()`, `.min()`, `.result()`, `.round()`, `.round_to_int()`, `.sqrt()`, `.to_float()`, `.trunc()`, `.trunc_to_int()`
 
 ## The manifest arm (issue #346)
 

@@ -3995,6 +3995,34 @@ def _ts_builtin(method, target: str, args: list, arg_nodes: list, ctx: "_Ctx",
     # zero divisor throws instead of yielding Infinity/NaN. Returning Infinity
     # where the checker declared `Int` is the same class of unsoundness the
     # `===`-for-equality bug was.
+    # The specified Float math surface (docs/arithmetic.md, "Float math").
+    # Float is a JS number. `Math.sqrt/abs/floor/ceil/trunc` already answer
+    # the IEEE value (NaN through, a negative sqrt NaN, a zero keeps its sign),
+    # and `Math.min/max` answer NaN for a NaN operand and order -0 below +0,
+    # which is the specified rule. `Math.round` rounds a half UP, not away from
+    # zero, so `round` is built. Float -> Int goes through BigInt after a
+    # finiteness and range check that throws the one cross-tier reason.
+    if method in ("sqrt", "abs", "floor", "ceil", "trunc"):
+        return f"Math.{method}({target})"
+    if method in ("min", "max"):
+        return f"Math.{method}({target}, {args[0]})"
+    if method == "round":
+        return ("((x: number): number => { const t = Math.trunc(x); "
+                "return Math.abs(x - t) >= 0.5 ? t + Math.sign(x) : t })"
+                f"({target})")
+    if method in ("floor_to_int", "trunc_to_int", "round_to_int"):
+        whole = {"floor_to_int": "Math.floor(x)",
+                 "trunc_to_int": "Math.trunc(x)",
+                 "round_to_int": ("(Math.abs(x - Math.trunc(x)) >= 0.5 ? "
+                                  "Math.trunc(x) + Math.sign(x) : "
+                                  "Math.trunc(x))")}[method]
+        return ("((x: number): bigint => { "
+                f"const v = Number.isFinite(x) ? {whole} : NaN; "
+                "if (!(v >= -9223372036854775808 && v < 9223372036854775808)) "
+                "throw new Error('revl: Float to Int out of range'); "
+                f"return BigInt(v) }})({target})")
+    if method == "to_float":
+        return f"Number({target})"
     if method in _TS_INT_ARITH:
         return f"{_TS_INT_ARITH[method]}({target}, {args[0]})"
     if method in _TS_CHECKED_DIV:

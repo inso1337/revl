@@ -1987,6 +1987,27 @@ _BUILTIN_SIG = {
         "Int": ("Int", [], "Str"),
         "Float": ("Float", [], "Str"),
     },
+    # The specified Float math surface (docs/arithmetic.md, "Float math"):
+    # one meaning on every tier instead of a host extern per tier. Float ->
+    # Float operations follow IEEE 754 (NaN in, NaN out); `round` rounds a
+    # half away from zero, and `min`/`max` answer NaN when either operand is
+    # NaN, so no tier inherits its host's convention.
+    "sqrt": ("Float", [], "Float"),
+    "abs": ("Float", [], "Float"),
+    "floor": ("Float", [], "Float"),
+    "ceil": ("Float", [], "Float"),
+    "round": ("Float", [], "Float"),
+    "trunc": ("Float", [], "Float"),
+    "min": ("Float", ["Float"], "Float"),
+    "max": ("Float", ["Float"], "Float"),
+    # Float -> Int, named for the rounding each applies (in the style of
+    # `div_floor` / `div_trunc`). NaN, an infinity and a result outside the
+    # Int range fault with `revl: Float to Int out of range` on every tier.
+    "floor_to_int": ("Float", [], "Int"),
+    "trunc_to_int": ("Float", [], "Int"),
+    "round_to_int": ("Float", [], "Int"),
+    # Int -> Float, the explicit spelling of the widening `n * 1.0` performed.
+    "to_float": ("Int", [], "Float"),
 }
 
 #: Builtins whose last `_BUILTIN_SIG` parameter may be left out, mapped to the
@@ -2240,7 +2261,8 @@ def builtin_check(method: str, target_type: str | None, arg_types: list,
             raise RevlError(filename, line,
                             f"builtin `{method}` needs a Str/Bytes/List receiver, got `{render_type(target_type)}`",
                             hint=hint, fix=fix)
-        if family in ("List", "Str", "Bytes", "Int", "Int32", "Map", "Value", "Task") \
+        if family in ("List", "Str", "Bytes", "Int", "Int32", "Float", "Map",
+                      "Value", "Task") \
                 and thead != family:
             raise RevlError(filename, line,
                             f"builtin `{method}` needs a {family} receiver, got `{render_type(target_type)}`")
