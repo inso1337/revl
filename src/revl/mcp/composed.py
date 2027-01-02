@@ -163,7 +163,9 @@ class ComposedServer:
                 return _error(request_id, -32602, f"unknown tool: {name}")
             payload = self._call_tool(name, params.get("arguments") or {})
             result = {
-                "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+                # issue #2847: compact like the stdio answer
+                "content": [{"type": "text", "text": json.dumps(
+                    payload, separators=(",", ":"))}],
                 "isError": not payload.get("ok", False),
                 "structuredContent": payload,
             }

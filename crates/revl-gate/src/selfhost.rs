@@ -40225,6 +40225,22 @@ fn render_record(node: Value, ctx_: RsCtx) -> String {
     return format!("{} {{ {} }}", tn, body.revl_join(", "));
 }
 
+fn render_record_update(node: Value, ctx_: RsCtx) -> String {
+    let bnode = value_field(node.clone(), String::from("base"));
+    let raw = map_get(ctx_.vt.clone(), ref_name(bnode.clone()));
+    if ((raw == "") || (map_get(ctx_.tn.clone(), raw.clone()) == "")) {
+        return format!("<<UNSUPPORTED-record_update>>");
+    }
+    let base = by_value_arg(bnode.clone(), render_expr(bnode.clone(), ctx_.clone()), ctx_.clone());
+    let mut body: Vec<String> = vec![];
+    for u in value_list(value_field(node.clone(), String::from("updates"))) {
+        let k = value_str(value_at(u.clone(), 0i64));
+        let vnode = value_at(u.clone(), 1i64);
+        body.push(format!("{}: {}", rs_mangle(k.clone()), by_value_arg(vnode.clone(), render_expr(vnode.clone(), ctx_.clone()), ctx_.clone())));
+    }
+    return format!("{{ let _r = {}; {} {{ {}, .._r }} }}", base, type_ident(raw), body.revl_join(", "));
+}
+
 pub fn render_match(node: Value, ctx_: RsCtx) -> String {
     let snode = value_field(node.clone(), String::from("scrutinee"));
     let scrut = by_value_reuse(snode.clone(), render_expr(snode.clone(), ctx_.clone()), ctx_.clone());
@@ -40357,6 +40373,9 @@ pub fn render_inner(node: Value, ctx_: RsCtx) -> String {
     }
     if (kind == "record") {
         return render_record(node, ctx_);
+    }
+    if (kind == "record_update") {
+        return render_record_update(node, ctx_);
     }
     if (kind == "match") {
         return render_match(node, ctx_);
@@ -44597,6 +44616,9 @@ fn p_postfix(ts: &[Token], i: i64, d: i64) -> PR {
                 }
                 let nm2 = tk(ts, (acc.i).checked_add(1i64).expect("revl: Int overflow")).text;
                 if at(ts, (acc.i).checked_add(2i64).expect("revl: Int overflow"), "(") {
+                    if (tk(ts, (acc.i).checked_add(2i64).expect("revl: Int overflow")).line > tk(ts, (acc.i).checked_add(1i64).expect("revl: Int overflow")).line) {
+                        return bad(String::from("a ( at the start of a line is not a call on the previous line's value"));
+                    }
                     let s = p_seq(ts, (acc.i).checked_add(3i64).expect("revl: Int overflow"), ")", (d).checked_add(1i64).expect("revl: Int overflow"));
                     if (!s.ok) {
                         return bad(s.msg.clone());
@@ -44610,6 +44632,9 @@ fn p_postfix(ts: &[Token], i: i64, d: i64) -> PR {
                 if at(ts, acc.i, "(") {
                     if optional {
                         return bad(String::from("call after ?."));
+                    }
+                    if (tk(ts, acc.i).line > tk(ts, (acc.i).checked_sub(1i64).expect("revl: Int overflow")).line) {
+                        return bad(String::from("a ( at the start of a line is not a call on the previous line's value"));
                     }
                     let s2 = p_seq(ts, (acc.i).checked_add(1i64).expect("revl: Int overflow"), ")", (d).checked_add(1i64).expect("revl: Int overflow"));
                     if (!s2.ok) {

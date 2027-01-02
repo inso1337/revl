@@ -137,6 +137,34 @@
 // tree and proves the audit name and the runtime refusal, and it also pins the
 // unchecked user-body case, so the limit is visible rather than claimed away.
 //
+// ------------------------------------- the loopback allowance: plain http to a LITERAL loopback host
+// A local service often speaks plain http with a bearer token, because on
+// loopback there is no certificate to present. The module allows exactly
+// that, and nothing wider. The allowance is a flag on the wire record
+// (`NetCall.loopback_http`), set by the `*_loopback` surface below through the
+// SAME `host_request` crossing, so the audit classification is unchanged:
+// `revl audit` still prints `net(host=host)`, and the declared destination is
+// still enforced before a socket opens.
+//
+// The engine accepts `http://` only when BOTH hold:
+//   * the call's `loopback_http` flag is true, and
+//   * the URL's host is a literal loopback address: 127.0.0.0/8 or ::1, judged
+//     by the host's own text, never by a DNS lookup.
+// Any name that would need a lookup, including `localhost`, is refused with
+// `insecure_scheme` before a socket opens, as are `http://` to any
+// non-loopback address (`http://10.0.0.1`, `http://example.com`) and every
+// `http://` call that does not set the flag. Redirects are never followed, so
+// a 3xx whose `Location` names a non-loopback host is returned as data and
+// never crossed to. Everything else (the timeout, the body bound, errors as
+// data, the redaction) is unchanged. The streamed variant carries no such
+// flag and stays HTTPS-only.
+//
+//     let answer = get_loopback(
+//       "127.0.0.1",
+//       "http://127.0.0.1:8080/v1/status",
+//       [{ name: "Authorization", value: "Bearer " + token }],
+//       opts)
+//
 // ------------------------------------------------ py tier: the reference
 //   * py  - `http.client.HTTPSConnection` with the stdlib `ssl` context, and
 //           `urllib.parse` for URL splitting and form encoding. Zero required
@@ -154,9 +182,13 @@
 //     the caller reads `status` and the `Location` header and decides. There is
 //     no redirect allowlist: a client that follows redirects after an approval
 //     has crossed to a host the approval did not name, so this primitive never
-//     does it implicitly.
+//     does it implicitly. That holds for the loopback allowance too: a 3xx from
+//     a loopback http reply is returned as data, never followed, so a redirect
+//     to a non-loopback host is never crossed to.
 //   * It does not retry, back off, pool connections or de-duplicate requests.
-//   * It does not speak plain http. `http://` is refused before a socket opens.
+//   * It does not speak plain http, except for one narrow allowance (see
+//     "the loopback allowance" below). `http://` is refused before a socket
+//     opens.
 //   * It refuses a URL that carries userinfo (a credential in the authority
 //     is never sent). It cannot distinguish a secret from ordinary data in a
 //     query string, so callers must not put secrets there; error text never
@@ -275,6 +307,10 @@ pub type NetError = { code: Str, message: Str }
 // "application/json" labels `body` as JSON, "application/x-www-form-urlencoded"
 // encodes `form` and ignores `body`. The URL's host is NOT part of this record:
 // it is the extern's `host` argument, the capability destination.
+// `loopback_http` is the narrow plain-http allowance: when true, the engine
+// accepts `http://` only if the URL's host is a literal loopback address
+// (127.0.0.0/8 or ::1); every other `http://` call is refused before a socket
+// opens. The `call_*` builders set it false; `allow_loopback_http` sets it.
 pub type NetCall = {
   method: Str,
   url: Str,
@@ -285,6 +321,7 @@ pub type NetCall = {
   timeout_ms: Int,
   max_bytes: Int,
   ca_file: Opt[Str],
+  loopback_http: Bool,
 }
 
 // One reply as the host body sees it. Exactly one of `ok` and the error fields
@@ -430,6 +467,7 @@ pub fn call_get(url: Str, headers: List[Header], opts: NetOptions) -> NetCall {
     timeout_ms: opts.timeout_ms,
     max_bytes: opts.max_bytes,
     ca_file: opts.ca_file,
+    loopback_http: false,
   }
 }
 
@@ -448,6 +486,7 @@ pub fn call_post_json(url: Str, body_json: Str, headers: List[Header],
     timeout_ms: opts.timeout_ms,
     max_bytes: opts.max_bytes,
     ca_file: opts.ca_file,
+    loopback_http: false,
   }
 }
 
@@ -467,6 +506,26 @@ pub fn call_post_form(url: Str, fields: List[NetField], headers: List[Header],
     timeout_ms: opts.timeout_ms,
     max_bytes: opts.max_bytes,
     ca_file: opts.ca_file,
+    loopback_http: false,
+  }
+}
+
+// The same call with the narrow loopback allowance set: the engine accepts
+// `http://` for it only when the URL's host is a literal loopback address
+// (127.0.0.0/8 or ::1); any name that needs a lookup, including `localhost`,
+// is refused before a socket opens. See "the loopback allowance" in the header.
+pub fn allow_loopback_http(call: NetCall) -> NetCall {
+  return {
+    method: call.method,
+    url: call.url,
+    headers: call.headers,
+    body: call.body,
+    content_type: call.content_type,
+    form: call.form,
+    timeout_ms: call.timeout_ms,
+    max_bytes: call.max_bytes,
+    ca_file: call.ca_file,
+    loopback_http: true,
   }
 }
 
@@ -502,6 +561,43 @@ pub fn post_form(host: Str, url: Str, fields: List[NetField],
                  headers: List[Header], opts: NetOptions)
     -> Result[NetResponse, NetError] {
   return reply_to_result(host_request(host, call_post_form(url, fields, headers, opts)))
+}
+
+// ---------------------------------------------------------------- the loopback surface
+//
+// The same three calls with the loopback allowance set. Each goes through the
+// SAME `host_request` crossing, so the audit classification and the declared
+// destination are unchanged. `http://` is accepted only when the URL's host is
+// a literal loopback address (127.0.0.0/8 or ::1); `http://localhost` and any
+// other name or non-loopback host are refused before a socket opens, and a
+// redirect is returned as data, never followed.
+
+// GET `url` from `host` over plain http, allowed only for a literal loopback
+// host. A local service's status endpoint, guarded by a header token.
+pub fn get_loopback(host: Str, url: Str, headers: List[Header], opts: NetOptions)
+    -> Result[NetResponse, NetError] {
+  return reply_to_result(
+    host_request(host, allow_loopback_http(call_get(url, headers, opts))))
+}
+
+// POST `body_json` to `url` on `host` as `application/json`, allowed over
+// plain http only for a literal loopback host.
+pub fn post_json_loopback(host: Str, url: Str, body_json: Str,
+                          headers: List[Header], opts: NetOptions)
+    -> Result[NetResponse, NetError] {
+  return reply_to_result(
+    host_request(host,
+                 allow_loopback_http(call_post_json(url, body_json, headers, opts))))
+}
+
+// POST `fields` to `url` on `host` as `application/x-www-form-urlencoded`,
+// allowed over plain http only for a literal loopback host.
+pub fn post_form_loopback(host: Str, url: Str, fields: List[NetField],
+                          headers: List[Header], opts: NetOptions)
+    -> Result[NetResponse, NetError] {
+  return reply_to_result(
+    host_request(host,
+                 allow_loopback_http(call_post_form(url, fields, headers, opts))))
 }
 
 // ---------------------------------------------------------------- the streamed surface

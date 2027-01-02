@@ -74,6 +74,30 @@ def test_the_ledger_covers_every_self_host_file_and_tier(ledger):
         assert set(ledger["cells"][name]) == set(ledger["tiers"]), name
 
 
+# ------------------------------------------------------------- the cell's size
+
+def test_an_ok_cell_records_the_size_of_the_emitted_text(tmp_path, monkeypatch):
+    """wasm returns a file map, so its cell sums the files (issue #4150)."""
+    import conformance
+    from revl import compile_files
+
+    source = tmp_path / "small.rvl"
+    source.write_text("fn double(x: Int) -> Int { return x + x }\n",
+                      encoding="utf-8")
+    monkeypatch.setattr(sm, "sources", lambda root=None: [source])
+
+    row = sm.measure()["cells"]["small.rvl"]
+
+    def emitted(tier):
+        return conformance.emitter(tier).emit(compile_files([str(source)]))
+
+    assert row["wasm"] == {
+        "kind": sm.OK,
+        "bytes": sum(len(text) for text in emitted("wasm").values()),
+    }
+    assert row["python"] == {"kind": sm.OK, "bytes": len(emitted("python"))}
+
+
 # ------------------------------------------------------------ the moved digest
 
 def _tree(root: Path) -> dict[str, Path]:

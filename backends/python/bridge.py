@@ -54,8 +54,11 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import inspect
 import json
+import math
+import re
 import socket
 import ssl
 import sys as _sys
@@ -272,24 +275,27 @@ class SeamMarshalError(TypeError):
 
 
 class SeamTagError(SeamMarshalError):
-    """A `$kind` on the wire did not name an emitted ADT / `Result` case class.
+    """A `$kind` on the wire names no declared case, or its `$value` does not
+    fit the case it names.
 
-    The decode-side mirror of `SeamMarshalError`'s rule: the tagged half of the
-    wire vocabulary is exactly the declared cases, so a tag is resolved against
-    that set and nothing else. Refusing here is what keeps an untrusted string
-    from naming an arbitrary attribute of the emitted module — every program fn
-    is a module-level `def`, so a bare `getattr(module, kind)` CALLED it, and on
-    the argument path that ran before the seam's export allow-list was
-    consulted. Subclasses `SeamMarshalError` so the provider's dispatch loop
-    marshals it back as an error reply exactly as it does a marshal refusal.
-    """
+    The decode-side mirror of `SeamMarshalError`: a tag is resolved against the
+    emitted case classes and nothing else, so it cannot name any other attribute
+    of the module. The text names the expected cases and the place (a parameter
+    or the reply, then the declared names on the way), and nothing received."""
 
-    def __init__(self, kind) -> None:
-        self.kind = kind
-        TypeError.__init__(
-            self,
-            f"{kind!r} is not a case class of the emitted module: a tagged "
-            "value may only name a declared ADT/Result case")
+    def __init__(self, cases=()) -> None:
+        listed = ", ".join(c["name"] + (f"({c['payload']})" if c.get("payload") else "")
+                           for c in cases)
+        self.expected = f"one of {listed}" if cases else "a declared ADT/Result case"
+        self.path: list[str] = []  # innermost first, as the decoders add to it
+        TypeError.__init__(self)
+
+    def __str__(self) -> str:
+        return ": ".join([*reversed(self.path), f"expected {self.expected}"])
+
+    def at(self, place: str) -> "SeamTagError":
+        self.path.append(place)
+        return self
 
 
 def _is_emitted_case(value) -> bool:
@@ -371,20 +377,25 @@ def _is_case_class(obj) -> bool:
     return slots <= {"value"}
 
 
-def _decode_value(value, module):
-    """Inverse of `_encode_value`: rebuild native ADT / Result case instances
-    from `{"$kind", "$value"}` using `module`'s case classes; records stay
-    dicts. With no module a tagged value passes through as a plain dict (the
-    caller does not cross ADTs).
+#: What `_parse_wire` reads the number `-0` as: 0, and -0.0 where a Float is
+#: declared (go writes a negative zero without a point).
+_MINUS_ZERO = float("-0.0")
+_BARE_MINUS_ZERO = re.compile(rb"-0(?![0-9.eE])")
 
-    A `$kind` that does not name an emitted case class is REFUSED fail-closed,
-    the mirror of the encoder's rule: the tagged half of the wire vocabulary is
-    exactly the declared cases. Resolving the tag with a bare
-    `getattr(module, kind)` let an untrusted string name ANY attribute of the
-    emitted program and CALL it — every program fn is a module-level `def`, so
-    `{"$kind": "<fn name>", "$value": <arg>}` invoked that fn, and in `_invoke`
-    that happened before the seam's export allow-list was consulted, reaching
-    fns the seam never exported."""
+
+def _parse_wire(line: bytes):
+    """A wire line as JSON values. The hook costs a call for each whole number,
+    so it is set only for a line that may hold a `-0`."""
+    if b"-0" not in line or _BARE_MINUS_ZERO.search(line) is None:
+        return json.loads(line)
+    return json.loads(line, parse_int=lambda text: _MINUS_ZERO if text == "-0" else int(text))
+
+
+def _decode_value(value, module):
+    """Inverse of `_encode_value` where no type is declared: a `$kind` object
+    becomes an instance of the case class of `module` it names, or is refused
+    (`SeamTagError`), and everything else stays as parsed. With no module a
+    tagged value passes through as a plain dict (the caller crosses no ADTs)."""
     if isinstance(value, list):
         return [_decode_value(item, module) for item in value]
     if isinstance(value, dict):
@@ -392,10 +403,156 @@ def _decode_value(value, module):
             kind = value["$kind"]
             case = getattr(module, kind, None) if isinstance(kind, str) else None
             if not _is_case_class(case):
-                raise SeamTagError(kind)
-            return case(_decode_value(value["$value"], module)) if "$value" in value else case()
+                raise SeamTagError
+            if "$value" not in value:
+                return _make_case(case)
+            return _make_case(case, _decode_value(value["$value"], module))
         return {key: _decode_value(item, module) for key, item in value.items()}
-    return value
+    return 0 if value is _MINUS_ZERO else value
+
+
+def _make_case(case, *payload):
+    try:
+        return case(*payload)
+    except TypeError:  # a payload for a nullary case, or none for another
+        raise SeamTagError from None
+
+
+_split_type = functools.lru_cache(maxsize=4096)(confidential._type_split)
+#: These leave the wire form of their first argument as it is (null is `None`).
+_TRANSPARENT = frozenset({"Opt", "Untrusted", "Trusted", "Secret", "Retained"})
+_INTS = {"Int": range(-2 ** 63, 2 ** 63), "Int32": range(-2 ** 31, 2 ** 31)}
+#: A value of this class is already what the type reads: the loops skip the call.
+_EXACT = {"Str": str, "Bool": bool, "Int": int, "Int32": int, "Float": float}
+_NO_ENV: dict = {}
+_FLOAT_KEY = re.compile(r"-?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?|Infinity)|NaN")
+
+
+def _key_type(declared: str, types: dict, env: dict) -> str:
+    """The scalar type a `Map`'s keys are read by; `Str` where they stay text."""
+    head, args = _split_type(declared)
+    while head not in types and (head in env or args and head in _TRANSPARENT):
+        declared, env = (args[0], env) if args else env[head]
+        head, args = _split_type(declared)
+    return head if head in ("Int", "Int32", "Float", "Bool") and head not in types else "Str"
+
+
+def _map_key(text: str, head: str):
+    """A `Map` key, which is text on the wire, as its declared type. A text that
+    does not spell a value of that type stays text."""
+    if head == "Bool":
+        return {"true": True, "false": False}.get(text, text)
+    if head == "Float":
+        return float(text) if _FLOAT_KEY.fullmatch(text) else text
+    try:
+        number = int(text)
+        return number if str(number) == text and number in _INTS[head] else text
+    except ValueError:
+        return text
+
+
+def decode_as(value, declared: str | None, types: dict, module, env: dict = _NO_ENV):
+    """A parsed wire value as the `declared` type reads it, at any depth
+    (issues #4237, #4238): a `Float` without a point is a float, a whole number
+    declared `Int` or `Int32` is an int, and `Map` keys are read by the key type.
+    `types` is the document's type table (`ir["types"]`).
+
+    This converts, it does not check: a value that does not fit, like one with no
+    declared type, decodes as `_decode_value` decodes it. `env` binds the type
+    parameters in scope to `(type, env)` pairs. Types are never substituted into
+    one another, so a recursive generic costs no more than the value holds."""
+    cls = value.__class__
+    if cls is str or cls is bool or value is None:
+        return value
+    if declared is None:
+        return _decode_value(value, module)
+    tagged = cls is dict and "$kind" in value and module is not None
+    listed: list = []  # (declared cases, env), of every type a tag may be of
+    while True:
+        head, args = _split_type(declared)
+        if not args and head in env:
+            declared, env = env[head]
+            continue
+        # The document's own type comes first, also under a built-in's name. The
+        # compiler takes a value of either there, so what is not its own goes on.
+        own = types.get(head) if cls is dict else None
+        if own:
+            params = own.get("params")
+            inner = {param: env.get(arg) or (arg, env)
+                     for param, arg in zip(params, args)} if params else _NO_ENV
+            if tagged:
+                listed.append((own.get("cases") or (), inner))
+            elif own.get("kind") == "record":
+                fields, out, name = own.get("fields") or {}, {}, ""
+                try:
+                    for name, item in value.items():
+                        field = fields.get(name)
+                        out[name] = (
+                            item if item.__class__ is _EXACT.get(inner.get(field, (field,))[0])
+                            else decode_as(item, field, types, module, inner))
+                except SeamTagError as err:
+                    raise err.at(name if name in fields else "an undeclared field")
+                return out
+        if not args or head not in _TRANSPARENT:
+            break
+        declared = args[0]
+
+    if cls is int and head == "Float":
+        try:
+            return float(value)
+        except OverflowError:
+            return math.inf if value > 0 else -math.inf
+    if cls is float and head == "Float":
+        return value
+    if cls is float and head in _INTS and value.is_integer() and int(value) in _INTS[head]:
+        return int(value)
+    if cls is list and head == "List" and args:
+        exact = _EXACT.get(env.get(args[0], args)[0])
+        try:
+            return [item if item.__class__ is exact else
+                    decode_as(item, args[0], types, module, env) for item in value]
+        except SeamTagError as err:
+            raise err.at("a list item")
+    if cls is dict and head == "Map" and len(args) == 2:
+        key_type, exact = _key_type(args[0], types, env), _EXACT.get(env.get(args[1], args[1:])[0])
+        try:
+            return {key if key_type == "Str" else _map_key(key, key_type):
+                    item if item.__class__ is exact else
+                    decode_as(item, args[1], types, module, env) for key, item in value.items()}
+        except SeamTagError as err:
+            raise err.at("a map value")
+    if tagged and head == "Result" and len(args) == 2:
+        listed.append(([{"name": "Ok", "payload": args[0]}, {"name": "Err", "payload": args[1]}], env))
+    if not listed:
+        return _decode_value(value, module)
+    kind, payload = value["$kind"], []
+    arm = next(((c.get("payload"), scope) for some, scope in listed for c in some
+                if c["name"] == kind), None)
+    case = getattr(module, kind, None) if arm else None
+    if arm and "$value" in value and _is_case_class(case):
+        try:
+            payload = [decode_as(value["$value"], arm[0], types, module, arm[1])]
+        except SeamTagError as err:
+            raise err.at(kind)
+    try:
+        return _make_case(case, *payload) if payload else _decode_value(value, module)
+    except SeamTagError:
+        raise SeamTagError([c for some, _ in listed for c in some]) from None
+
+
+def _decode_at(place: str, value, declared: str | None, typing: dict | None, module):
+    """`decode_as` from the top; `place` names the parameter or the reply."""
+    try:
+        return decode_as(value, declared, (typing or {}).get("types") or {}, module)
+    except SeamTagError as err:
+        raise err.at(place)
+
+
+def _signature(typing: dict | None, key, method) -> dict:
+    """What `typing` (`revl.placement.seam_typing`) declares for `key.method`."""
+    if not isinstance(key, str) or not isinstance(method, str):
+        return {}
+    return ((typing or {}).get("signatures", {}).get(key) or {}).get(method) or {}
 
 
 def _connect(path: str, attempts: int = 100, delay: float = 0.05) -> socket.socket:
@@ -514,29 +671,40 @@ def seam_failure(exc: BaseException, args) -> str:
     says what went wrong and where, while every argument value it quotes
     becomes `confidential.REDACTED_ARG`. A remembered `Secret[T]` value is
     scrubbed too, so a credential threaded in from config (never an argument of
-    this call) cannot ride out either."""
-    return confidential.redact_call_text(f"{type(exc).__name__}: {exc}", args)
+    this call) cannot ride out either. A `SeamTagError` is made of declared
+    names alone, so no argument is looked for in it."""
+    kind = type(exc).__name__
+    try:
+        return confidential.redact_call_text(
+            f"{kind}: {exc}", () if isinstance(exc, SeamTagError) else args)
+    except RecursionError:  # the arguments cannot be walked, so nor can the text be cleared
+        return f"{kind}: the arguments nest too deep"
 
 
-async def _invoke(ctx, exports: dict, req: dict, module=None) -> dict:
+def _decode_args(raw_args, typing: dict | None, key, method, module):
+    """A request's arguments, each by its declared type. The names in an error
+    are the declaration's, never the request's."""
+    sig = _signature(typing, key, method)
+    if not sig or not isinstance(raw_args, list):
+        return _decode_value(raw_args, module)
+    params = sig.get("params") or []
+    names = sig.get("names") or []
+    args = []
+    for i, raw in enumerate(raw_args):
+        place = f"argument {i} of {key}.{method}" + (f" (`{names[i]}`)" if i < len(names) else "")
+        args.append(_decode_at(place, raw, params[i] if i < len(params) else None, typing, module))
+    return args
+
+
+async def _invoke(ctx, exports: dict, req: dict, module=None, typing: dict | None = None) -> dict:
     key, method = req.get("key"), req.get("method")
-    # Decode the arguments symmetrically with the client's `_encode_value`
-    # (Finding B): a tagged ADT/Result arg is rebuilt into its native case
-    # instance through `module`'s case classes; a plain value (scalar, list,
-    # record dict) passes through unchanged, so a value-typed call is byte-
-    # identical to the pre-encode wire. Without a module (the legacy serve form)
-    # a tagged value stays a plain dict, exactly as before.
-    #
-    # Finding D: a malformed tag is refused HERE, before `exports` is consulted
-    # — which is precisely the point, since decoding runs before the allow-list
-    # and a forged `$kind` therefore used to reach a function the seam never
-    # exported. The refusal is marshalled back as an ordinary error reply rather
-    # than raised past this call: the serve loop catches only transport errors,
-    # so raising would drop the connection instead of answering. `args` does not
+    # Decoding runs before `exports` is consulted, so a malformed tag is refused
+    # here and answered as an ordinary error reply: the serve loop catches only
+    # transport errors, and raising would drop the connection. `args` does not
     # exist yet, so the redaction funnel scrubs the raw wire args.
     raw_args = req.get("args") or []
     try:
-        args = _decode_value(raw_args, module)
+        args = _decode_args(raw_args, typing, key, method, module)
     except Exception as exc:
         return {"ok": False, "error": seam_failure(exc, raw_args)}
     if key not in exports:
@@ -627,7 +795,7 @@ async def _read_frames(reader: asyncio.StreamReader, chunk: int = 65536):
 
 
 async def serve(ctx, exports, endpoint, module=None, correlation=None, peers=None,
-                replay=None):
+                replay=None, typing=None):
     """Listen on `endpoint` and answer calls against `ctx` for the exported
     surface.
 
@@ -644,7 +812,9 @@ async def serve(ctx, exports, endpoint, module=None, correlation=None, peers=Non
     `module` is the emitted module (its case classes rebuild ADT/Result args a
     consumer encodes across the seam, symmetric with `proxy_component`'s
     `module` on the return path). Optional: with no module a tagged argument
-    stays a plain dict, exactly the legacy behaviour.
+    stays a plain dict, exactly the legacy behaviour. `typing` is what
+    `revl.placement.seam_typing` returns: with it each argument is decoded by
+    its declared type (`decode_as`).
 
     `correlation` (item 118, docs/deploy.md) is an optional guard —
     `revl.deploy.CorrelationGuard` — run on EVERY request before dispatch. With
@@ -716,8 +886,12 @@ async def serve(ctx, exports, endpoint, module=None, correlation=None, peers=Non
             # stays up, matching the client's own unbounded `makefile` read.
             async for line in _read_frames(reader):
                 try:
-                    req = json.loads(line)
+                    req = _parse_wire(line)
                 except json.JSONDecodeError:
+                    continue
+                except RecursionError:
+                    writer.write(b'{"ok": false, "error": "the request nests too deep"}\n')
+                    await writer.drain()
                     continue
                 if correlation is not None:
                     ok, reason = correlation.admit(req.get("correlation"),
@@ -744,7 +918,7 @@ async def serve(ctx, exports, endpoint, module=None, correlation=None, peers=Non
                             "replay_refused": reason}) + "\n").encode())
                         await writer.drain()
                         continue
-                reply = await _invoke(ctx, table, req, module)
+                reply = await _invoke(ctx, table, req, module, typing)
                 writer.write((json.dumps(reply) + "\n").encode())
                 await writer.drain()
         except (ConnectionResetError, BrokenPipeError, asyncio.IncompleteReadError):
@@ -852,7 +1026,7 @@ class _Client:
     """
 
     def __init__(self, endpoint, module=None, deadline=None, deadlines=None,
-                 correlation=None) -> None:
+                 correlation=None, typing=None) -> None:
         self._lock = threading.RLock()
         # item 118 §1.4: the sealed correlation envelope this consumer stamps on
         # every crossing. A callable is invoked per call (so `effect_id` and the
@@ -864,6 +1038,7 @@ class _Client:
         self._io = self.rpc.makefile("rwb")
         self.monitor = _connect_endpoint(self._endpoint)
         self._module = module  # emitted module: its case classes rebuild ADTs
+        self._typing = typing  # the declared types a reply is decoded by
         self._generation = 0
         self._on_lost = None    # set by watch(); re-armed on each repoint
         # the per-operation deadline default (seconds), and an optional
@@ -945,10 +1120,12 @@ class _Client:
             module = self._module
         if not line:
             raise ConnectionError("bridge peer closed the connection")
-        reply = json.loads(line)
+        reply = _parse_wire(line)
         if not reply.get("ok"):
             raise RuntimeError(reply.get("error", "remote error"))
-        return _decode_value(reply.get("value"), module)
+        return _decode_at(f"the reply of {key}.{method}", reply.get("value"),
+                          _signature(self._typing, key, method).get("returns"),
+                          self._typing, module)
 
     def watch(self, on_lost) -> threading.Thread:
         """Call `on_lost()` once, from a daemon thread, when the *current*
@@ -1092,11 +1269,13 @@ def _require_network_contract(key: str, endpoint: Endpoint, deadline) -> None:
 
 def proxy_component(key: str, methods, endpoint, module=None,
                     deadline=None, deadlines=None, async_methods=None,
-                    correlation=None) -> dict:
+                    correlation=None, typing=None) -> dict:
     """A cordis component that provides `key` via a proxy forwarding to the
     stub at `endpoint` (a UDS path string, or an `Endpoint` — a local UDS or a
     network TCP+mTLS seam). `module` (the emitted module) lets the proxy rebuild
-    ADT / Result returns into native case instances. Its `_client` is exposed so
+    ADT / Result returns into native case instances, and `typing` (what
+    `revl.placement.seam_typing` returns) lets it decode each reply by the
+    declared return type. Its `_client` is exposed so
     the driver can `watch()` for peer death and dispose the fiber.
 
     `async_methods` is the subset of `methods` the service declares `async fn`;
@@ -1117,7 +1296,7 @@ def proxy_component(key: str, methods, endpoint, module=None,
     if ep.is_network:
         _require_network_contract(key, ep, deadline)
     client = _Client(ep, module, deadline=deadline, deadlines=deadlines,
-                     correlation=correlation)
+                     correlation=correlation, typing=typing)
 
     def apply(ctx, config=None):
         proxy = _Proxy(client, key, methods, async_methods or ())

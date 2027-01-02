@@ -1,0 +1,33 @@
+// A minted token is a Map key and then an argument whose receiver fails. Run by
+// tests/test_seam_value_leaks_421_f5f6.py, which names the sinks it reads.
+extern emission[vault.mint] fn mint_token(u: Str) -> Secret[Str]
+  = @py { return "SEKRIT-CANARY-421-F5F6" }
+
+extern emission[db.write] fn strict_write(sql: Secret[Str]) -> Int
+  = @py { raise KeyError(sql) }
+
+service Database { emission fn execute(sql: Secret[Str]) -> Int }
+service Cache { emission fn put(u: Str) -> Int }
+
+component PgDatabase provides db: Database {
+  provide db {
+    fn execute(sql) {
+      emit strict_write(sql)
+      return 1
+    }
+  }
+}
+
+component UserCache requires db: Database provides cache: Cache {
+  let store = effect Map.new() undo store.drop()
+
+  provide cache {
+    fn put(u) {
+      let t = emit mint_token(u)
+      effect store.insert(t, "PUBLIC-VALUE-421")
+      undo   store.remove(t)
+      emit db.execute(t)
+      return 1
+    }
+  }
+}
