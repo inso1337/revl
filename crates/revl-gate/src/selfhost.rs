@@ -6638,19 +6638,58 @@ fn p_stmt_run(ts: Vec<Token>, lo: i64, hi: i64) -> SRun {
         if (((kd == "effect") && at_word(&ts, j.clone(), "shared")) && atk(&ts, (j).checked_add(1i64).expect("revl: Int overflow"), "{")) {
             return p_effect_block(ts, (j).checked_add(1i64).expect("revl: Int overflow"), bn, annW, hi);
         }
-        let r = operand_at(ts.clone(), j.clone());
+        if ((kd == "effect") && (lease_cap_at(&ts, j.clone()) != (0i64).checked_sub(1i64).expect("revl: Int overflow"))) {
+            let mut lq = lease_cap_at(&ts, j.clone());
+            let mut lmore = true;
+            while lmore {
+                if ((at_word(&ts, lq, "ttl") && atk(&ts, (lq).checked_add(1i64).expect("revl: Int overflow"), "int")) && atk(&ts, (lq).checked_add(2i64).expect("revl: Int overflow"), "ident")) {
+                    lq = (lq).checked_add(3i64).expect("revl: Int overflow");
+                } else {
+                    if (at_word(&ts, lq, "uses") && atk(&ts, (lq).checked_add(1i64).expect("revl: Int overflow"), "int")) {
+                        lq = (lq).checked_add(2i64).expect("revl: Int overflow");
+                    } else {
+                        lmore = false;
+                    }
+                }
+            }
+            let lst = vec![mkstmt_aw(String::from("effect"), int_lit0(), bn.clone(), false, annW.clone())];
+            if atw(&ts, lq, "undo") {
+                let lu = operand_at(ts.clone(), (lq).checked_add(1i64).expect("revl: Int overflow"));
+                if (!is_bad(lu.e.clone())) {
+                    return mk_srun(lst.revl_push(mkstmt_aw(String::from("undo"), lu.e.clone(), String::from(""), lu.aw, String::from(""))), lu.i);
+                }
+                return mk_srun(lst, hi);
+            }
+            return mk_srun(lst, lq);
+        }
+        let mut sj = j.clone();
+        if ((kd == "effect") && atw(&ts, sj.clone(), "await")) {
+            sj = (sj).checked_add(1i64).expect("revl: Int overflow");
+        }
+        let mut r = operand_at(ts.clone(), j.clone());
+        if (((kd == "effect") && at_word(&ts, sj.clone(), "shared")) && atk(&ts, (sj).checked_add(1i64).expect("revl: Int overflow"), "ident")) {
+            let rs = expr_at(ts.clone(), (sj).checked_add(1i64).expect("revl: Int overflow"));
+            r = AwOperand { e: rs.e.clone(), i: rs.i, aw: (sj > j) };
+        }
         if is_bad(r.e.clone()) {
             return mk_srun(vec![mkstmt(String::from("skip"), r.e.clone())], hi);
         }
         let out = vec![mkstmt_aw(kd.clone(), r.e.clone(), bn.clone(), r.aw, if (kd == "effect") { annW.clone() } else { ann })];
-        if atw(&ts, r.i, "undo") {
-            let u = operand_at(ts.clone(), (r.i).checked_add(1i64).expect("revl: Int overflow"));
+        let mut ri = r.i;
+        if (((kd == "effect") && at_word(&ts, ri, "replay")) && atk(&ts, (ri).checked_add(1i64).expect("revl: Int overflow"), "(")) {
+            let pe = close_paren(&ts, (ri).checked_add(1i64).expect("revl: Int overflow"));
+            if (pe != (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
+                ri = pe;
+            }
+        }
+        if atw(&ts, ri, "undo") {
+            let u = operand_at(ts.clone(), (ri).checked_add(1i64).expect("revl: Int overflow"));
             if (!is_bad(u.e.clone())) {
                 return mk_srun(out.revl_push(mkstmt_aw(String::from("undo"), u.e.clone(), String::from(""), u.aw, String::from(""))), u.i);
             }
             return mk_srun(out, hi);
         }
-        return mk_srun(out, r.i);
+        return mk_srun(out, ri);
     }
     if ((t.kind == "ident") && atk(&ts, (lo).checked_add(1i64).expect("revl: Int overflow"), "=")) {
         let r = expr_at(ts.clone(), (lo).checked_add(2i64).expect("revl: Int overflow"));
@@ -16071,6 +16110,24 @@ fn foreign_name_at(ts: &[Token], i: i64, bound: &[String]) -> String {
     return if ((prev.kind == "}") && (nxt.kind == "(")) { foreign_name_msg(&n) } else { String::from("") };
 }
 
+fn lease_cap_at(ts: &[Token], k: i64) -> i64 {
+    if ((!at_word(ts, k, "lease")) || (!atk(ts, (k).checked_add(1i64).expect("revl: Int overflow"), "ident"))) {
+        return (0i64).checked_sub(1i64).expect("revl: Int overflow");
+    }
+    let mut j = (k).checked_add(2i64).expect("revl: Int overflow");
+    while (atk(ts, j.clone(), ".") && atk(ts, (j).checked_add(1i64).expect("revl: Int overflow"), "ident")) {
+        j = (j).checked_add(2i64).expect("revl: Int overflow");
+    }
+    if atk(ts, j.clone(), "(") {
+        let e = close_paren(ts, j.clone());
+        if (e == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
+            return (0i64).checked_sub(1i64).expect("revl: Int overflow");
+        }
+        j = e;
+    }
+    return j;
+}
+
 fn foreign_form_at(ts: &[Token], facts: &[i64], i: i64) -> String {
     let t = tkc(ts, i);
     let nxt = tkc(ts, (i).checked_add(1i64).expect("revl: Int overflow"));
@@ -16126,15 +16183,19 @@ fn foreign_scan_ts(ts: &[Token]) -> String {
                 i = (i).checked_add(1i64).expect("revl: Int overflow");
             }
         } else {
-            let f = foreign_form_at(ts, &facts, i);
-            if (f != "") {
-                return f;
+            if (atw(ts, i, "effect") && (lease_cap_at(ts, if atw(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "await") { (i).checked_add(2i64).expect("revl: Int overflow") } else { (i).checked_add(1i64).expect("revl: Int overflow") }) != (0i64).checked_sub(1i64).expect("revl: Int overflow"))) {
+                i = lease_cap_at(ts, if atw(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "await") { (i).checked_add(2i64).expect("revl: Int overflow") } else { (i).checked_add(1i64).expect("revl: Int overflow") });
+            } else {
+                let f = foreign_form_at(ts, &facts, i);
+                if (f != "") {
+                    return f;
+                }
+                let n = foreign_name_at(ts, i, &bound);
+                if (n != "") {
+                    return n;
+                }
+                i = (i).checked_add(1i64).expect("revl: Int overflow");
             }
-            let n = foreign_name_at(ts, i, &bound);
-            if (n != "") {
-                return n;
-            }
-            i = (i).checked_add(1i64).expect("revl: Int overflow");
         }
     }
     return String::from("");
@@ -26937,6 +26998,40 @@ fn stmt_parse_scan(ts: Vec<Token>) -> Verd {
         }
         if ((atw(&ts, i, "effect") && atw(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), "await")) && atk(&ts, (i).checked_add(2i64).expect("revl: Int overflow"), "{")) {
             return mk_verd(tagged("BAD", "`effect await { … }` — the block effect form does not take `await` (item 131)"), ln);
+        }
+        if ((atw(&ts, i, "effect") && atw(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), "await")) && (lease_cap_at(&ts, (i).checked_add(2i64).expect("revl: Int overflow")) != (0i64).checked_sub(1i64).expect("revl: Int overflow"))) {
+            return mk_verd(tagged("BAD", "`effect await lease …` — a lease acquisition is gated at load, not an await suspension source (item 294)"), ln);
+        }
+        if (atw(&ts, i, "effect") && (lease_cap_at(&ts, (i).checked_add(1i64).expect("revl: Int overflow")) != (0i64).checked_sub(1i64).expect("revl: Int overflow"))) {
+            let le = lease_cap_at(&ts, (i).checked_add(1i64).expect("revl: Int overflow"));
+            if ((!at_word(&ts, le, "ttl")) && (!at_word(&ts, le, "uses"))) {
+                return mk_verd(tagged("BAD", "a lease must be bounded — give `ttl <dur>` and/or `uses <n>`"), ln);
+            }
+            if (atk(&ts, (i).checked_sub(1i64).expect("revl: Int overflow"), "=") && atk(&ts, (i).checked_sub(2i64).expect("revl: Int overflow"), "ident")) {
+                let lb = tkc(&ts, (i).checked_sub(2i64).expect("revl: Int overflow")).text;
+                let mut lq = le;
+                let mut lmore = true;
+                while lmore {
+                    if ((at_word(&ts, lq, "ttl") && atk(&ts, (lq).checked_add(1i64).expect("revl: Int overflow"), "int")) && atk(&ts, (lq).checked_add(2i64).expect("revl: Int overflow"), "ident")) {
+                        lq = (lq).checked_add(3i64).expect("revl: Int overflow");
+                    } else {
+                        if (at_word(&ts, lq, "uses") && atk(&ts, (lq).checked_add(1i64).expect("revl: Int overflow"), "int")) {
+                            lq = (lq).checked_add(2i64).expect("revl: Int overflow");
+                        } else {
+                            lmore = false;
+                        }
+                    }
+                }
+                if atw(&ts, lq, "undo") {
+                    let own = (((((atk(&ts, (lq).checked_add(1i64).expect("revl: Int overflow"), "ident") && (tkc(&ts, (lq).checked_add(1i64).expect("revl: Int overflow")).text == lb)) && atk(&ts, (lq).checked_add(2i64).expect("revl: Int overflow"), ".")) && at_word(&ts, (lq).checked_add(3i64).expect("revl: Int overflow"), "revoke")) && atk(&ts, (lq).checked_add(4i64).expect("revl: Int overflow"), "(")) && atk(&ts, (lq).checked_add(5i64).expect("revl: Int overflow"), ")"));
+                    if (!own) {
+                        return mk_verd(tagged("G4", &((String::from("a lease's `undo` must be `").revl_concat(&lb)).revl_concat(".revoke()` — its own revoke"))), ln);
+                    }
+                }
+            }
+        }
+        if (((atw(&ts, i, "effect") && at_word(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), "shared")) && atk(&ts, (i).checked_add(2i64).expect("revl: Int overflow"), "ident")) && (!atk(&ts, (i).checked_sub(1i64).expect("revl: Int overflow"), "="))) {
+            return mk_verd(tagged("BAD", "`effect shared …` must be bound: a shared handle is a COUNTED holder, so the acquiring frame must name it"), ln);
         }
         if (head && (top == "test")) {
             let n = tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow"));

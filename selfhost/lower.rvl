@@ -1820,17 +1820,60 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
     if (kd == "effect" && at_word(ts, j, "shared") && atk(ts, j + 1, "{")) {
       return p_effect_block(ts, j + 1, bn, annW, hi)
     }
-    let r = operand_at(ts, j)
+    // item 294: `effect lease <cap> [ttl <n><unit>] [uses <n>] undo l.revoke()`.
+    // The capability is a boundary name, not an expression (and `lease` is a
+    // contextual keyword, not a requirement), so the head and its qualifiers
+    // are stepped over; the binding is a lease handle and its `undo` is read as
+    // any acquisition's inverse is.
+    if (kd == "effect" && lease_cap_at(ts, j) != 0 - 1) {
+      var lq = lease_cap_at(ts, j)
+      var lmore = true
+      while (lmore) {
+        if (at_word(ts, lq, "ttl") && atk(ts, lq + 1, "int") && atk(ts, lq + 2, "ident")) {
+          lq += 3
+        } else if (at_word(ts, lq, "uses") && atk(ts, lq + 1, "int")) {
+          lq += 2
+        } else {
+          lmore = false
+        }
+      }
+      let lst: List[Stmt] = [mkstmt_aw("effect", int_lit0(), bn, false, annW)]
+      if (atw(ts, lq, "undo")) {
+        let lu = operand_at(ts, lq + 1)
+        if (!is_bad(lu.e)) {
+          return mk_srun(lst.push(mkstmt_aw("undo", lu.e, "", lu.aw, "")), lu.i)
+        }
+        return mk_srun(lst, hi)
+      }
+      return mk_srun(lst, lq)
+    }
+    // item 308: `effect [await] shared <acquire>` — `shared` is a contextual
+    // ownership marker before an ident head, never an operand (parser.py
+    // `effect_form`), so the acquisition is read past it.
+    var sj = j
+    if (kd == "effect" && atw(ts, sj, "await")) { sj += 1 }
+    var r = operand_at(ts, j)
+    if (kd == "effect" && at_word(ts, sj, "shared") && atk(ts, sj + 1, "ident")) {
+      let rs = expr_at(ts, sj + 1)
+      r = { e: rs.e, i: rs.i, aw: sj > j }
+    }
     if (is_bad(r.e)) { return mk_srun([mkstmt("skip", r.e)], hi) }
     let out: List[Stmt] = [mkstmt_aw(kd, r.e, bn, r.aw, kd == "effect" ? annW : ann)]
-    if (atw(ts, r.i, "undo")) {
-      let u = operand_at(ts, r.i + 1)
+    // item 130 §4.5: a provider-side `replay(…)` declaration sits between the
+    // acquisition and its `undo`; it is a qualifier, not an operand.
+    var ri = r.i
+    if (kd == "effect" && at_word(ts, ri, "replay") && atk(ts, ri + 1, "(")) {
+      let pe = close_paren(ts, ri + 1)
+      if (pe != 0 - 1) { ri = pe }
+    }
+    if (atw(ts, ri, "undo")) {
+      let u = operand_at(ts, ri + 1)
       if (!is_bad(u.e)) {
         return mk_srun(out.push(mkstmt_aw("undo", u.e, "", u.aw, "")), u.i)
       }
       return mk_srun(out, hi)
     }
-    return mk_srun(out, r.i)
+    return mk_srun(out, ri)
   }
   // A plain local assignment is an expression statement in the reference's
   // method IR, but its target still replaces an earlier local value. Keep the
@@ -13540,6 +13583,21 @@ fn foreign_name_at(ts: List[Token], i: Int, bound: List[Str]) -> Str {
 
 // The syntactic (parser-half) redirect at `i`, "" when none fires. `facts` is
 // `bracket_facts(ts)`.
+// `lease <cap>` at `k` (after `effect`, item 294): the index just past the
+// capability `<ident>[.<ident>…][(…)]`, or -1 when `k` does not open a lease
+// (`lease` is contextual: `effect lease()` / `effect lease.m()` stay calls).
+fn lease_cap_at(ts: List[Token], k: Int) -> Int {
+  if (!at_word(ts, k, "lease") || !atk(ts, k + 1, "ident")) { return 0 - 1 }
+  var j = k + 2
+  while (atk(ts, j, ".") && atk(ts, j + 1, "ident")) { j += 2 }
+  if (atk(ts, j, "(")) {
+    let e = close_paren(ts, j)
+    if (e == 0 - 1) { return 0 - 1 }
+    j = e
+  }
+  return j
+}
+
 fn foreign_form_at(ts: List[Token], facts: List[Int], i: Int) -> Str {
   let t = tkc(ts, i)
   let nxt = tkc(ts, i + 1)
@@ -13607,6 +13665,13 @@ fn foreign_scan_ts(ts: List[Token]) -> Str {
     if (atw(ts, i, "emission") && atk(ts, i + 1, "[")) {
       let e = bracket_close(facts, i + 1)
       if (e != 0 - 1) { i = e + 1 } else { i += 1 }
+    } else if (atw(ts, i, "effect")
+               && lease_cap_at(ts, atw(ts, i + 1, "await") ? i + 2 : i + 1) != 0 - 1) {
+      // `effect lease fs.write(path="/tmp") ttl 10m …` (item 294): the lease
+      // names the same parameterised capability, so its `name=value` list is
+      // not a keyword-argument call either. `effect await lease …` is skipped
+      // too, so its own parse refusal is the one reported.
+      i = lease_cap_at(ts, atw(ts, i + 1, "await") ? i + 2 : i + 1)
     } else {
       let f = foreign_form_at(ts, facts, i)
       if (f != "") { return f }
@@ -25388,6 +25453,50 @@ fn stmt_parse_scan(ts: List[Token]) -> Verd {
     if (atw(ts, i, "effect") && atw(ts, i + 1, "await") && atk(ts, i + 2, "{")) {
       return mk_verd(tagged("BAD",
         "`effect await { … }` — the block effect form does not take `await` (item 131)"), ln)
+    }
+    // item 294: the lease form's parse refusals (parser.py `effect_form` /
+    // `_lease_acquire`), spelled as the reference spells them.
+    if (atw(ts, i, "effect") && atw(ts, i + 1, "await") && lease_cap_at(ts, i + 2) != 0 - 1) {
+      return mk_verd(tagged("BAD",
+        "`effect await lease …` — a lease acquisition is gated at load, not an await suspension source (item 294)"), ln)
+    }
+    if (atw(ts, i, "effect") && lease_cap_at(ts, i + 1) != 0 - 1) {
+      let le = lease_cap_at(ts, i + 1)
+      if (!at_word(ts, le, "ttl") && !at_word(ts, le, "uses")) {
+        return mk_verd(tagged("BAD",
+          "a lease must be bounded — give `ttl <dur>` and/or `uses <n>`"), ln)
+      }
+      // lower.py `_lower_lease`: the disposer must be the binding's own
+      // `<bind>.revoke()` (G4, item 294).
+      if (atk(ts, i - 1, "=") && atk(ts, i - 2, "ident")) {
+        let lb = tkc(ts, i - 2).text
+        var lq = le
+        var lmore = true
+        while (lmore) {
+          if (at_word(ts, lq, "ttl") && atk(ts, lq + 1, "int") && atk(ts, lq + 2, "ident")) {
+            lq += 3
+          } else if (at_word(ts, lq, "uses") && atk(ts, lq + 1, "int")) {
+            lq += 2
+          } else {
+            lmore = false
+          }
+        }
+        if (atw(ts, lq, "undo")) {
+          let own = atk(ts, lq + 1, "ident") && tkc(ts, lq + 1).text == lb
+            && atk(ts, lq + 2, ".") && at_word(ts, lq + 3, "revoke")
+            && atk(ts, lq + 4, "(") && atk(ts, lq + 5, ")")
+          if (!own) {
+            return mk_verd(tagged("G4", "a lease's `undo` must be `".concat(lb)
+              .concat(".revoke()` — its own revoke")), ln)
+          }
+        }
+      }
+    }
+    // item 308: an unbound `effect shared <acquire>` (parser.py `effect_form`).
+    if (atw(ts, i, "effect") && at_word(ts, i + 1, "shared") && atk(ts, i + 2, "ident")
+        && !atk(ts, i - 1, "=")) {
+      return mk_verd(tagged("BAD",
+        "`effect shared …` must be bound: a shared handle is a COUNTED holder, so the acquiring frame must name it"), ln)
     }
     if (head && (top == "test")) {
       let n = tkc(ts, i + 1)
