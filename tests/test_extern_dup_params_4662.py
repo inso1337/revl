@@ -1,7 +1,7 @@
 """Fix #4662: extern fn declarations refuse duplicate parameter names.
 
 The frontend refused duplicate parameter names in plain `fn` declarations
-(lower.py:2549) but admitted the same shape in `extern fn` declarations.
+(src/revl/lower.py:2552) but admitted the same shape in `extern fn` declarations.
 The py emitter then wrote the parameter list verbatim into a `def`,
 producing syntactically invalid Python (`def g(x, x):` — SyntaxError:
 duplicate argument).
