@@ -199,13 +199,40 @@ def _py_host_bodies(program: Program) -> list:
             if isinstance(body, _ast.HostBody) and body.backend == "py"]
 
 
+def _dynamic_import_name(node: ast.AST) -> str | None:
+    """The module name a dynamic-import call targets, or None.
+
+    issue #4352: the import STATEMENT check (`ast.Import`/`ast.ImportFrom`)
+    misses dynamic imports — `__import__("revl_fs_workspace")` and
+    `importlib.import_module("runtime")` are `ast.Call` nodes that walk
+    straight past the statement check. This extracts the module name from
+    the two dynamic-import forms when the first argument is a string
+    literal; non-literal arguments (computed names) return None and are
+    not detectable statically.
+    """
+    if not isinstance(node, ast.Call) or not node.args:
+        return None
+    func = node.func
+    first_arg = node.args[0]
+    if not isinstance(first_arg, ast.Constant) or not isinstance(first_arg.value, str):
+        return None
+    if isinstance(func, ast.Name) and func.id == "__import__":
+        return first_arg.value.split(".", 1)[0]
+    if (isinstance(func, ast.Attribute) and func.attr == "import_module"
+            and isinstance(func.value, ast.Name) and func.value.id == "importlib"):
+        return first_arg.value.split(".", 1)[0]
+    return None
+
+
 def _check_user_py_body_imports(program: Program, install_origin: bool) -> None:
     """Refuse backend imports in inline `@py` bodies from user modules.
 
     The guarantee is exactly this: the import STATEMENT is refused. The runtime
     module object stays reachable through `sys.modules["runtime"]`, so this is
     not a seal on runtime state (docs/threat-model.md, non-goal 1; issue
-    #2344)."""
+    #2344). issue #4352 extends the same refusal to dynamic-import calls
+    (`__import__`, `importlib.import_module`) with string-literal module names.
+    """
     if install_origin:
         return
     bodies = _py_host_bodies(program)
@@ -225,6 +252,10 @@ def _check_user_py_body_imports(program: Program, install_origin: bool) -> None:
                 imported = [alias.name.split(".", 1)[0] for alias in node.names]
             elif isinstance(node, ast.ImportFrom) and node.module:
                 imported = [node.module.split(".", 1)[0]]
+            else:
+                dynamic = _dynamic_import_name(node)
+                if dynamic is not None:
+                    imported = [dynamic]
             offender = next((name for name in imported if name in backend_names), None)
             if offender is not None:
                 raise RevlError(
