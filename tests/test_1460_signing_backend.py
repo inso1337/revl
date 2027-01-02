@@ -146,17 +146,19 @@ def test_with_the_extra_no_signing_reaches_the_pure_arithmetic(monkeypatch):
     assert tq.ecdsa_sign(tq.CURVE_P384, KEY, b"m", network_exposed=True)
 
 
-def test_verification_stays_pure_and_accepts_either_backend(config,
-                                                           monkeypatch):
-    """`ecdsa_verify` never calls the backend: it is broken here and
-    verification still answers, in both directions."""
+def test_verification_answers_even_when_the_backend_is_broken(config,
+                                                             monkeypatch):
+    """Since issue #4404 verification ROUTES through the backend when it is
+    available, but a backend that raises is treated as absent: verification
+    still answers from the pure path, in both directions, in both
+    configurations."""
     signature = tq.ecdsa_sign(tq.CURVE_P256, KEY, b"verify me")
     public = tq.derive_public_key(tq.CURVE_P256, KEY)
 
     def broken(*_args, **_kwargs):
         raise AssertionError("verification reached the signing backend")
 
-    for name in ("probe", "sign", "public_key", "supports"):
+    for name in ("probe", "sign", "public_key", "supports", "verify"):
         monkeypatch.setattr(_ecdsa_backend, name, broken)
     assert tq.ecdsa_verify(tq.CURVE_P256, public, b"verify me", signature)
     assert not tq.ecdsa_verify(tq.CURVE_P256, public, b"other", signature)
