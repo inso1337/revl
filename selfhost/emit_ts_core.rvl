@@ -285,11 +285,13 @@ pub fn async_op_key(req_key: Str, method: Str) -> Str {
 // (`function` -> `function_`, `function_` -> `function__`) and leaves every
 // other name verbatim, so nothing collapses.
 pub fn is_js_reserved(name: Str) -> Bool {
-  let words = ["await", "break", "case", "catch", "class", "const", "continue",
+  let words = [
+    "await", "break", "case", "catch", "class", "const", "continue",
     "debugger", "default", "delete", "do", "else", "enum", "export", "extends",
-    "false", "finally", "for", "function", "if", "import", "in", "instanceof",
-    "let", "new", "null", "return", "static", "super", "switch", "this", "throw",
-    "true", "try", "typeof", "var", "void", "while", "with", "yield"]
+    "false", "finally", "for", "function", "if", "implements", "import", "in",
+    "instanceof", "interface", "let", "new", "null", "package", "private",
+    "protected", "public", "return", "static", "super", "switch", "this",
+    "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield"]
   for (w of words) {
     if (w == name) { return true }
   }

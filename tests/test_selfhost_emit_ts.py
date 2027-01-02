@@ -219,6 +219,13 @@ CORPUS = [
     "branch_edges.rvl",
     "destructuring.rvl",
     "module_keyword_names.rvl",  # module fn `class_` -> `class__` and a local of that name (#3179)
+    # Issue #4085: the six strict-mode reserved words (`implements`,
+    # `interface`, `package`, `private`, `protected`, `public`) as a parameter
+    # and as locals, escaped one rung at the binding and at every read. Added
+    # FAILING FIRST on the reference side: both emitters wrote the word bare,
+    # agreed with each other, and node refused the module with
+    # ERR_INVALID_TYPESCRIPT_SYNTAX.
+    "strict_reserved_bindings.rvl",
     "property_edges.rvl",
     "component_edges.rvl",
     "cas_runtime.rvl",
