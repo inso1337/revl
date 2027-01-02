@@ -198,6 +198,6 @@ regenerated rather than edited.
 | webapp-competitiveness-report.md | needs-work | 33 |  |
 | why-runtime.md | needs-work | 29 |  |
 | why-traces.md | needs-work | 26 |  |
-| wit-bridge.md | needs-work | 41 |  |
+| wit-bridge.md | needs-work | 42 |  |
 | witnessed-fs.md | needs-work | 2 |  |
 <!-- docgen:doc-status end -->

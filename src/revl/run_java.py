@@ -87,7 +87,24 @@ def _responds(exe: str) -> bool:
     return probe.returncode == 0
 
 
+_UNSET = object()
+_working_jdk_bin_cache: "str | None | object" = _UNSET
+_java_reason_cache: "str | None | object" = _UNSET
+
+
 def _working_jdk_bin() -> str | None:
+    """The ``bin`` dir of a JDK whose ``javac`` and ``java`` both respond, or
+    ``None``. Memoized per process: probing boots several JVMs, and the answer
+    is a property of the machine, not of the document."""
+    global _working_jdk_bin_cache
+    if _working_jdk_bin_cache is not _UNSET:
+        return _working_jdk_bin_cache  # type: ignore[return-value]
+    result = _working_jdk_bin_uncached()
+    _working_jdk_bin_cache = result
+    return result
+
+
+def _working_jdk_bin_uncached() -> str | None:
     """The ``bin`` dir of a JDK whose ``javac`` and ``java`` both respond, or
     ``None``. Prefers an explicitly configured JDK, then common install
     locations, then PATH (verified, not merely present)."""
@@ -121,6 +138,20 @@ def _working_jdk_bin() -> str | None:
 
 
 def java_runtime_reason() -> str | None:
+    """``None`` when the java tier can actually run here, else why it cannot.
+
+    Memoized per process: the JDK availability is a property of the machine,
+    not of the document, so the probe runs at most once.
+    """
+    global _java_reason_cache
+    if _java_reason_cache is not _UNSET:
+        return _java_reason_cache  # type: ignore[return-value]
+    result = _java_runtime_reason_uncached()
+    _java_reason_cache = result
+    return result
+
+
+def _java_runtime_reason_uncached() -> str | None:
     """``None`` when the java tier can actually run here, else why it cannot.
 
     The single-process ``run --once`` boot compiles the emitted module and the

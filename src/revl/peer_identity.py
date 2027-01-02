@@ -247,7 +247,19 @@ class PeerIdentity:
 
     @property
     def public_key(self) -> bytes:
-        return derive_public_key(self.curve, self.private_key)
+        # issue #4414 (PERF-65): the derivation is invariant for the life of
+        # this frozen identity, but sign_record reads key_id and public_key
+        # both, so an unmemoized property pays two scalar multiplications per
+        # signature on the pool paths. Cache on first access in the instance
+        # dict: object.__setattr__ bypasses the frozen guard, the value is a
+        # deterministic function of the fields (a racing double compute
+        # stores the same bytes), and fields()/eq()/hash()/asdict() never see
+        # the cache.
+        cached = self.__dict__.get("_derived_public_key")
+        if cached is None:
+            cached = derive_public_key(self.curve, self.private_key)
+            object.__setattr__(self, "_derived_public_key", cached)
+        return cached
 
     @property
     def key_id(self) -> str:

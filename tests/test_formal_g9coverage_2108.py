@@ -120,8 +120,21 @@ def _coverage_buckets(samples):
 def test_every_modelled_component_carries_a_body_and_a_walk(rows):
     """`GB` is the body the parse enumerates, `GW` the walk the checker
     performed. A `GB` with no `GW` is the shape that used to read as coverage
-    violated; it is the observation bucket's business instead."""
-    bodies = {(f[1], f[2]) for f in _gc_rows(rows, "GB")}
+    violated; it is the observation bucket's business instead.
+
+    The equality runs over the components the parse gives at least one SCOPE.
+    `RevL.Syntax.Body.scopes` reads an empty activation as no scope, and the
+    walk has no body to walk there (`taint._walk_component_methods` runs the
+    activation checker only `if act_steps:`), so a component whose body
+    induces no scope at all, an empty activation and no provide method, can
+    carry no `GW` row and owes none (the corpus case is
+    tests/noncensus_corpus/secret_every_tier.rvl's `component Impl { }`,
+    added by #4299). Every component with a scope must still carry a walk,
+    and a walk recorded for a scope-less component still breaks the
+    equality."""
+    bodies = ({(f[1], f[2]) for f in _gc_rows(rows, "GB")
+               if len(f) == 4 and int(f[3])}
+              | {(f[1], f[2]) for f in _gc_rows(rows, "GP")})
     walks = {(f[1], f[2]) for f in _gc_rows(rows, "GW")}
     assert bodies
     assert walks == bodies
