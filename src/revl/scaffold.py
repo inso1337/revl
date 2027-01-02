@@ -409,7 +409,12 @@ def scaffold_document(spec: Spec, filename: str = "scaffold.rvl",
     services — the remaining work — in one response. `admissible` is the
     standing verdict: a scaffold with open holes never is (docs/holes.md §4)."""
     source = build_skeleton(spec)
-    ir = compile_source(source, filename)
+    # operator-generated: the generator builds the skeleton here from the
+    # spec's CLI flags; no author text reaches it, so the command rule's
+    # fail-closed default is lifted for this compile
+    from .export_area import operator_generated  # noqa: PLC0415
+    with operator_generated():
+        ir = compile_source(source, filename)
     holes = ir.get("holes") or []
     obligations = enrich(ir, untrusted=untrusted)
     document = {

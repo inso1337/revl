@@ -272,7 +272,9 @@ def _compile(path: Path, where: str) -> dict:
     except OSError as error:
         raise _refuse(where, f"cannot read the composition source {str(path)!r}: "
                              f"{error}") from error
-    return compile_source(source, str(path))
+    # the real path this text was read by, made absolute, so the export rule
+    # judges it by the file and not by a relative label
+    return compile_source(source, str(path.absolute()))
 
 
 def _compile_plan(plan: Mapping) -> tuple[dict, list[dict]]:
