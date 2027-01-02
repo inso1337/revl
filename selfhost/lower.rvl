@@ -28826,6 +28826,26 @@ fn effect_no_undo_scan(ts: List[Token]) -> Verd {
             .concat(tkc(ts, i + 1).text).concat("` is a `local` extern")),
             tkc(ts, h).line)
         }
+        // issue #4650: an undo-less `effect` of a BARE host-root constructor
+        // reference (`effect Map`). The reference's parser defers a bare name
+        // and `_lower_effect_step` refuses it with the same generic sentence
+        // the dotted arm spells; `es_dotted_acq` cannot see the shape because
+        // it demands a `.` after the head ident. Only the host roots
+        // (`is_host_root`) take the wording here: a builtin type name is not
+        // a value (T1 on both sides), an undeclared name still falls through
+        // to G1, and the extern classes keep their own wordings (the `local`
+        // arm above; the witnessed/acquire declared-inverse sentences and the
+        // bare plain-fn/pure-extern twins stay open). The tail must end the
+        // acquisition, as the dotted arm demands of its chain.
+        if (atk(ts, i + 1, "ident") && !atk(ts, i + 2, "(")
+            && !atk(ts, i + 2, ".") && is_host_root(tkc(ts, i + 1).text)
+            && (i + 2 >= spans[s].shi + 1
+                || tkc(ts, i + 2).line != tkc(ts, i).line
+                || atk(ts, i + 2, "}") || atk(ts, i + 2, ";")
+                || atw(ts, i + 2, "undo") || ati(ts, i + 2, "replay"))) {
+          return mk_verd(tagged("G4", es_no_undo_msg("`"
+            .concat(tkc(ts, i + 1).text).concat("`"))), tkc(ts, h).line)
+        }
       }
       i += 1
     }
