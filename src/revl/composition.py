@@ -481,25 +481,20 @@ INT64_RANGE_TEXT = "[-9223372036854775808, 9223372036854775807]"
 
 
 def int_out_of_range(value: object, declared: str | None) -> bool:
-    """True when `value` is an integer outside the 64-bit range an `Int`
-    config field takes (docs/arithmetic.md).
+    """True when `value` holds an integer outside the 64-bit range an `Int`
+    config field takes (docs/arithmetic.md), at any depth of the value.
 
-    `Int` is 64-bit two's complement on every tier, and a host-supplied value
-    outside the bounds has no tier-independent meaning — python reads it
-    exactly, wasm reads an i64 bit pattern, and a JS number rounds it past
-    2^53 — so it is refused before boot rather than seated, the way an
-    out-of-range literal is refused at compile time. `Opt`/`Secret` wrappers
-    are unwrapped the way `config_misfit` unwraps them. A non-integer (a
-    bool, or an unevaluated expression node at admission time) is not this
-    check's case: the type check refuses it. The bounds are the checker's
-    own (`typecheck._INT64_MIN`/`_INT64_MAX`), so a literal and a host value
-    are held to one range."""
-    head, args = parse_type(declared or "")
-    if head in ("Opt", "Secret") and args:
-        return int_out_of_range(value, args[0])
-    return (head == "Int" and isinstance(value, int)
-            and not isinstance(value, bool)
-            and not _INT64_MIN <= value <= _INT64_MAX)
+    The bool adapter over `int_range_escape`, the one canonical range check
+    (issue #4034): `Int` is 64-bit two's complement on every tier, and a
+    host-supplied value outside the bounds has no tier-independent meaning —
+    python reads it exactly, wasm reads an i64 bit pattern, and a JS number
+    rounds it past 2^53 — so it is refused before boot rather than seated,
+    the way an out-of-range literal is refused at compile time. A
+    non-integer (a bool, or an unevaluated expression node at admission
+    time) is not this check's case: the type check refuses it. The bounds
+    are the checker's own (`typecheck._INT64_MIN`/`_INT64_MAX`), so a literal
+    and a host value are held to one range."""
+    return int_range_escape(value, declared, "?") is not None
 
 
 def config_misfit(value: object, declared: str | None,
@@ -564,7 +559,7 @@ def unfit_config(document: dict, config: dict | None,
     """The refusal for the first `null` or table the host `config` supplies to
     a component's or a config extern's field that takes none (issue #4253), or
     for an integer outside the 64-bit range an `Int` field takes
-    (`int_out_of_range`), or None. The routes that do not run `_check_config`
+    (`int_range_escape`), or None. The routes that do not run `_check_config`
     over the host table ask this before anything starts. `native` names the
     units that run on ts."""
     for kind in ("component", "extern"):
@@ -585,13 +580,16 @@ def unfit_config(document: dict, config: dict | None,
                         f"`{found}`",
                         hint="a config typo is a refusal here, not a runtime "
                              "surprise (426 §3.2)")
-                if int_out_of_range(supplied[name], declared):
+                escape = int_range_escape(supplied[name], declared, name,
+                                          document.get("types"))
+                if escape is not None:
                     # Never the value: a config field may be a credential.
+                    at = "" if escape == name else f" at `{escape}`"
                     return RevlError(
                         where, 1,
                         f"config field `{name}` of {kind} `{unit['name']}` is "
                         f"declared `{declared}` but the host config supplies "
-                        f"a value outside the 64-bit Int range "
+                        f"an Int{at} outside the 64-bit Int range "
                         f"{INT64_RANGE_TEXT}",
                         hint="`Int` is 64-bit two's complement; a value beyond "
                              "the bound reads differently per tier, so it is "
@@ -650,6 +648,62 @@ def _row_value_type(value: object, declared: str | None,
     return f"List[{elem or '?'}]"
 
 
+def int_range_escape(value: object, declared: str | None, name: str,
+                     types: dict | None = None) -> str | None:
+    """Where a config value holds an `Int` outside the 64-bit range, or None
+    (issue #4034).
+
+    `Int` is 64-bit on every tier (docs/arithmetic.md), so a host-supplied
+    value past it reads differently per tier and never reaches one, the same
+    rule an `Int` literal follows. Walks `value` along its `declared` type:
+    `Int`, `Opt[T]`, `Secret[T]`, `List[T]`, `Map[K, V]` (values), and a
+    record or variant payload from the IR `types` table, generic ones with
+    their arguments substituted. Every step goes into a smaller part of the
+    value, so a recursive type terminates. Returns the path of the first
+    escape (`name`, `name[1]`, `name.cap`, `name[entry 0]` for a map), never a
+    value or a map key: a config field may be a credential. A shape that
+    does not match is left to the type check."""
+    head, args = parse_type(declared)
+    if head in ("Opt", "Secret") and len(args) == 1:
+        return int_range_escape(value, args[0], name, types)
+    if head == "Int":
+        if (isinstance(value, int) and not isinstance(value, bool)
+                and not _INT64_MIN <= value <= _INT64_MAX):
+            return name
+        return None
+    if head == "List" and len(args) == 1 and isinstance(value, list):
+        for i, item in enumerate(value):
+            where = int_range_escape(item, args[0], f"{name}[{i}]", types)
+            if where:
+                return where
+        return None
+    if head == "Map" and len(args) == 2 and isinstance(value, dict):
+        for i, item in enumerate(value.values()):
+            where = int_range_escape(item, args[1], f"{name}[entry {i}]",
+                                     types)
+            if where:
+                return where
+        return None
+    entry = (types or {}).get(head)
+    if not isinstance(entry, dict) or not isinstance(value, dict):
+        return None
+    bind = dict(zip(entry.get("params") or [], args))
+    if entry.get("kind") == "record":
+        for field, ftype in (entry.get("fields") or {}).items():
+            if field in value:
+                where = int_range_escape(value[field], substitute(ftype, bind),
+                                         f"{name}.{field}", types)
+                if where:
+                    return where
+    elif entry.get("kind") == "variant" and "$value" in value:
+        for case in entry.get("cases") or []:
+            if case.get("name") == value.get("$kind") and case.get("payload"):
+                return int_range_escape(value["$value"],
+                                        substitute(case["payload"], bind),
+                                        f"{name}.{case['name']}", types)
+    return None
+
+
 def _check_config(row: RowDecl, header: _Header, doc: str,
                   rel: str, *, rowless: bool = False,
                   required: bool = True,
@@ -689,14 +743,16 @@ def _check_config(row: RowDecl, header: _Header, doc: str,
                 f"`{actual}`",
                 hint="a config typo is a refusal here, not a runtime surprise "
                      "(426 §3.2)")
-        if int_out_of_range(value, cfg.type):
+        escape = int_range_escape(value, cfg.type, name, types)
+        if escape is not None:
             # Never the value: a config field may be a credential.
+            at = "" if escape == name else f" at `{escape}`"
             raise RevlError(
                 doc, line,
                 f"config field `{name}` of {owner} is declared "
                 f"`{cfg.type}` but the "
-                f"{'host config' if rowless else 'composition'} supplies a "
-                f"value outside the 64-bit Int range {INT64_RANGE_TEXT}",
+                f"{'host config' if rowless else 'composition'} supplies "
+                f"an Int{at} outside the 64-bit Int range {INT64_RANGE_TEXT}",
                 hint="`Int` is 64-bit two's complement; a value beyond the "
                      "bound reads differently per tier, so it is refused "
                      "before boot (docs/arithmetic.md)")
