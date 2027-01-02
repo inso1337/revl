@@ -92,6 +92,14 @@ def api_base(value: str | None = None) -> str:
         raise UpdateError(
             "FEED_API_BASE",
             f"the GitHub API base {base!r} is not an http(s) URL")
+    # Cleartext http is only acceptable to the loopback interface (a local
+    # mirror or test fixture server); a remote host over http would send the
+    # feed token and release metadata in the clear. This matches the policy
+    # `token_host_allowed` already enforces for the Authorization header.
+    if parsed.scheme == "http" and (parsed.hostname or "").lower() not in _LOOPBACK_HOSTS:
+        raise UpdateError(
+            "FEED_API_BASE",
+            f"the GitHub API base {base!r} is cleartext http to a non-loopback host")
     return base.rstrip("/")
 
 
