@@ -614,7 +614,13 @@ def _classify(e: RevlError) -> str:
             or "ternary branches disagree" in m
             or "record update requires" in m
             or "record literal for `" in m
-            or "but the record has " in m):
+            or "but the record has " in m
+            # issue #4626: the bare-`return`-in-a-typed-fn refusal, code-less
+            # in the reference and listed in the design's §4.3 TYPE family
+            # (`bare return`). The gate now spells it byte for byte
+            # (selfhost/lower.rvl's fb_walk return arm), so leaving it "OUT:"
+            # would file an agreement as a tag mismatch.
+            or "bare `return` in a function declared to return `" in m):
         return "TYPE"
     # issue #3107: `verified fn` totality (`lower.py::_check_verified_totality`),
     # which `revl.diagnostics.classify` names G7. The gate spells the reference's
