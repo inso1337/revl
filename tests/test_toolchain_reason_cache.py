@@ -37,7 +37,6 @@ def test_rust_runtime_reason_cached(monkeypatch):
     _reset_cache(run_rust, monkeypatch)
 
     probe_count = 0
-    real_generate = run_rust._placement.rust_generate_lockfile
 
     class _FakeResult:
         returncode = 0
@@ -67,7 +66,6 @@ def test_go_runtime_reason_cached(monkeypatch):
     _reset_cache(run_go, monkeypatch)
 
     probe_count = 0
-    real_probe = run_go._resolve_probe
 
     def counting_probe(tmpd):
         nonlocal probe_count
