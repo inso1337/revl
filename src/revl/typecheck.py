@@ -2792,7 +2792,22 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
         item = None
         for e in expr.items:
             t = infer_ast(e, tenv, types, filename)
-            item = t if item is None else join(item, t, types)
+            if item is None:
+                item = t
+                continue
+            joined = join(item, t, types)
+            if filename and t and joined is None:
+                # issue #4463: elements that do not join are a definite
+                # mismatch, not a last-wins reset or a fall to `List[Never]`
+                # — both let a heterogeneous literal launder into any
+                # `List[T]` through a `let`. Mirror the `ExprIf` arm above:
+                # raise in raising mode (filename given), keep the
+                # best-effort answer in infer mode. `List[Never]` stays
+                # reserved for a genuinely empty literal.
+                raise RevlError(filename, line,
+                                f"list literal elements disagree: "
+                                f"`{render_type(item)}` vs `{render_type(t)}`")
+            item = joined
         return f"List[{item}]" if item else "List[Never]"
     if isinstance(expr, ExprRecord):
         # An anonymous literal infers a STRUCTURAL record type from its fields
