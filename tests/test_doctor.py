@@ -526,3 +526,35 @@ def test_revl_doctor_runs_for_real_and_exits_zero_with_missing_tiers():
     assert result_json.returncode == 0, result_json.stderr
     blob = json.loads(result_json.stdout)
     assert "checks" in blob and blob["checks"]
+
+
+def test_check_packages_names_missing_package_and_extern():
+    from revl.compiler import compile_source  # noqa: PLC0415
+
+    ir = compile_source(
+        'extern pure fn transcribe(p: Str) -> Str\n'
+        '  packages ["revl-no-such-pkg-xyz", "pytest"]\n'
+        '  = @py { return p }\n')
+    checks = {c.name: c for c in doctor.check_packages(ir)}
+    miss = checks["package revl-no-such-pkg-xyz (extern transcribe)"]
+    assert miss.status is MISSING
+    assert "extern transcribe" in miss.detail
+    assert checks["package pytest (extern transcribe)"].status is OK
+
+
+def test_revl_doctor_with_a_file_reports_its_missing_package(tmp_path):
+    import os
+    src = tmp_path / "needs_pkg.rvl"
+    src.write_text(
+        'extern pure fn transcribe(p: Str) -> Str\n'
+        '  packages ["revl-no-such-pkg-xyz"]\n'
+        '  = @py { return p }\n', encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    result = subprocess.run(
+        [sys.executable, "-m", "revl", "doctor", "--no-smoke", "--json",
+         str(src)],
+        capture_output=True, text=True, env=env, check=False)
+    assert result.returncode == 0, result.stderr
+    names = {c["name"]: c for c in json.loads(result.stdout)["checks"]}
+    row = names["package revl-no-such-pkg-xyz (extern transcribe)"]
+    assert row["status"] == MISSING

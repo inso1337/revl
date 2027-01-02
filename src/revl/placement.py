@@ -2465,6 +2465,167 @@ def capability_realm_diagnostic(processes: dict, ir: dict,
     return None
 
 
+# ---------------------------------------------------------------------------
+# general placement constraints (first slice: `memory_mib`, `outbound_network`)
+# ---------------------------------------------------------------------------
+#
+# Any process may state what it needs of the target it is placed on, and a
+# target may declare the capacity it has. Both are placement-file data:
+#
+#     [targets.edge]
+#     memory_mib = 4096                  # the capacity this target DECLARES
+#
+#     [processes.worker]
+#     components = ["Worker"]
+#     target = "edge"                    # the declared target it is placed on
+#
+#     [processes.worker.constraints]
+#     memory_mib = 2048                  # checked against the target at plan time
+#     outbound_network = "forbidden"     # checked against the placement at plan time
+#
+# Both are checked before anything spawns, and a constraint the target cannot
+# report is refused rather than assumed met: a `memory_mib` demand on a process
+# that names no target, or whose target declares no `memory_mib`, is refused.
+# The memory figure is a DECLARED capacity, the way `[[processes.<p>.devices]]`
+# `memory_mib` is (docs/model-scheduling.md); nothing measures it at run time.
+# `outbound_network = "forbidden"` is refused on a process the placement itself
+# gives a network: the `net` capability (offered, or required by a component
+# placed there), a sandbox granting `net = "all"`, a network `address` it serves
+# at, or a key it consumes from a process served at an `address`.
+# docs/capability-realm-placement.md lists every placement constraint word.
+
+#: Every key `[processes.<p>.constraints]` knows; an unknown one is refused by
+#: name, so a typo cannot silently drop a constraint.
+CONSTRAINT_KEYS = ("memory_mib", "outbound_network")
+#: Every key `[targets.<t>]` knows: the capacity a target declares.
+TARGET_CAPACITY_KEYS = ("memory_mib",)
+#: The words `outbound_network` accepts.
+OUTBOUND_NETWORK_WORDS = ("forbidden", "allowed")
+#: The capability name that bears the network (`[capabilities]`, item 119).
+NETWORK_CAPABILITY = "net"
+
+
+def _positive_mib(value) -> bool:
+    """A MiB figure is a positive integer; a TOML boolean is not one."""
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _network_bearers(pname: str, pconf: dict, processes: dict, ir: dict,
+                     required_caps: dict[str, set[str]]) -> list[str]:
+    """Why the placement gives process `pname` a network, one reason each;
+    empty when it gives it none."""
+    reasons: list[str] = []
+    if NETWORK_CAPABILITY in _offered_capabilities(pconf):
+        reasons.append(f"it offers the `{NETWORK_CAPABILITY}` capability")
+    placed = list(pconf.get("components") or [])
+    needing = sorted(c for c in placed
+                     if NETWORK_CAPABILITY in (required_caps.get(c) or set()))
+    if needing:
+        reasons.append(f"component(s) {', '.join(needing)} placed there require "
+                       f"the `{NETWORK_CAPABILITY}` capability")
+    sandbox = pconf.get("sandbox")
+    if isinstance(sandbox, dict) and sandbox.get("net") == "all":
+        reasons.append('its [sandbox] grants net = "all"')
+    if pconf.get("address"):
+        reasons.append("it serves a network seam at its `address`")
+    components = {c["name"]: c for c in ir.get("components") or []}
+    needed: set[str] = set()
+    for cname in placed:
+        needed.update((components.get(cname) or {}).get("requires") or {})
+    for other in sorted(processes):
+        oconf = processes[other] or {}
+        if other == pname or not oconf.get("address"):
+            continue
+        served: set[str] = set()
+        for cname in oconf.get("components") or []:
+            served.update((components.get(cname) or {}).get("provides") or {})
+        keys = sorted(needed & served)
+        if keys:
+            reasons.append(f"it consumes {', '.join(keys)} from process "
+                           f"{other!r} over a network seam")
+    return reasons
+
+
+def placement_constraint_diagnostic(placement: dict, ir: dict) -> str | None:
+    """The plan-time verdict on `[targets]` and `[processes.<p>.constraints]`:
+    a diagnostic naming the first unsatisfied constraint, the process and the
+    target, or `None`. A placement that declares neither is a no-op here."""
+    processes = placement.get("processes")
+    if not isinstance(processes, dict):
+        return None
+    targets = placement.get("targets")
+    if targets is None:
+        targets = {}
+    if not isinstance(targets, dict):
+        return "placement `[targets]` must be a table of named targets"
+    for tname in sorted(targets):
+        capacity = targets[tname]
+        if not isinstance(capacity, dict):
+            return f"[targets.{tname}] must be a table, got {capacity!r}"
+        unknown = sorted(set(capacity) - set(TARGET_CAPACITY_KEYS))
+        if unknown:
+            return (f"[targets.{tname}] has unknown key(s) "
+                    f"{', '.join(repr(k) for k in unknown)}; a target declares "
+                    f"{', '.join(TARGET_CAPACITY_KEYS)}")
+        if "memory_mib" in capacity and not _positive_mib(capacity["memory_mib"]):
+            return (f"[targets.{tname}] `memory_mib` must be a positive integer, "
+                    f"got {capacity['memory_mib']!r}")
+    required_caps = _required_capabilities(placement)
+    for pname in sorted(processes):
+        pconf = processes[pname] or {}
+        tname = pconf.get("target")
+        if tname is not None and (not isinstance(tname, str) or tname not in targets):
+            known = ", ".join(sorted(targets)) or "none"
+            return (f"process {pname!r} names target {tname!r}, which no "
+                    f"[targets] table declares (declared: {known})")
+        raw = pconf.get("constraints")
+        if raw is None:
+            continue
+        if not isinstance(raw, dict):
+            return f"process {pname!r} `constraints` must be a table, got {raw!r}"
+        unknown = sorted(set(raw) - set(CONSTRAINT_KEYS))
+        if unknown:
+            return (f"process {pname!r} [constraints]: unknown key(s) "
+                    f"{', '.join(repr(k) for k in unknown)}; this build reads "
+                    f"{', '.join(CONSTRAINT_KEYS)}. A misspelled constraint is "
+                    f"refused rather than ignored")
+        if "memory_mib" in raw:
+            want = raw["memory_mib"]
+            if not _positive_mib(want):
+                return (f"process {pname!r} [constraints]: `memory_mib` must be "
+                        f"a positive integer, got {want!r}")
+            if tname is None:
+                return (f"process {pname!r} constrains memory_mib = {want} but "
+                        f"names no `target`, so no declared capacity can satisfy "
+                        f"it; a constraint no target reports is refused rather "
+                        f"than assumed met")
+            have = targets[tname].get("memory_mib")
+            if have is None:
+                return (f"process {pname!r} constrains memory_mib = {want} but "
+                        f"its target {tname!r} declares no memory_mib; a "
+                        f"constraint the target cannot report is refused rather "
+                        f"than assumed met (add memory_mib to [targets.{tname}])")
+            if want > have:
+                return (f"process {pname!r} constrains memory_mib = {want} but "
+                        f"its target {tname!r} declares memory_mib = {have}; "
+                        f"place it on a target that declares at least {want}")
+        if "outbound_network" in raw:
+            word = raw["outbound_network"]
+            if not isinstance(word, str) or word not in OUTBOUND_NETWORK_WORDS:
+                return (f"process {pname!r} [constraints]: `outbound_network` "
+                        f"must be one of "
+                        f"{', '.join(repr(w) for w in OUTBOUND_NETWORK_WORDS)}, "
+                        f"got {word!r}")
+            if word == "forbidden":
+                reasons = _network_bearers(pname, pconf, processes, ir,
+                                           required_caps)
+                if reasons:
+                    return (f"process {pname!r} constrains outbound_network = "
+                            f"'forbidden' but this placement gives it a "
+                            f"network: {'; '.join(reasons)}")
+    return None
+
+
 def _plan_time_residency(files, processes: dict,
                          providers_path: str | None, ir=None) -> tuple:
     """What each host that wrote `prefer resident` already holds, as
@@ -3079,15 +3240,13 @@ def seam_typing(ir: dict, key_services: dict) -> dict:
     return {"signatures": signatures, "types": ir.get("types") or {}}
 
 
-class IntConfigRefusal(RuntimeError):
-    """A config value the node runner cannot carry exactly (issue #4017)."""
-
-
-def _int_paths(value, type_name, types: dict, path: list, out: list,
-               where: str) -> None:
+def _int_paths(value, type_name, types: dict, path: list, out: list) -> None:
     """Append `[path, "digits"]` for every `Int` inside `value`, walked by its
-    declared type (`List`, `Opt`, `Map`, a record). A variant that can hold an
-    `Int` is refused, naming the field: its payload is not walked here."""
+    declared type (`List`, `Opt`, `Map`, a record). A variant payload is not
+    walked: parseWire reads the whole spec exactly, so a variant's `Int`
+    arrives exact on its own — what this side channel adds is the small
+    values parseWire still reads as `number` where this tier's `Int` is a
+    `bigint` (issue #4017)."""
     from .typecheck import parse_type
     head, args = parse_type(type_name)
     if value is None:
@@ -3098,57 +3257,20 @@ def _int_paths(value, type_name, types: dict, path: list, out: list,
         return
     if head in ("List", "Set") and len(args) == 1 and isinstance(value, list):
         for index, item in enumerate(value):
-            _int_paths(item, args[0], types, path + [index], out, where)
+            _int_paths(item, args[0], types, path + [index], out)
         return
     if head == "Opt" and len(args) == 1:
-        _int_paths(value, args[0], types, path, out, where)
+        _int_paths(value, args[0], types, path, out)
         return
     if head == "Map" and len(args) == 2 and isinstance(value, dict):
         for key, item in value.items():
-            _int_paths(item, args[1], types, path + [key], out, where)
+            _int_paths(item, args[1], types, path + [key], out)
         return
     spec = types.get(head) if isinstance(head, str) else None
     if isinstance(spec, dict) and spec.get("kind") == "record" and isinstance(value, dict):
         for fname, ftype in (spec.get("fields") or {}).items():
             if fname in value:
-                _int_paths(value[fname], ftype, types, path + [fname], out, where)
-        return
-    if isinstance(spec, dict) and spec.get("kind") == "variant" and \
-            _holds_int(type_name, types, set()):
-        raise IntConfigRefusal(
-            f"{where} is declared {type_name}, a variant that can hold an Int, "
-            "and the ts tier cannot carry an Int inside a variant config value "
-            "exactly; declare the field without the variant or run it on py")
-
-
-def _holds_int(type_name, types: dict, seen: set) -> bool:
-    from .typecheck import parse_type
-    head, args = parse_type(type_name)
-    if head == "Int":
-        return True
-    if any(_holds_int(a, types, seen) for a in args):
-        return True
-    spec = types.get(head) if isinstance(head, str) else None
-    if not isinstance(spec, dict) or head in seen:
-        return False
-    seen.add(head)
-    if spec.get("kind") == "record":
-        return any(_holds_int(t, types, seen)
-                   for t in (spec.get("fields") or {}).values())
-    return any(_holds_int(t, types, seen)
-               for case in spec.get("cases") or []
-               for t in _case_types(case))
-
-
-def _case_types(case) -> list:
-    payload = (case or {}).get("payload")
-    if isinstance(payload, str):
-        return [payload]
-    if isinstance(payload, dict):
-        return list(payload.values())
-    if isinstance(payload, list):
-        return [p.get("type") if isinstance(p, dict) else p for p in payload]
-    return []
+                _int_paths(value[fname], ftype, types, path + [fname], out)
 
 
 def int_config_text(ir: dict, config: dict) -> dict:
@@ -3157,15 +3279,15 @@ def int_config_text(ir: dict, config: dict) -> dict:
     `path` being the field name then the list indices and map/record keys
     down to the value.
 
-    The spec's `config` reaches node through JSON.parse, which turns an `Int`
-    into a JS `number`: past 2^53 it is rounded (`1e+26`), and below it is
-    still a `number` where the ts tier's `Int` is a `bigint`. The runner sets
-    each listed path to `BigInt(text)`, so every `Int` arrives exact by the
+    The spec's `config` reaches node through bridge.ts's parseWire, which
+    keeps every integer literal exact — past 2^53 as a `bigint`, which is
+    what this tier's `Int` is (#4337) — but still reads a small integer as
+    a JS `number`, where an in-body `Int` literal is a `bigint`: on main
+    `config.small != 5` fired with `small = 5`. The runner sets each listed
+    path to `BigInt(text)`, so every `Int` arrives a `bigint` by the
     field's declared type, whichever door filled it (`--env`, a composition
     row, the host table), at any depth of a `List`, `Opt`, `Map` or record.
-    `config` itself is unchanged, so every other tier's spec is too. Raises
-    `IntConfigRefusal`, naming the field, for a variant that can hold an
-    `Int`, rather than boot it with a different value than py."""
+    `config` itself is unchanged, so every other tier's spec is too."""
     types = ir.get("types") or {}
     out: dict = {}
     for comp in ir.get("components") or []:
@@ -3175,7 +3297,7 @@ def int_config_text(ir: dict, config: dict) -> dict:
             fname = field.get("name")
             if fname in values:
                 _int_paths(values[fname], field.get("type"), types, [fname],
-                           paths, f'config field "{fname}" of {comp["name"]}')
+                           paths)
         if paths:
             out[comp["name"]] = paths
     return out
@@ -4688,6 +4810,12 @@ def run_placement(files, placement_path: str, once: bool = False,
     if tee_problem:
         return abort(tee_problem)
 
+    # --- general placement constraints (`memory_mib`, `outbound_network`):
+    # refused before anything spawns; a no-op without them (see the helper).
+    constraint_problem = placement_constraint_diagnostic(placement, ir)
+    if constraint_problem:
+        return abort(constraint_problem)
+
     # --- plan-time residency (item 515, issue #1189 §11.6 item 1): a host
     # whose arm wrote `prefer resident` is scheduled against what its server
     # reports holding NOW, which is what makes that clause rank instead of
@@ -5186,10 +5314,7 @@ def run_placement(files, placement_path: str, once: bool = False,
             key_services = dict(provides[pname])
             key_services.update({k: e["service"] for k, e in proxies.items()})
             spec["typing"] = seam_typing(ir, key_services)
-            try:
-                spec["intConfig"] = int_config_text(ir, own_config)
-            except IntConfigRefusal as exc:
-                return abort(str(exc), 2)
+            spec["intConfig"] = int_config_text(ir, own_config)
         if pname in model_handoffs:
             # item 515: this host's model schedule, re-derived and installed
             # by the child before any component activates. Absent for a host
@@ -6125,13 +6250,7 @@ def run_placement(files, placement_path: str, once: bool = False,
             key_services.update({k: e.get("service") for k, e in succ_spec["proxies"].items()
                                  if e.get("service")})
             succ_spec["typing"] = seam_typing(ir, key_services)
-            # issue #4017: the successor's `Int` config arrives exact too.
-            try:
-                succ_spec["intConfig"] = int_config_text(ir, succ_spec["config"])
-            except IntConfigRefusal as exc:
-                print(f"swap refused: {exc}", flush=True)
-                print("  running composition untouched.", flush=True)
-                return
+            succ_spec["intConfig"] = int_config_text(ir, succ_spec["config"])
         # roadmap 421 F8: carry the predecessor's correlation guard onto the
         # successor. Without this a swap SILENTLY DISARMS the seam, because the
         # successor's serve spec is built fresh from socket/keys/methods and a

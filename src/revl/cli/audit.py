@@ -47,6 +47,29 @@ def _runtime_ceiling_surface(wal_path: str) -> dict:
             "records": records}
 
 
+def _run_audit_command(args, ir: dict) -> int:
+    """The `revl audit` entry point: `--profile deterministic` runs the
+    deterministic-profile check (docs/design/deterministic-profile.md) and
+    nothing else; without `--profile` this is exactly `_run_audit`, so the
+    plain audit of a program that does not ask for the profile is unchanged."""
+    profile = getattr(args, "profile", None)
+    if profile is None:
+        return _run_audit(args, ir)
+    if any(getattr(args, flag, None) for flag in
+           ("policy", "diff", "wal", "deploy_map", "spec_results")):
+        print("error: `--profile` reports the profile check alone and cannot be "
+              "combined with `--policy`, `--diff`, `--wal`, `--deploy-map` or "
+              "`--spec-results`", file=sys.stderr)
+        return 2
+    from ..deterministic import deterministic_report, render  # noqa: PLC0415
+    result = deterministic_report(ir)
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(render(result))
+    return 1 if result["refused"] else 0
+
+
 def _run_audit(args, ir: dict) -> int:
     """`revl audit` — composition manifest + G8 boundary surface, with the
     item-33 policy gate (`--policy`), the authority-drift gate (`--diff`), and

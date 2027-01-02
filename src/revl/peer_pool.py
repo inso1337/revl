@@ -287,6 +287,14 @@ LINK_IDENTITY_DOWNGRADE = "identity-downgrade"
 LINK_UNKNOWN_KEY = "unknown-key"
 LINK_REVOKED_KEY = "revoked-key"
 
+#: How far a record's ``issued_at`` may lie in the FUTURE and still pass the
+#: freshness check (issue #4433). The window bounds how old a record may be;
+#: this bounds how far ahead of the reader's clock it may sit. Without it, an
+#: ``abs()`` on the time difference accepts a record dated up to a full window
+#: in the future, doubling the replay window. Thirty seconds covers normal
+#: clock drift between peers without opening the door to pre-signed records.
+_CLOCK_SKEW_S = 30
+
 #: Every link this module can refuse on. A test asserts the set is exactly the
 #: links the code reaches, so a link cannot be added and left unreachable (which
 #: reads as a gate that exists) nor reached and left unnamed.
@@ -561,6 +569,11 @@ class PoolCharter:
     attest_key_ids: tuple[str, ...] = ()
     artifact_digests: tuple[str, ...] = ()
     trust_floor: str = "verified"
+    #: Who may sign a claim verdict (docs/design/pool-claim-verifier.md). A
+    #: separate set, like the three above: a key that produces or attests a
+    #: result must not also approve it. Written into the body only when
+    #: non-empty, so a charter signed before verifiers existed keeps its digest.
+    verify_key_ids: tuple[str, ...] = ()
     join_window_s: int = 300
     identity_mode: str = MODE_MIXED
 
@@ -626,6 +639,8 @@ class PoolCharter:
             "join_window_s": self.join_window_s,
             "identity_mode": self.identity_mode,
             "sign_alg": SIGN_ALG,
+            **({"verify_key_ids": sorted(self.verify_key_ids)}
+               if self.verify_key_ids else {}),
         }
 
 
@@ -659,6 +674,12 @@ def _validate_charter_envelope(record: Mapping[str, Any]) -> str:
         value = record.get(member)
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             return f"{member} is not a list of strings ({value!r})"
+    if "verify_key_ids" in record:
+        value = record["verify_key_ids"]
+        if not isinstance(value, list) or not value or \
+                not all(isinstance(v, str) for v in value):
+            return (f"verify_key_ids is not a non-empty list of strings "
+                    f"({value!r}); an empty set is written by omitting it")
     tiers = record.get("tiers")
     if not isinstance(tiers, dict) or ENTRY_TIER not in tiers:
         return (f"tiers does not declare the entry tier {ENTRY_TIER!r} "
@@ -717,6 +738,7 @@ def charter_from_record(record: Mapping[str, Any]) -> PoolCharter:
         revoke_key_ids=tuple(record.get("revoke_key_ids", ())),
         attest_key_ids=tuple(record.get("attest_key_ids", ())),
         artifact_digests=tuple(record.get("artifact_digests", ())),
+        verify_key_ids=tuple(record.get("verify_key_ids", ())),
         trust_floor=record.get("trust_floor", "verified"),
         join_window_s=int(record.get("join_window_s", 300)),
         identity_mode=record.get("identity_mode", MODE_MIXED))
@@ -1429,7 +1451,7 @@ def admit(charter_record: Mapping[str, Any], join_record: Mapping[str, Any], *,
             f"of terms, not to a pool name", peer_id=claimed)
 
     issued = _parse_iso(join_record["issued_at"])
-    if issued is None or abs((when - issued).total_seconds()) > charter.join_window_s:
+    if issued is None or not (-_CLOCK_SKEW_S <= (when - issued).total_seconds() <= charter.join_window_s):
         return _refusal(
             LINK_STALE_JOIN,
             f"the join was issued at {join_record['issued_at']} and the "

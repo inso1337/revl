@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from revl.mcp import server  # noqa: E402
+from revl.mcp.operator import Grant, Operator  # noqa: E402
 
 SRC = """service S { fn q() -> Str }
 component C provides s: S {
@@ -49,6 +50,22 @@ def _call(name: str, arguments: dict) -> dict:
     return json.loads(response["result"]["content"][0]["text"])
 
 
+@pytest.fixture
+def restore_operator():
+    """issue #4826: `revl_restore` is fail-closed with no operator bound, so
+    the tests that drive it through the dispatch gate bind an operator
+    holding `may restore on *`, the pattern
+    tests/test_restore_lease_realm_3509.py uses file-wide. Scoped to the
+    restore tests only: the load test keeps its no-operator cold load, whose
+    candidate carries an unbound `realm(?tenant)` placeholder the gate's
+    unprofiled derivation cannot compile."""
+    saved = server.SESSION.operator
+    server.SESSION.operator = Operator(
+        "alice", (Grant(("restore",), ("*",), True),))
+    yield
+    server.SESSION.operator = saved
+
+
 def _snapshot() -> dict:
     return {"sources": {"source": SRC},
             "manifest": {"components": [{"name": "C", "provides": ["s"]}],
@@ -69,7 +86,7 @@ def test_trusted_load_binds_the_realm(tmp_path):
     assert '"acme"' in _realms(server.SESSION.recorded_loads[-1])
 
 
-def test_trusted_restore_binds_the_realm(tmp_path):
+def test_trusted_restore_binds_the_realm(tmp_path, restore_operator):
     server.set_authoring_trust(host_code=True, realm_bindings=BINDING,
                                roots=(str(tmp_path),))
     payload = _call("revl_restore", {"snapshot": _snapshot()})
@@ -86,7 +103,8 @@ def test_trusted_restore_gate_profile_carries_the_bindings(tmp_path):
 
 
 @pytest.mark.parametrize("granted", [None, ["x"]])
-def test_untrusted_restore_still_binds_the_realm(tmp_path, granted):
+def test_untrusted_restore_still_binds_the_realm(tmp_path, granted,
+                                                restore_operator):
     server.set_authoring_trust(host_code=False, granted=granted,
                                realm_bindings=BINDING, roots=(str(tmp_path),))
     payload = _call("revl_restore", {"snapshot": _snapshot()})

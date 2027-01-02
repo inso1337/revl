@@ -3066,6 +3066,23 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
         if is_function_type(callee_t):
             return call_function_value(expr, callee_t, IN_PLACE_CALLEE,
                                        arg_types, tenv, types, filename, line)
+        # A call whose callee is definitely not a function value — a literal,
+        # a record, an arithmetic result — is refused, not typed as unknown.
+        # `Any`/`Value` (erased dynamic types that may hold a function),
+        # `Never` (the uninhabited bottom) and an unknown (⊥) callee stay
+        # lenient, the same carve-outs the #2544 binder guard uses.
+        if (filename and callee_t is not None
+                and parse_type(callee_t)[0] not in _OPEN_CALLABLE_HEADS):
+            rendered = render_type(callee_t) or callee_t
+            raise RevlError(
+                filename, line,
+                f"the callee of this call has type `{rendered}`, which is "
+                f"not a function",
+                hint="only a value of a function type (`(Int) -> Str` or "
+                     "`Fn[Int, Str]`) can be called",
+                code="T1", category="type-mismatch",
+                expected="a function type", actual=rendered,
+            )
         return None
     if isinstance(expr, ExprMatch):
         result = None
@@ -3486,7 +3503,9 @@ def refuse_call_on_non_function(name: str, local: str, filename: str,
     own), so the guard judges it here. The item-445 scan still refuses the
     module `fn`/extern pairing first, at its own site; the case fall-through
     the scan does not see is refused here. A call on such a binder with no
-    same-named callable names no fall-through and is admitted, as pinned by
+    same-named callable names no fall-through, so this guard stays silent and
+    the general callee check in `_infer_ast` refuses the call instead (a
+    callee whose type is definitely not a function), as pinned by
     `test_2544_provide_param_shadows_module_fn.py`.
 
     A local of function type never reaches here (the call is on the value,

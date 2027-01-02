@@ -90,7 +90,8 @@ pub extern pure fn py_repr(v: Any) -> Str = @py { return repr(v) }
       if (typeof x === "bigint") return x.toString();
       if (typeof x === "number") return pyFloat(x);
       if (Array.isArray(x)) return "[" + x.map(rep).join(", ") + "]";
-      return "{" + Object.keys(x).map((k) => str(k) + ": " + rep(x[k])).join(", ") + "}";
+      const kv: [string, any][] = x instanceof Map ? [...x] : Object.entries(x);
+      return "{" + kv.map(([k, e]) => str(k) + ": " + rep(e)).join(", ") + "}";
     };
     return rep(v);
   }

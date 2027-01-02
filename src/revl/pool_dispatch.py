@@ -357,6 +357,10 @@ LOCAL_ONLY_RUN_FLAGS: tuple[tuple[str, str, Any], ...] = (
     ("receipts_worker", "--receipts-worker", None),
     ("receipts_session", "--receipts-session", None),
     ("trace", "--trace", None),
+    # issue #4025: --quiet-trace silences the host trace on THIS machine's
+    # stdout; a pool member prints its own host events, so the flag is
+    # refused by name rather than accepted and dropped.
+    ("quiet_trace", "--quiet-trace", False),
     # issue #2730: the attestation is checked against THIS machine's
     # composition and written to THIS run's trace, which a pool dispatch does
     # not write; refused by name rather than accepted and dropped.
@@ -1326,7 +1330,7 @@ class PeerRunner:
         window = _task_window(self.charter_record)
         issued = peer_pool._parse_iso(record["issued_at"])
         if issued is None \
-                or abs((received - issued).total_seconds()) > window:
+                or not (-peer_pool._CLOCK_SKEW_S <= (received - issued).total_seconds() <= window):
             return _refusal(
                 LINK_STALE_TASK,
                 f"the task was issued at {record['issued_at']} and this peer "
@@ -1466,10 +1470,14 @@ def _read_frame(conn: socket.socket, *, deadline: Optional[float] = None,
             break
         chunks.append(chunk)
         total += len(chunk)
-        if b"\n" in chunk:
-            break
+        # Issue #4456 (P3-PP-003): check the limit BEFORE the newline. The old
+        # order let a single recv (up to 64KB) that contained a newline break
+        # the loop before the limit was ever checked — overshooting the frame
+        # limit by one whole recv.
         if total > limit:
             raise DispatchError(f"frame exceeded {limit} bytes with no newline")
+        if b"\n" in chunk:
+            break
     return b"".join(chunks).split(b"\n", 1)[0]
 
 

@@ -200,12 +200,8 @@ def run_ts(ir: dict, config: dict, files, once: bool = False,
         proof = OnceProof("run")
 
         spec_file = tmp / "run.spec.json"
-        try:
-            spec = _spec(ir, config, files, module_path)
-        except _placement.IntConfigRefusal as refusal:
-            print(f"error: {refusal}", file=sys.stderr)
-            return 2
-        spec_file.write_text(json.dumps({**spec, SPEC_FLAG: True}),
+        spec_file.write_text(json.dumps({**_spec(ir, config, files, module_path),
+                                         SPEC_FLAG: True}),
                              encoding="utf-8")
 
         print("== load composition (ts tier) ==", flush=True)

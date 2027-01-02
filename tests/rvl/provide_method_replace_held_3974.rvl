@@ -1,0 +1,144 @@
+// Issue #3974: a provide method CAN replace a held resource. The transaction
+// is three statements in the method, all admitted:
+//
+//   1. early release of the pooled handle — `effect o.dispose() undo
+//      o.dispose()` unloads the child fiber NOW (F9's early-release spelling;
+//      `SpawnHandle.dispose` is idempotent, so the frame-adopted safety-net
+//      entry that replays at teardown is a no-op, never a double release);
+//   2. request-scoped acquisition of the replacement — `let h = effect spawn
+//      DirHandle with { ... } undo h.dispose()` (the only handle-yielding
+//      method-scope acquisition), whose inverse is bound to the component
+//      instance via the activation frame, so it runs at a later clean unload
+//      or abort;
+//   3. parking the new handle in the component's own owner pool —
+//      `effect pool.insert("cur", h) undo pool.remove("cur")`, admitted
+//      since the frame-adopted safety net lives exactly as long as that
+//      activation state, so the instance cannot outlive its holder.
+//
+// The open/close log lives host-side (the extern pair appends to a global),
+// read back through the Audit service, because an `emit`/`compensate` pair
+// records its compensation at session commit/abort, not at a child's clean
+// dispose — the site `undo` of an acquire extern is what provably runs there.
+// Each lifecycle test boots StoreC with its own path so the two tests' counts
+// never mix in one process.
+//
+// Run on py (CI: `revl test tests/rvl/provide_method_replace_held_3974.rvl`)
+// and on ts (tests/test_provide_method_replace_held_3974.py drives
+// `revl test --backend ts` on this file).
+
+service Audit { fn count(tag: Str) -> Int }
+service Dir { fn peek() -> Str }
+service Store { fn swap(path: Str) -> Str fn current() -> Str fn release() -> Str }
+
+type DirH = { path: Str }
+
+extern acquire fn open_dir(path: Str) -> DirH undo close_dir(result) = @py {
+  globals().setdefault("_revl_3974_log", []).append("open:" + path)
+  return {"path": path}
+} = @ts {
+  const g = globalThis as any
+  ;(g._revl_3974_log ??= []).push("open:" + path)
+  return { path: path }
+}
+extern pure fn close_dir(h: DirH) -> Unit = @py {
+  globals().setdefault("_revl_3974_log", []).append("close:" + h["path"])
+  return None
+} = @ts {
+  const g = globalThis as any
+  ;(g._revl_3974_log ??= []).push("close:" + h.path)
+  return
+}
+extern pure fn count_tag(tag: Str) -> Int = @py {
+  return globals().get("_revl_3974_log", []).count(tag)
+} = @ts {
+  const g = globalThis as any
+  return (g._revl_3974_log ?? []).filter((t: string) => t === tag).length
+}
+
+component AuditC provides audit: Audit {
+  provide audit {
+    fn count(tag) = count_tag(tag)
+  }
+}
+
+// One held resource: a spawned child instance whose activation acquires a
+// handle; its site `undo` (the declared inverse) is what runs when the
+// instance is disposed — early or at unload.
+component DirHandle provides dir: Dir {
+  config { path: Str }
+  let d = effect open_dir(config.path) undo close_dir(d)
+  provide dir {
+    fn peek() { return config.path }
+  }
+}
+
+// Holds its handles in an activation-scope owner pool (a Map), one per
+// directory, and replaces the current one from a provide method.
+component StoreC provides store: Store {
+  config { boot: Str }
+  let pool = effect Map.new() undo pool.drop()
+  let h0 = effect spawn DirHandle with { path: config.boot } undo h0.dispose()
+  effect pool.insert("cur", h0) undo pool.remove("cur")
+  provide store {
+    fn current() {
+      let cur: Opt[Instance[DirHandle]] = pool.get("cur")
+      let h = cur ?? h0
+      return h.dir.peek()
+    }
+    fn release() {
+      let cur: Opt[Instance[DirHandle]] = pool.get("cur")
+      if (cur != None) {
+        let o = cur ?? h0
+        effect o.dispose() undo o.dispose()
+      }
+      return "released"
+    }
+    fn swap(path) {
+      // step 1: close the old handle now, its inverse runs once, mid-call
+      let cur: Opt[Instance[DirHandle]] = pool.get("cur")
+      if (cur != None) {
+        let o = cur ?? h0
+        effect o.dispose() undo o.dispose()
+      }
+      // step 2: acquire the new handle, bound to the component instance
+      let h = effect spawn DirHandle with { path: path } undo h.dispose()
+      // step 3: park it in the owner pool
+      effect pool.insert("cur", h) undo pool.remove("cur")
+      return path
+    }
+  }
+}
+
+lifecycle test "replace releases the old handle once and the new one at unload" {
+  load AuditC
+  load StoreC with { boot: "/boot" }
+  let r = call store.swap("/a")
+  assert r == "/a"
+  // the old inverse ran exactly once, during the call
+  let n1 = call audit.count("close:/boot")
+  assert n1 == 1
+  // the pool now holds the replacement
+  let c = call store.current()
+  assert c == "/a"
+  unload StoreC
+  // the new handle's inverse ran at unload
+  let n2 = call audit.count("close:/a")
+  assert n2 == 1
+  // and the old one still ran only once — no double release
+  let n1b = call audit.count("close:/boot")
+  assert n1b == 1
+  unload AuditC
+  assert no_residue
+}
+
+lifecycle test "abort between release and acquire leaves no residue" {
+  load AuditC
+  load StoreC with { boot: "/b2" }
+  // step 1 ran; the call is cancelled before step 2
+  let r = call store.release()
+  assert r == "released"
+  let n = call audit.count("close:/b2")
+  assert n == 1
+  abort
+  assert no_residue
+}
