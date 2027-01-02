@@ -468,6 +468,23 @@ import RevL
 #print axioms RevL.G1Access.same_use_two_classes
 #print axioms RevL.G1Access.file_kinds_resolve_without_a_requirement
 #print axioms RevL.G1Access.g1_scope_access_not_vacuous
+-- Issue #3838, block scope: the verdict folds the scope's GEV event stream
+-- instead of pooling its bindings, so a bind inside an `if` arm no longer
+-- counts for a read after the arm. See RevL/Theorems/G1_KeyAccess.lean.
+#print axioms RevL.G1Access.scopeEventsB_iff
+#print axioms RevL.G1Access.componentEventsB_iff
+#print axioms RevL.G1Access.block_fixtures_decided
+#print axioms RevL.G1Access.block_scope_bites
+#print axioms RevL.G1Access.g1_block_scope_not_vacuous
+-- Issue #3838, acquire position: a let-effect bind inside a provide-method
+-- body acquires only `spawn`, a result-declared host verb or a `witnessed`
+-- extern. See RevL/Theorems/G4_AcquirePosition.lean.
+#print axioms RevL.G4AcquirePosition.legalB_iff
+#print axioms RevL.G4AcquirePosition.other_refused
+#print axioms RevL.G4AcquirePosition.acquirePositionB_iff
+#print axioms RevL.G4AcquirePosition.refused_of_mem
+#print axioms RevL.G4AcquirePosition.fixtures_decided
+#print axioms RevL.G4AcquirePosition.acquire_position_not_vacuous
 -- Issue #1808: A1 async colour. Reach of an async name through the `fn`
 -- graph within a fuel bound, the per-site rule (a sync method, an unawaited
 -- step and a teardown slot reach nothing async; an awaited step must), the

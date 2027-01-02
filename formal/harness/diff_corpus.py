@@ -148,6 +148,7 @@ from revl.typecheck import (
     _CONFIG_DATA_SCALARS,
     _CONFIG_ERASED,
     FN_HEAD,
+    _HOST_RESULT_SIG,
     _is_type_expression,
     structural_fields,
 )
@@ -3823,6 +3824,13 @@ def prelude_ok(steps: list[str]) -> bool:
 A1_ARROW_MESSAGE = "but its type carries no async color"
 #: The uncoded signature refusal the `A1S` row decides.
 A1_SIGNATURE_MESSAGE = "is not async but service"
+#: The acquire-position refusal the `GAQ` row decides (issue #3838): the
+#: sentence `lower._do_registering` raises for a let-effect bind inside a
+#: provide-method body whose acquisition is none of `spawn`, a result-declared
+#: host verb or a `witnessed` extern. The value and call twins of the rule
+#: spell a different sentence and are not this row's.
+ACQUIRE_POSITION_MESSAGE = ("only `spawn` may be acquired inside a "
+                            "provide-method body")
 
 
 def async_names(prog) -> list[str]:
@@ -4118,36 +4126,244 @@ def _value_names(node) -> set[str]:
     return out
 
 
+# ----------------------------- block scope (issue #3838)
+#
+# The checker resolves a name WHERE IT IS READ, against the bindings in view
+# there: a binding counts from its own statement onward, inside its own block
+# and the blocks nested in it, and nowhere else (a `let` inside an `if` arm
+# leaves scope when the arm ends; a use before its binding is refused). The
+# first two slices read binding per SCOPE with nested blocks included, which
+# admitted the read-after-the-arm shape; the corpus carried no such file
+# until issue #3838's fixtures did, and the refusal was the fatal missed-G1.
+# The export therefore walks each scope as an ordered EVENT STREAM (GEV rows)
+# instead of pooling its bindings, and the model folds the stream:
+#
+#   GEV <file> <comp> <scope> <ord> <kind> <name>
+#       kind is `enter`/`leave` (a block opens/closes; name is `-`), `bind`
+#       (a name enters the top block's bindings) or `use` (a root is read).
+#       `ord` is the event's index in the scope's walk, so the stream is
+#       ordered. A use is IN VIEW when its root sits in some block of the
+#       stack at that point; the classification (`_g1_event_class`) is the
+#       model's, folded from these facts by the reference and the oracle.
+
+def _g1_walk_expr(node, emit) -> None:
+    """The uses of one expression, in walk order. An arrow's parameters and
+    a `match` arm's binder bind inside their own block only, so those open
+    enter/leave pairs of their own; every other node is walked generically,
+    the same ground `_value_names` and `walk_calls` cover."""
+    if node is None or isinstance(node, (str, int, float, bool)):
+        return
+    if isinstance(node, ExprVar):
+        root = node.name.partition(".")[0]
+        if root and root != "config" and not root.startswith("@"):
+            emit("use", root)
+        return
+    if isinstance(node, ExprCall):
+        route = _route_values(node.callee)
+        if route is not None:
+            root = route[0]
+            if root and root != "config" and not root.startswith("@"):
+                emit("use", root)
+        _g1_walk_expr(node.callee, emit)
+        for a in node.args or ():
+            _g1_walk_expr(a, emit)
+        return
+    if isinstance(node, ExprArrow):
+        emit("enter", "-")
+        for p in node.params or ():
+            emit("bind", p)
+        _g1_walk_expr(node.body, emit)
+        emit("leave", "-")
+        return
+    if isinstance(node, ExprMatch):
+        _g1_walk_expr(node.scrutinee, emit)
+        for arm in node.arms or ():
+            emit("enter", "-")
+            if len(arm) > 1 and isinstance(arm[1], str):
+                emit("bind", arm[1])
+            if len(arm) > 2:
+                _g1_walk_expr(arm[2], emit)
+            emit("leave", "-")
+        return
+    if type(node).__name__ == "ExprBlockArm":
+        emit("enter", "-")
+        _g1_walk_stmts(getattr(node, "stmts", None), emit)
+        _g1_walk_expr(getattr(node, "tail", None), emit)
+        emit("leave", "-")
+        return
+    if dataclasses.is_dataclass(node) and not isinstance(node, type):
+        for f in dataclasses.fields(node):
+            _g1_walk_expr(getattr(node, f.name), emit)
+        return
+    if isinstance(node, (list, tuple)):
+        for x in node:
+            _g1_walk_expr(x, emit)
+
+
+def _g1_walk_stmts(stmts, emit, intercept_keys=()) -> None:
+    for st in stmts or ():
+        _g1_walk_stmt(st, emit, intercept_keys)
+
+
+def _g1_walk_stmt(st, emit, intercept_keys=()) -> None:
+    """One statement as the checker's name resolution walks it: the uses of
+    the statement's own expressions first, then the binding it introduces,
+    and a block opener wraps its arms/bodies in enter/leave pairs."""
+    kind = type(st).__name__
+    if kind == "IfStmt":
+        _g1_walk_expr(getattr(st, "cond", None), emit)
+        for arm in (getattr(st, "then", None), getattr(st, "otherwise", None)):
+            if arm is None:
+                continue
+            emit("enter", "-")
+            _g1_walk_stmts(arm, emit, intercept_keys)
+            emit("leave", "-")
+        return
+    if kind == "WhileStmt":
+        _g1_walk_expr(getattr(st, "cond", None), emit)
+        emit("enter", "-")
+        _g1_walk_stmts(getattr(st, "body", None), emit, intercept_keys)
+        emit("leave", "-")
+        return
+    if kind == "ForStmt":
+        _g1_walk_expr(getattr(st, "iterable", None), emit)
+        emit("enter", "-")
+        bind = getattr(st, "bind", None)
+        if isinstance(bind, str):
+            emit("bind", bind)
+        _g1_walk_stmts(getattr(st, "body", None), emit, intercept_keys)
+        emit("leave", "-")
+        return
+    if kind == "StreamIterStmt":
+        _g1_walk_expr(getattr(st, "subject", None), emit)
+        emit("enter", "-")
+        bind = getattr(st, "bind", None)
+        if isinstance(bind, str):
+            emit("bind", bind)
+        _g1_walk_stmts(getattr(st, "body", None), emit, intercept_keys)
+        emit("leave", "-")
+        return
+    if kind == "CallStmt":
+        for a in getattr(st, "args", None) or ():
+            _g1_walk_expr(a, emit)
+        key = getattr(st, "key", None)
+        if isinstance(key, str) and key and key != "config" \
+                and not key.startswith("@"):
+            emit("use", key)
+        bind = getattr(st, "bind", None)
+        if isinstance(bind, str):
+            emit("bind", bind)
+        return
+    if kind == "InterceptStmt":
+        # an intercept target is a `key` use of the ACTIVATION scope only,
+        # and only when it names no provision (access_rows' own rule)
+        key = getattr(st, "key", None)
+        if isinstance(key, str) and key in intercept_keys:
+            emit("use", key)
+        for f in dataclasses.fields(st):
+            if f.name not in ("key", "line"):
+                _g1_walk_expr(getattr(st, f.name), emit)
+        return
+    if kind in ("LetEffect", "EffectStmt"):
+        # A bracket's own walk order (the checker lowers it the same way):
+        # the `setup` statements open a block whose bindings stay in view
+        # through the acquisition (the checker restores the outer locals only
+        # AFTER lowering the acquire) and drop when the block closes; the
+        # binding itself is registered after the acquisition and IS in view
+        # in the site `undo`: the own-undo exemption (`let store = effect
+        # Map.new() undo store.drop()` names its own handle there).
+        setup = getattr(st, "setup", None) or ()
+        if setup:
+            emit("enter", "-")
+            _g1_walk_stmts(setup, emit, intercept_keys)
+            _g1_walk_expr(getattr(st, "acquire", None), emit)
+            emit("leave", "-")
+        else:
+            _g1_walk_expr(getattr(st, "acquire", None), emit)
+        if kind == "LetEffect":
+            bind = getattr(st, "bind", None)
+            if isinstance(bind, str):
+                emit("bind", bind)
+        _g1_walk_expr(getattr(st, "undo", None), emit)
+        return
+    # generic: every field as an expression (the ground `_value_names`
+    # covers), then the binding the statement introduces, after its uses
+    binds: list[str] = []
+    if kind in _BINDING_NODES and kind != "ForStmt":
+        for attr in ("name", "bind"):
+            value = getattr(st, attr, None)
+            if isinstance(value, str):
+                binds.append(value)
+    pattern_names: set[str] = set()
+    if kind == "LetPatternStmt":
+        _pattern_names(getattr(st, "pattern", None), pattern_names)
+    for f in dataclasses.fields(st):
+        if f.name in ("name", "bind", "pattern", "line"):
+            continue
+        _g1_walk_expr(getattr(st, f.name), emit)
+    for name in sorted(pattern_names):
+        emit("bind", name)
+    for name in binds:
+        emit("bind", name)
+
+
+def _top_level_binds(stmts) -> set[str]:
+    """The names a scope's DIRECT statements bind (block scope, issue #3838):
+    a `let`/`var`/`let … = effect` at the scope's top level, a destructuring
+    pattern, an approval or call result bind. A loop or stream binder binds
+    its BODY block, not the top level, so it is not here; the GEV stream
+    carries it inside that block's enter/leave."""
+    out: set[str] = set()
+    for st in stmts or ():
+        kind = type(st).__name__
+        if kind in ("ForStmt", "StreamIterStmt"):
+            continue
+        if kind in _BINDING_NODES:
+            for attr in ("name", "bind"):
+                value = getattr(st, attr, None)
+                if isinstance(value, str):
+                    out.add(value)
+        if kind == "LetPatternStmt":
+            _pattern_names(getattr(st, "pattern", None), out)
+    return out
+
+
 def access_rows(rel: str, comp, scope_heads: dict[str, set[str]],
                 file_kinds: dict[str, str]) -> list[str]:
-    """The `GAS`/`GAU`/`GAL` rows of one component, one group per scope.
+    """The `GAS`/`GAU`/`GAL`/`GEV` rows of one component, one group per scope.
 
     A scope uses the roots of its call heads and the names it reads in value
     position (`nope + v` in a provide body is refused as `nope` is not a
-    declared requirement, issue #1699's block-arm fixture), and binds the
-    names `_bound_names` finds in its own statements. A provide method also
-    sees its parameters and the activation bindings made before its `provide`
-    block; it does NOT see a name another method binds. An `intercept` target
-    that is not a provision is a `key` use of the activation scope: a
-    dependency key (Def. 30), which no binding shadows. One on a provision is
-    a different refusal (issue #1809)."""
+    declared requirement, issue #1699's block-arm fixture). `GAL` lists the
+    names the scope's DIRECT statements bind (block scope, issue #3838); the
+    full binding structure travels in the `GEV` event stream, which the
+    verdict folds. A provide method also sees its parameters and the
+    activation bindings made before its `provide` block, emitted as the
+    stream's opening `bind` events; it does NOT see a name another method
+    binds. An `intercept` target that is not a provision is a `key` use of
+    the activation scope: a dependency key (Def. 30), which no binding
+    shadows. One on a provision is a different refusal (issue #1809)."""
     provided = {key for key, _svc, _line in comp.provides}
     activation = [s for s in comp.body if not isinstance(s, ProvideStmt)]
-    scopes: list[tuple[str, list, set[str]]] = []
+    # (label, statements, GAL names, the stream's opening binds)
+    scopes: list[tuple[str, list, set[str], list[str]]] = []
     seen: list = []   # the activation statements before the current provide
     for stmt in comp.body:
         if isinstance(stmt, ProvideStmt):
             before = _bound_names(seen)
             for pm in stmt.methods:
                 label = f"{stmt.key}.{pm.name}"
-                bound = _bound_names(pm.body) | set(pm.params or []) | before
-                scopes.append((label, pm.body or [], bound))
+                opening = sorted(set(pm.params or ()) | before)
+                scopes.append((label, pm.body or [],
+                               _top_level_binds(pm.body) | set(pm.params or ())
+                               | before, opening))
         else:
             seen.append(stmt)
     rows: list[str] = []
     if activation:
-        scopes.insert(0, ("activation", activation, _bound_names(activation)))
-    for label, stmts, bound in scopes:
+        scopes.insert(0, ("activation", activation,
+                          _top_level_binds(activation), []))
+    for label, stmts, bound, opening in scopes:
         roots = set(scope_heads.get(label, set())) | (_value_names(stmts)
                                                        - {"config"})
         uses: dict[str, str] = {}
@@ -4155,16 +4371,146 @@ def access_rows(rel: str, comp, scope_heads: dict[str, set[str]],
             if not root or root.startswith("@"):
                 continue  # a receiver written in place: its own heads are walked
             uses[root] = file_kinds.get(root, "none")
+        intercept_keys: tuple[str, ...] = ()
         if label == "activation":
-            for stmt in activation:
-                if type(stmt).__name__ == "InterceptStmt" \
-                        and stmt.key not in provided:
-                    uses[stmt.key] = "key"
+            intercept_keys = tuple(
+                stmt.key for stmt in activation
+                if type(stmt).__name__ == "InterceptStmt"
+                and stmt.key not in provided)
+            for key in intercept_keys:
+                uses[key] = "key"
         rows.append("\t".join(["GAS", rel, comp.name, label]))
         for root, kind in sorted(uses.items()):
             rows.append("\t".join(["GAU", rel, comp.name, label, root, kind]))
         for name in sorted(bound):
             rows.append("\t".join(["GAL", rel, comp.name, label, name]))
+        # the scope's sequential lexical walk (block scope, issue #3838)
+        events: list[tuple[str, str]] = []
+
+        def emit(kind: str, name: str) -> None:
+            events.append((kind, name))
+
+        for name in opening:
+            emit("bind", name)
+        _g1_walk_stmts(stmts, emit, intercept_keys)
+        for ord_, (kind, name) in enumerate(events):
+            rows.append("\t".join(["GEV", rel, comp.name, label,
+                                   str(ord_), kind, name]))
+    return rows
+
+
+# ----------------------------- acquire position (issue #3838)
+#
+# Inside a provide-method body the checker admits a let-effect bind only when
+# its acquisition is `spawn`, a result-declared host verb on a host local
+# (item 397's compare-and-set), or a direct call to a `witnessed` extern (issue
+# #3838's lift); anything else is refused G4/acquire, "only `spawn` may be
+# acquired inside a provide-method body" (`lower._do_registering`). No model
+# row covered that position rule, so the refusal of the issue-#3838 fixture
+# was the fatal missed-G4. The export carries one fact per bind site the
+# checker's walk reaches (the method's top level and its `if`/`else` arms at
+# any depth; a `verified` bracket and a `while`/`for` body are refused before
+# the site is reached, with a refusal that carries no guarantee code), with
+# the acquisition head's class; the rule over the classes is the model's
+# (`RevL.G4AcquirePosition`), folded by the reference and the oracle.
+#
+#   GAP <file> <comp> <scope> <ord> <head> <class>
+#       class is `spawn`, `witnessed`, `host-result` or `other`.
+
+#: The acquire-position classes a bind site in a provide-method body can carry.
+ACQUIRE_POSITION_CLASSES = ("spawn", "witnessed", "host-result", "other")
+
+
+def _host_locals_of(comp) -> dict[str, str]:
+    """The host locals of one component as the checker records them
+    (`env.host_locals`): a name an activation-body effect bracket binds to a
+    host-family acquisition (`let store = effect Map.new() …`), mapped to its
+    family (`Map`). A provide method sees the activation's host locals; a
+    method body cannot create one (its acquisitions are refused before the
+    binding exists)."""
+    locals_: dict[str, str] = {}
+    for stmt in comp.body:
+        if isinstance(stmt, ProvideStmt):
+            continue
+        for node in (stmt,):
+            stack = [node]
+            while stack:
+                cur = stack.pop()
+                if isinstance(cur, LetEffect):
+                    bind = getattr(cur, "bind", None)
+                    acquire = getattr(cur, "acquire", None)
+                    if isinstance(bind, str) and isinstance(acquire, ExprCall):
+                        route = _route_values(acquire.callee)
+                        if route is not None and route[0] in _HOST_CALLABLES:
+                            locals_[bind] = route[0]
+                if dataclasses.is_dataclass(cur) and not isinstance(cur, type):
+                    for f in dataclasses.fields(cur):
+                        stack.append(getattr(cur, f.name))
+                elif isinstance(cur, (list, tuple)):
+                    stack.extend(cur)
+    return locals_
+
+
+def _acquire_position_class(acquire, witnessed: set[str],
+                            host_locals: dict[str, str]) -> tuple[str, str]:
+    """One bind site's acquisition head and its acquire-position class,
+    read the way `lower._do_registering` reads the lowered acquire: a
+    `spawn` expression; a direct call to a `witnessed` extern; a call on a
+    host local whose `family.method` the result column declares
+    (`_HOST_RESULT_SIG`, today `Map.insert_if_absent`); anything else is
+    `other`, which the checker refuses in this position."""
+    if isinstance(acquire, SpawnExpr):
+        return str(getattr(acquire, "component", "-")), "spawn"
+    if isinstance(acquire, ExprCall):
+        route = _route_values(acquire.callee)
+        if route is not None:
+            root, chain = route
+            if not chain and root in witnessed:
+                return root, "witnessed"
+            if chain:
+                family = host_locals.get(root)
+                if family is not None \
+                        and f"{family}.{chain}" in _HOST_RESULT_SIG:
+                    return root, "host-result"
+            return root, "other"
+    return "-", "other"
+
+
+def acquire_position_rows(rel: str, comp, extern_class_of: dict) -> list[str]:
+    """The `GAP` rows of one component: one per let-effect bind site inside
+    a provide-method body, at the method's top level and under its `if`/`else`
+    arms at any depth, the reach of `lower._do_registering`. Facts only:
+    which classes are legal here is the model's `RevL.G4AcquirePosition`."""
+    witnessed = {name for name, cls in extern_class_of.items()
+                 if cls == "witnessed"}
+    host_locals = _host_locals_of(comp)
+    rows: list[str] = []
+    for stmt in comp.body:
+        if not isinstance(stmt, ProvideStmt):
+            continue
+        for pm in stmt.methods:
+            label = f"{stmt.key}.{pm.name}"
+            sites: list[tuple[str, str]] = []
+
+            def walk(stmts) -> None:
+                for st in stmts or ():
+                    kind = type(st).__name__
+                    if kind == "LetEffect":
+                        if not getattr(st, "verified", False):
+                            sites.append(_acquire_position_class(
+                                getattr(st, "acquire", None),
+                                witnessed, host_locals))
+                    elif kind == "IfStmt":
+                        walk(getattr(st, "then", None))
+                        walk(getattr(st, "otherwise", None))
+                    # a `while`/`for` body is not entered: the checker
+                    # refuses a bracket there before the position rule, with
+                    # a refusal that carries no guarantee code
+
+            walk(pm.body)
+            for ord_, (head, cls) in enumerate(sites):
+                rows.append("\t".join(["GAP", rel, comp.name, label,
+                                       str(ord_), head, cls]))
     return rows
 
 
@@ -6024,9 +6370,13 @@ def export() -> tuple[list[str], dict[str, dict], dict[str, object]]:
             # async-colour facts (AS/AG, issue #1808)
             tsv.extend(async_rows(rel, c, _AsyncCtx(
                 require_map, handles, psvc, aliases), svc_objs, psvc))
-            # declared-access facts (GAS/GAU/GAL, issues #1807 and #2744),
-            # per scope
+            # declared-access facts (GAS/GAU/GAL/GEV, issues #1807, #2744 and
+            # #3838), per scope
             tsv.extend(access_rows(rel, c, scope_heads, file_root_kinds))
+            # acquire-position facts (GAP, issue #3838): the let-effect bind
+            # sites inside each provide-method body, with the acquisition
+            # head's class
+            tsv.extend(acquire_position_rows(rel, c, extern_class_of))
             for idx, kind, heads, inverse in terms:
                 tsv.append("\t".join(["I", rel, c.name, str(idx), kind,
                                        ",".join(heads), ",".join(inverse)]))
@@ -7173,6 +7523,59 @@ def a2_coverage() -> list[str]:
 #: `deferred_coverage`.
 _DEFERRED_FILES: dict = {}
 
+#: What the REFERENCE decided for each file carrying a `GAP` site: (admitted,
+#: the site classes). Filled by `reference_from_tsv`, read by
+#: `acquire_position_coverage`.
+_ACQUIRE_POSITION_FILES: dict = {}
+
+
+def acquire_position_coverage() -> list[str]:
+    """The non-vacuity ratchet for the `GAQ` row (issue #3838).
+
+    A row that said `ok` over files with no bind site in a provide-method
+    body would agree over nothing. The corpus must EXERCISE the rule on both
+    sides of it:
+
+      * a file ADMITTED with at least one site (`spawn`, `witnessed` and
+        `host-result` sites all appear where the checker admits);
+      * a file REFUSED for an `other` site (the issue-#3838 fixture's
+        `acquire` extern bind).
+
+    The verdict is the model's `RevL.G4AcquirePosition.acquirePositionB` on
+    the Lean side, so a reference that drifted to admit an `other` site
+    diverges from the Lean row. Returns findings, treated as gate failures.
+    """
+    witnesses = {
+        "an admitted file with a bind site in a provide-method body":
+            lambda ok, classes: ok and bool(classes),
+        "an admitted file with a `spawn` site":
+            lambda ok, classes: ok and "spawn" in classes,
+        "an admitted file with a `witnessed` site":
+            lambda ok, classes: ok and "witnessed" in classes,
+        "an admitted file with a `host-result` site":
+            lambda ok, classes: ok and "host-result" in classes,
+        "a file refused for an `other` site":
+            lambda ok, classes: not ok and "other" in classes,
+    }
+    findings: list[str] = []
+    found: dict[str, str] = {}
+    for label, test in witnesses.items():
+        hit = next((rel for rel, (ok, classes)
+                    in sorted(_ACQUIRE_POSITION_FILES.items())
+                    if test(ok, classes)), None)
+        if hit is None:
+            findings.append(f"acquire position coverage: NO witness of "
+                            f"{label}: the GAQ row would agree vacuously")
+        else:
+            found[label] = hit
+    if not findings:
+        sites = sum(1 for _ok, classes in _ACQUIRE_POSITION_FILES.values()
+                    if classes)
+        print(f"acquire position coverage: "
+              f"{len(_ACQUIRE_POSITION_FILES)} files, {sites} carry a site; "
+              f"witnesses " + ", ".join(sorted(set(found.values()))))
+    return findings
+
 
 def deferred_coverage() -> list[str]:
     """The non-vacuity ratchet for the `DF` row (issue #1742).
@@ -7705,6 +8108,11 @@ _ACCESS_ROWS: dict = {}
 #: the component with its bindings POOLED to show the per-scope reading bites.
 _ACCESS_FACTS: dict = {}
 
+#: The verdict's own class of every root, as `(file, comp, scope, root) ->
+#: class`. Filled by `reference_from_tsv`, read by `access_coverage`'s
+#: separate-scopes witness.
+_ACCESS_ROOT_CLASSES: dict = {}
+
 
 def _g1_classify(declared: set, bound: set, kind: str, root: str) -> str:
     """`RevL.G1Access.classify` respelled in Python, so the reference's
@@ -7719,6 +8127,59 @@ def _g1_classify(declared: set, bound: set, kind: str, root: str) -> str:
     if kind in ("callable", "imported", "host", "ctor"):
         return kind
     return "declared" if root in declared else "undeclared"
+
+
+def _g1_event_class(declared: set, kind: str, root: str, in_view: bool) -> str:
+    """The class of ONE use event (block scope, issue #3838): an `intercept`
+    target (`key`) is never shadowed, a root in view at its use site is
+    `bound`, and anything else falls through to what the file resolves it to
+    or to the declared requirements, as `_g1_classify` does. This is
+    `RevL.G1Access.eventClass` respelled in Python."""
+    if kind == "key":
+        return "declared" if root in declared else "undeclared"
+    if in_view:
+        return "bound"
+    if kind in ("callable", "imported", "host", "ctor"):
+        return kind
+    return "declared" if root in declared else "undeclared"
+
+
+def _g1_scope_classes(declared: set, uses: dict[str, str],
+                      events: list[tuple[int, str, str]]) -> dict[str, str]:
+    """Fold one scope's GEV event stream into the class of each root it uses
+    (block scope, issue #3838). The fold is the checker's name resolution:
+    `enter` opens a block, `leave` closes it, `bind` adds a name to the top
+    block, and a `use` is in view when its root sits in some block of the
+    stack at that point. A root is `undeclared` when any of its uses
+    classifies so, `bound` when any use is in view, and otherwise carries the
+    fall-through class its file kind and the declared requirements give it.
+    This is `RevL.G1Access.scopeEventsB` respelled in Python."""
+    stack: list[set[str]] = [set()]
+    views: dict[str, list[bool]] = {}
+    for _ord, kind, name in events:
+        if kind == "enter":
+            stack.append(set())
+        elif kind == "leave":
+            if len(stack) > 1:
+                stack.pop()
+        elif kind == "bind":
+            stack[-1].add(name)
+        elif kind == "use":
+            views.setdefault(name, []).append(
+                any(name in block for block in stack))
+    classes: dict[str, str] = {}
+    for root, kind in uses.items():
+        seen = {_g1_event_class(declared, kind, root, v)
+                for v in views.get(root, [])}
+        if not seen:
+            seen = {_g1_event_class(declared, kind, root, False)}
+        if "undeclared" in seen:
+            classes[root] = "undeclared"
+        elif "bound" in seen:
+            classes[root] = "bound"
+        else:
+            classes[root] = sorted(seen)[0]
+    return classes
 
 
 def access_coverage() -> list[str]:
@@ -7762,11 +8223,14 @@ def access_coverage() -> list[str]:
                         for root, kind in uses.items())
         if not ok and pooled_ok:
             witnesses["pooled"] = witnesses["pooled"] or key
+        # the separate witness reads the VERDICT's own per-root classes (the
+        # block-scope fold's output), not a flat re-decision over `GAL`:
+        # since issue #3838 the verdict folds the GEV stream, and `GAL` carries
+        # only the scope's top-level bindings
         classes_of: dict[str, set] = {}
-        for _s, bound, uses in scopes:
-            for root, kind in uses.items():
-                classes_of.setdefault(root, set()).add(
-                    _g1_classify(declared, bound, kind, root))
+        for (f, c, _s, root), cls in _ACCESS_ROOT_CLASSES.items():
+            if (f, c) == key:
+                classes_of.setdefault(root, set()).add(cls)
         if ok and any("bound" in c and len(c) > 1 for c in classes_of.values()):
             witnesses["separate"] = witnesses["separate"] or key
     labels = {"refused": "a component refused for an undeclared access root",
@@ -7882,7 +8346,10 @@ class Verdicts(NamedTuple):
     enumerates declares, and seeds every declared parameter of each scope, the obligation
     `RevL.G1Coverage.coversAccessBodyB` states, issue #2744), and `ev`
     EV rows (G4 emission value: an emission is reached only by a call, never
-    as a function value, issues #2842 and #2834)."""
+    as a function value, issues #2842 and #2834), and `acquire_pos` GAQ rows
+    (G4 acquire position: a let-effect bind inside a provide-method body
+    acquires only `spawn`, a result-declared host verb or a `witnessed`
+    extern, issue #3838)."""
     files: dict[str, tuple[str, str, str]]
     comps: dict[tuple[str, str], str]
     providers: dict[tuple[str, str, str, str, str], str]
@@ -7923,6 +8390,7 @@ class Verdicts(NamedTuple):
     ir_kept: dict[str, str]
     splits: dict[str, tuple]
     cards: dict[tuple[str, str, str], str]
+    acquire_pos: dict[str, str]
 
     def total(self) -> int:
         return (len(self.files) + len(self.comps) + len(self.providers)
@@ -7943,7 +8411,7 @@ class Verdicts(NamedTuple):
                 + len(self.g1cov) + len(self.g1scope)
                 + len(self.g1class)
                 + len(self.ev) + len(self.ir_disjoint) + len(self.ir_kept) + len(self.splits)
-                + len(self.cards))
+                + len(self.cards) + len(self.acquire_pos))
 
 
 
@@ -7992,6 +8460,7 @@ def parse_verdicts(text: str) -> Verdicts:
     g1scope: dict[tuple[str, str, str], str] = {}
     g1class: dict[tuple[str, str, str, str], str] = {}
     ev: dict[str, str] = {}
+    acquire_pos: dict[str, str] = {}
     ir_disjoint: dict[str, str] = {}
     ir_kept: dict[str, str] = {}
     cards: dict[tuple[str, str, str], str] = {}
@@ -8086,6 +8555,9 @@ def parse_verdicts(text: str) -> Verdicts:
         elif parts[0] == "DF" and len(parts) == 3:
             # G4 deferred position (issue #1742): file -> ok|fail.
             deferred[parts[1]] = parts[2].split("=", 1)[1]
+        elif parts[0] == "GAQ" and len(parts) == 3:
+            # G4 acquire position (issue #3838): file -> ok|fail.
+            acquire_pos[parts[1]] = parts[2].split("=", 1)[1]
         elif parts[0] == "EV" and len(parts) == 3:
             # G4 emission value (issues #2842, #2834): file -> ok|fail.
             ev[parts[1]] = parts[2].split("=", 1)[1]
@@ -8218,7 +8690,8 @@ def parse_verdicts(text: str) -> Verdicts:
                     a2, deferred, approvals, bindings, access,
                     async_sites, async_sigs, preludes, intercepts, methods,
             places, model_reach, councils, g9, retain, inv, sw, a5, gc, g1cov,
-            g1scope, g1class, ev, ir_disjoint, ir_kept, splits, cards)
+            g1scope, g1class, ev, ir_disjoint, ir_kept, splits, cards,
+            acquire_pos)
 
 
 
@@ -8980,6 +9453,21 @@ def reference_from_tsv(tsv: list[str]) -> Verdicts:
         deferred[rel] = "fail" if bad else "ok"
         _DEFERRED_FILES[rel] = (not bad, frozenset(mine))
 
+    # GAQ rows (G4 acquire position, issue #3838), recomputed INDEPENDENTLY
+    # from the GAP rows with the checker's own rule (`lower._do_registering`):
+    # a let-effect bind inside a provide-method body is legal only when its
+    # acquisition is `spawn`, a result-declared host verb or a `witnessed`
+    # extern; any `other` site refuses the file. One verdict per file that
+    # carries a site; a file with no site has no row and no verdict.
+    gaprows = [r for r in rows if r and r[0] == "GAP" and len(r) == 7]
+    _ACQUIRE_POSITION_FILES.clear()
+    acquire_pos: dict[str, str] = {}
+    for rel in sorted({r[1] for r in gaprows}):
+        mine = [r[6] for r in gaprows if r[1] == rel]
+        bad = [c for c in mine if c == "other"]
+        acquire_pos[rel] = "fail" if bad else "ok"
+        _ACQUIRE_POSITION_FILES[rel] = (not bad, frozenset(mine))
+
     # EV rows (G4 emission value, issues #2842 and #2834), recomputed
     # INDEPENDENTLY from the EVR rows with the checker's own rule (`lower.
     # _refuse_effect_position_bound_externs_in_fn_body` and the component
@@ -9045,15 +9533,20 @@ def reference_from_tsv(tsv: list[str]) -> Verdicts:
         _BINDING_ROWS[key] = (ok, sum(1 for k, _n in events if k == "bind"),
                               any(k == "enter" for k, _n in events))
 
-    # G1 verdicts (declared access, issues #1807 and #2744), recomputed from
-    # the M, GAS, GAU and GAL rows. The CLASSIFICATION is recomputed here in
-    # Python (`_g1_classify`), per scope: a root is `bound` where THAT scope
-    # binds it, resolves to what the file says it is, or is a declared
-    # requirement or undeclared. A scope is admitted when no root is
-    # undeclared, and a component when every scope is.
+    # G1 verdicts (declared access, issues #1807, #2744 and #3838), recomputed
+    # from the M, GAS, GAU, GAL and GEV rows. The CLASSIFICATION is recomputed
+    # here in Python, per scope, by folding the scope's GEV event stream (block
+    # scope, issue #3838): a use is IN VIEW when its root sits in some block
+    # of the stack at that point in the walk, and a root is `bound` where any
+    # of its uses is in view, resolves to what the file says it is, or is a
+    # declared requirement or undeclared (`_g1_event_class`). A scope is
+    # admitted when no root is undeclared, and a component when every scope
+    # is. `GAL` (the scope's top-level bindings) remains the surface the
+    # coverage ratchet pools; the verdict reads the stream.
     g1_scopes: dict[tuple[str, str], list[str]] = {}
     g1_uses: dict[tuple[str, str, str], dict[str, str]] = {}
     g1_bound: dict[tuple[str, str, str], set[str]] = {}
+    g1_events: dict[tuple[str, str, str], list[tuple[int, str, str]]] = {}
     for r in rows:
         if not r:
             continue
@@ -9063,8 +9556,12 @@ def reference_from_tsv(tsv: list[str]) -> Verdicts:
             g1_uses.setdefault((r[1], r[2], r[3]), {})[r[4]] = r[5]
         elif r[0] == "GAL" and len(r) == 5:
             g1_bound.setdefault((r[1], r[2], r[3]), set()).add(r[4])
+        elif r[0] == "GEV" and len(r) == 7:
+            g1_events.setdefault((r[1], r[2], r[3]), []).append(
+                (int(r[4]), r[5], r[6]))
     _ACCESS_ROWS.clear()
     _ACCESS_FACTS.clear()
+    _ACCESS_ROOT_CLASSES.clear()
     for r in mrows:
         key = (r[1], r[2])
         declared = {x for x in r[3].split(",") if x}
@@ -9075,10 +9572,14 @@ def reference_from_tsv(tsv: list[str]) -> Verdicts:
             skey = (r[1], r[2], label)
             bound = g1_bound.get(skey, set())
             uses = g1_uses.get(skey, {})
+            events = sorted(g1_events.get(skey, []))
+            classes = _g1_scope_classes(declared, uses, events)
             scope_ok = True
-            for root, kind in sorted(uses.items()):
-                cls = _g1_classify(declared, bound, kind, root)
+            for root in sorted(uses):
+                cls = classes.get(root) or _g1_event_class(
+                    declared, uses[root], root, False)
                 g1class[(r[1], r[2], label, root)] = cls
+                _ACCESS_ROOT_CLASSES[(r[1], r[2], label, root)] = cls
                 seen_classes.add(cls)
                 scope_ok = scope_ok and cls != "undeclared"
             g1scope[skey] = "ok" if scope_ok else "fail"
@@ -9175,7 +9676,7 @@ def reference_from_tsv(tsv: list[str]) -> Verdicts:
                     async_sites, async_sigs, preludes, intercepts, methods,
                     places, model_reach, councils, g9, retain, inv, sw, a5,
                     gc, g1cov, g1scope, g1class, ev, ir_disjoint, ir_kept, splits,
-                    cards)
+                    cards, acquire_pos)
 
 
 #: What the REFERENCE decided for each config field, for the CD row's
@@ -9523,9 +10024,14 @@ def checker_alignment(file_facts: dict, componentless: list[str],
         # the same way: an EV failure clears a G4 `emission-value` refusal,
         # and one over an accepted file is `formal-strict`.
         ev_fail = v.ev.get(rel, "ok") == "fail"
+        # The GAQ row is a sixth rule under G4 (issue #3838): a GAQ failure
+        # clears a G4 `acquire` refusal that carries the acquire-position
+        # sentence, and one over an accepted file is `formal-strict`.
+        aq_fail = v.acquire_pos.get(rel, "ok") == "fail"
         formal_clean = vrow[0] == "ok" and vrow[2] == "ok" and all(
             x == "ok" for _, x in g4_rows + a9_rows + a2_rows) \
-            and not df_fail and not ev_fail and not bu_fail and not g1_fail and not a1_fail \
+            and not df_fail and not ev_fail and not aq_fail \
+            and not bu_fail and not g1_fail and not a1_fail \
             and not pl_fail and not ic_fail and not ms_fail \
             and not mp_fail and not ma_fail and not cv_fail and not g9_fail \
             and not rt_fail and not inv_fail and not sw_fail \
@@ -9596,6 +10102,19 @@ def checker_alignment(file_facts: dict, componentless: list[str],
             # refusal the rows see is `agree-G4` and a refusal the rows
             # admit is the model being weaker, and fatal.
             record("agree-G4" if sw_fail else "missed-G4", rel)
+        elif code == "G4" and category == "acquire" \
+                and ACQUIRE_POSITION_MESSAGE in checker_message(rel):
+            # The acquire-position rule (issue #3838, `lower._do_registering`):
+            # a let-effect bind inside a provide-method body acquires only
+            # `spawn`, a result-declared host verb or a `witnessed` extern;
+            # anything else is refused with this sentence. The rule is
+            # decided per site by the `GAP` rows (`RevL.G4AcquirePosition`),
+            # so a refusal the rows see is `agree-G4` and a refusal the rows
+            # admit is the model being weaker, and fatal. Keyed on the
+            # sentence as well as the category, because `G4`/`acquire` also
+            # carries the host-acquire rule and the value/call twins of this
+            # rule, which other rows decide and which fall through.
+            record("agree-G4" if aq_fail else "missed-G4", rel)
         elif code == "G4":
             record("agree-G4" if raw_found else "missed-G4", rel)
         elif code in ("G2", "G3"):
@@ -10383,6 +10902,7 @@ ROW_KINDS = (
     ("configs", "CD config is data (G4)"),
     ("a2", "A2 acquisition order"),
     ("deferred", "DF deferred position (G4)"),
+    ("acquire_pos", "GAQ acquire position (G4)"),
     ("approvals", "AP approval floor (G4)"),
     ("bindings", "BU binding uniqueness (G6)"),
     ("access", "G1 declared access"),
@@ -10799,6 +11319,7 @@ def main() -> int:
     mismatches.extend(config_coverage())
     mismatches.extend(a2_coverage())
     mismatches.extend(deferred_coverage())
+    mismatches.extend(acquire_position_coverage())
     mismatches.extend(emission_value_coverage())
     mismatches.extend(approval_coverage())
     mismatches.extend(binding_coverage())

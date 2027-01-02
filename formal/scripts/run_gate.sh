@@ -371,6 +371,17 @@ python3 scripts/axioms_gate.py \
   RevL.G1Access.same_use_two_classes \
   RevL.G1Access.file_kinds_resolve_without_a_requirement \
   RevL.G1Access.g1_scope_access_not_vacuous \
+  RevL.G1Access.scopeEventsB_iff \
+  RevL.G1Access.componentEventsB_iff \
+  RevL.G1Access.block_fixtures_decided \
+  RevL.G1Access.block_scope_bites \
+  RevL.G1Access.g1_block_scope_not_vacuous \
+  RevL.G4AcquirePosition.legalB_iff \
+  RevL.G4AcquirePosition.other_refused \
+  RevL.G4AcquirePosition.acquirePositionB_iff \
+  RevL.G4AcquirePosition.refused_of_mem \
+  RevL.G4AcquirePosition.fixtures_decided \
+  RevL.G4AcquirePosition.acquire_position_not_vacuous \
   RevL.G1Coverage.coversAccessB_iff \
   RevL.G1Coverage.scopeParamNames_eq \
   RevL.G1Coverage.coversAccessBodyB_iff \
@@ -556,6 +567,9 @@ python3 scripts/axioms_gate.py \
   RevLOracle.bindingRowB_iff \
   RevLOracle.accessRowB_iff \
   RevLOracle.scopeAccessRowB_iff \
+  RevLOracle.scopeEventsRowB_iff \
+  RevLOracle.componentEventsRowB_iff \
+  RevLOracle.acquirePositionRowB_iff \
   RevLOracle.className_inj \
   RevLOracle.asyncRowB_iff \
   RevLOracle.sigRowB_iff \
