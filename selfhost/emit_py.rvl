@@ -1695,7 +1695,7 @@ fn is_computer_use_token(token: Str) -> Bool {
 // computer-use verb. The index is keyed on the emission class, and the token
 // falls back to the extern's own name when it declares no capability — never a
 // computer-use verb — so the two cases are the same test.
-fn ui_extern_names(externs: List[Any]) -> List[Str] {
+pub fn ui_extern_names(externs: List[Any]) -> List[Str] {
   var out = []
   for (ext of externs) {
     if (value_str(value_field(ext, "class")) != "emission") { continue }
@@ -2795,6 +2795,12 @@ fn reaches_value_emission(node: Any, externs: List[Any]) -> Bool {
 // emission NESTED inside a larger expression renders a loud UNSUPPORTED marker
 // rather than a bare call the WAL would never see.
 fn method_value(node: Any, externs: List[Any]) -> Str {
+  // issue #4260/#1457: a deferred emission call enqueues in every value
+  // position (the reference checks it in _expr's call arm, after value-
+  // emission routing, which excludes deferred externs); check it here first,
+  // before is_value_emission would fire the call at once.
+  let deferred = deferred_extern(node, externs)
+  if (!value_is_null(deferred)) { return deferred_enqueue(node, deferred) }
   if (is_value_emission(node, externs)) { return extern_emit_fire(node) }
   if (reaches_value_emission(node, externs)) { return "<<UNSUPPORTED-NESTED-VALUE-EMISSION>>" }
   return cexpr(node)
@@ -2913,6 +2919,16 @@ fn method_step(step: Any, indent: Int, provide_name: Str, method_name: Str, comp
       var out = [line(indent, emission_fire(value_field(step, "expr")))]
       out = out.push(line(indent, `_revl_frame.compensation_method(${inverse_lambda(step, "compensate", "")}: ${cexpr(value_field(step, "compensate"))}${call_kwarg(value_field(step, "compensate"), "")})`))
       return { lines: out, counter: counter }
+    }
+    // issue #4260: a method-site emit of an extern with a DECLARED compensate
+    // owes a registration this port has not ported (#1592); mark it loud (the
+    // driver refuses the marker) rather than fire with no offset. Computer-use
+    // externs self-register via declared_crossing (the unit above), as the
+    // reference's _method_compensated_extern excludes them.
+    let ext_comp = compensated_extern(value_field(step, "expr"), externs)
+    if (!value_is_null(ext_comp)
+        && !list_contains(ui_extern_names(externs), value_str(value_field(ext_comp, "name")))) {
+      return { lines: [line(indent, "<<UNSUPPORTED-METHODSTEP:extern-declared-compensate>>")], counter: counter }
     }
     var out = [line(indent, emission_fire(value_field(step, "expr")))]
     return { lines: out, counter: counter }
