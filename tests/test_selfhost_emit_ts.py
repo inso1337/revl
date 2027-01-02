@@ -330,6 +330,12 @@ CORPUS = [
     # say why in their own `CORPUS` comment.
     "../emit_py_corpus/ui_transaction_unit.rvl",
     "to_char.rvl",  # Int.to_char, the primitive behind str_char (issue #2285)
+    # Issue #4043: `concat` shared by Str, List and Bytes routes through
+    # `revlConcat`, which dispatches on the receiver at run time — a Bytes
+    # receiver is a Uint8Array, which has no `.concat`, so the bare lowering
+    # threw at run time while both emitters agreed. Added FAILING FIRST on
+    # the reference side: node threw `TypeError` on the Bytes call.
+    "bytes_concat.rvl",
     # Issue #2501: a ternary acquisition renders as a `(`-led line, which JS
     # ASI glued onto the `journalBegin()` above it; the reference `;`-leads it
     # at both bracket sites and the port must agree. Issue #2508: the same

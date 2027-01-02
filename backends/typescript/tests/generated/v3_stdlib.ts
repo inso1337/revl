@@ -91,6 +91,22 @@ function revlSplit(s: string, sep: string): string[] {
   return sep === "" ? Array.from(s) : s.split(sep)
 }
 
+function revlConcat(a: string, b: string): string
+function revlConcat(a: Uint8Array, b: Uint8Array): Uint8Array
+function revlConcat<T>(a: T[], b: T[]): T[]
+function revlConcat(a: unknown, b: unknown): string | Uint8Array | unknown[]
+function revlConcat(a: unknown, b: unknown): string | Uint8Array | unknown[] {
+  if (typeof a === "string") return a + (b as string)
+  if (a instanceof Uint8Array) {
+    const bs = b as Uint8Array
+    const out = new Uint8Array(a.length + bs.length)
+    out.set(a)
+    out.set(bs, a.length)
+    return out
+  }
+  return (a as unknown[]).concat(b as unknown[])
+}
+
 export interface Row {
   id: bigint
   name: string
@@ -109,7 +125,7 @@ export function sliced(xs: bigint[]): bigint[] {
 }
 
 export function concatLists(a: bigint[], b: bigint[]): bigint[] {
-    return a.concat(b)
+    return revlConcat(a, b)
 }
 
 export function splitOn(s: string, sep: string): string[] {

@@ -1,0 +1,19 @@
+// Issue #4043: `concat` is shared by Str, List and Bytes, and the builtin
+// node carries no receiver type, so the ts emitter routes it through
+// `revlConcat`, which dispatches on the receiver at run time — the same
+// pattern `slice` already uses. A Bytes receiver is a Uint8Array, which has
+// no `.concat`: the bare lowering threw `TypeError: ... concat is not a
+// function` at run time while the module still parsed. Str and List keep
+// their exact previous behaviour; only Bytes gains a working path. Added
+// FAILING FIRST: node threw on the Bytes call before the helper existed.
+fn joinText(a: Str, b: Str) -> Str {
+  return a.concat(b)
+}
+
+fn joinList(xs: List[Int], ys: List[Int]) -> List[Int] {
+  return xs.concat(ys)
+}
+
+fn joinBytes(a: Bytes, b: Bytes) -> Bytes {
+  return a.concat(b)
+}

@@ -4019,7 +4019,7 @@ def _ts_builtin(method, target: str, args: list, arg_nodes: list, ctx: "_Ctx",
     if method == "to_int32":
         return f"revlI32(Number({target}))"
     if method == "concat":
-        return f"{target}.concat({args[0]})"
+        return f"revlConcat({target}, {args[0]})"
     if method == "indexOf":
         if len(args) == 2:
             # `indexOf(v, from)` (issue #3512): `from` is a code-point (Str) or
@@ -5189,6 +5189,8 @@ def _revl_helpers(ir: dict) -> list[str]:
         out.extend([_REVL_INDEX_FROM_HELPER, ""])
     if _uses_split(ir):
         out.extend([_REVL_SPLIT_HELPER, ""])
+    if _uses_concat(ir):
+        out.extend([_REVL_CONCAT_HELPER, ""])
     if _uses_str_cmp(ir):
         out.extend([_REVL_STR_CMP_HELPER, ""])
     if _uses_parse_int(ir):
@@ -5289,6 +5291,18 @@ def _uses_split(node) -> bool:
         return any(_uses_split(v) for v in node.values())
     if isinstance(node, list):
         return any(_uses_split(v) for v in node)
+    return False
+
+
+def _uses_concat(node) -> bool:
+    """Does this IR call `concat` — the builtin routed through `revlConcat`
+    (the receiver-dispatched join shared by Str, List and Bytes, #4043)?"""
+    if isinstance(node, dict):
+        if node.get("kind") in ("builtin", "optcall") and node.get("method") == "concat":
+            return True
+        return any(_uses_concat(v) for v in node.values())
+    if isinstance(node, list):
+        return any(_uses_concat(v) for v in node)
     return False
 
 
@@ -5622,6 +5636,29 @@ _STR_METHOD_NAMES = {"length", "slice", "charAt", "charCodeAt", "codepoint_at",
 # `utf8.DecodeRuneInString` and the wasm helper do.
 _REVL_SPLIT_HELPER = """function revlSplit(s: string, sep: string): string[] {
   return sep === "" ? Array.from(s) : s.split(sep)
+}"""
+
+# `concat` is shared by Str, List and Bytes like `slice` (issue #4043): the
+# builtin node carries no receiver type, so the helper dispatches on the
+# receiver at run time. A Bytes receiver is a Uint8Array, which has no
+# `.concat` — the bare lowering threw `TypeError: ... concat is not a
+# function`. Str and List keep their exact previous behaviour (`a + b` and
+# `Array.prototype.concat`); only Bytes gains a working path. Mirrors py's
+# `_revl_concat` and java's `revlConcat`.
+_REVL_CONCAT_HELPER = """function revlConcat(a: string, b: string): string
+function revlConcat(a: Uint8Array, b: Uint8Array): Uint8Array
+function revlConcat<T>(a: T[], b: T[]): T[]
+function revlConcat(a: unknown, b: unknown): string | Uint8Array | unknown[]
+function revlConcat(a: unknown, b: unknown): string | Uint8Array | unknown[] {
+  if (typeof a === "string") return a + (b as string)
+  if (a instanceof Uint8Array) {
+    const bs = b as Uint8Array
+    const out = new Uint8Array(a.length + bs.length)
+    out.set(a)
+    out.set(bs, a.length)
+    return out
+  }
+  return (a as unknown[]).concat(b as unknown[])
 }"""
 
 
