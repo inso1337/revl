@@ -541,9 +541,14 @@ def _window_share(text: Any) -> Optional[Share]:
     if not isinstance(text, str):
         return None
     head, separator, tail = text.partition("/")
-    if not separator or not head.isdigit() or not tail.isdigit():
+    if (not separator
+            or not head.isascii() or not head.isdigit()
+            or not tail.isascii() or not tail.isdigit()):
         return None
-    share = Share(int(head), int(tail))
+    try:
+        share = Share(int(head), int(tail))
+    except ValueError:
+        return None
     return share if share.valid() else None
 
 
