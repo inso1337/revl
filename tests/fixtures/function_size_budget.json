@@ -51,7 +51,7 @@
    },
    "_lower_externs": {
     "recorded": 762,
-    "ceiling": 772,
+    "ceiling": 781,
     "raised": [
      {
       "to": 765,
@@ -67,6 +67,11 @@
       "to": 772,
       "why": "grew in #4047 (refuse a config Int default outside the 64-bit range at compile, issue #4034): the _reject_config_default_range call in the extern config-default loop; recorded at the measured size",
       "pr": 4047
+     },
+     {
+      "to": 781,
+      "why": "grew in #4678 (refuse duplicate parameter names in extern fn declarations, issue #4662): the duplicate-parameter check in the extern decl loop; recorded at the measured size",
+      "pr": 4678
      }
     ]
    },
@@ -354,8 +359,14 @@
    },
    "_revl_record_preamble": {
     "recorded": 253,
-    "ceiling": 253,
-    "raised": []
+    "ceiling": 285,
+    "raised": [
+     {
+      "to": 285,
+      "why": "grew in #4633 (fix(wal): compiled-tier sinks resume the seq counter on reopen): the revl_wal_resume_seq scan and the open-path resume added lines; recorded at the measured size",
+      "pr": 4633
+     }
+    ]
    },
    "_emit_bridge": {
     "recorded": 216,
