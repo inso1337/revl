@@ -198,7 +198,21 @@ stays open.
   untouched.
 
 Still open from this issue: the host-import surface (1 above), the per-turn
-admit-to-substrate crossing (2), threading granted-tool calls back onto the 245
-frame (3), and the policy switch that requires the wasm *tier* and refuses a
-tier with no physical confinement. Those remain the design above, not a claim of
-this slice. Evidence: `tests/test_wasm_confined_default_2729.py`.
+admit-to-substrate crossing (2), and threading granted-tool calls back onto the
+245 frame (3). Those remain the design above, not a claim of this slice.
+Evidence: `tests/test_wasm_confined_default_2729.py`.
+
+## The `wasm tier required` switch landed (issue #2729)
+
+`wasm tier required` (JSON `"wasm": {"tierRequired": true}`) makes `revl run
+--policy` refuse every tier with no physical confinement: a `--backend` other
+than `wasm`, and a `--placement` with any process off the wasm tier (which today
+is every placement, since wasm is not a placement tier). The refusal names the
+policy and is an admission decision taken before any runtime is imported; the
+component is never moved to another tier. Evidence:
+`tests/test_run_policy_every_tier_3185.py`.
+
+Not landed with it: the switch does not yet gate the untrusted-author
+*admission* profile (that needs the host-import surface above), and a boundary
+using Float, Map, resources or function values is still the quarantine tier's
+`deferred` verdict rather than a policy refusal on the run path.

@@ -932,6 +932,11 @@ class Policy:
     wasm_fuel: int | None = None
     wasm_memory_bytes: int | None = None
     wasm_wall_seconds: float | None = None
+    # issue #2729, slice 2: `wasm tier required` — a generated component may
+    # only execute on the wasm tier, whose confinement is physical; a run on a
+    # tier with none (py, rust, java, ts, go) is refused, never fallen back to.
+    # Off by default, so every earlier policy parses and behaves identically.
+    wasm_tier_required: bool = False
     # issue #2686: `component <glob> may not reach <cap> together with <cap>`:
     # the per-component pair rule. Each capability may be legal alone; one
     # component holding both is refused. Empty by default, so every policy
@@ -964,6 +969,7 @@ class Policy:
             and not self.wasm_confined \
             and self.wasm_fuel is None and self.wasm_memory_bytes is None \
             and self.wasm_wall_seconds is None \
+            and not self.wasm_tier_required \
             and not self.evidence_root_local
 
     def reissue_strength(self) -> str | None:
@@ -1459,6 +1465,7 @@ def _parse_dsl(text: str, source: str | None) -> Policy:
     wasm_fuel: int | None = None
     wasm_memory_bytes: int | None = None
     wasm_wall_seconds: float | None = None
+    wasm_tier_required = False
     approval_rules: list[ApprovalRule] = []
     declassify_rules: list[Rule] = []
     taint_flow_rules: list[TaintFlowRule] = []
@@ -1679,6 +1686,10 @@ def _parse_dsl(text: str, source: str | None) -> Policy:
         if low in ("wasm components confined", "wasm component confined"):
             wasm_confined = True
             continue
+        # issue #2729, slice 2: refuse a tier with no physical confinement
+        if low in ("wasm tier required", "wasm tier is required"):
+            wasm_tier_required = True
+            continue
         wasm_limits_seen = False
         for prefix in ("wasm component limits", "wasm components limits",
                        "wasm limits"):
@@ -1875,6 +1886,7 @@ def _parse_dsl(text: str, source: str | None) -> Policy:
                   wasm_fuel=wasm_fuel,
                   wasm_memory_bytes=wasm_memory_bytes,
                   wasm_wall_seconds=wasm_wall_seconds,
+                  wasm_tier_required=wasm_tier_required,
                   pair_rules=tuple(pair_rules),
                   composition_pair_rules=tuple(composition_pair_rules),
                   only_rules=tuple(only_rules))
@@ -2132,13 +2144,14 @@ def _parse_json(text: str, source: str | None) -> Policy:
         raise PolicyError(source, 1,
                           "`wasm` must be an object with `confined` and/or "
                           "`limits`")
-    unknown = sorted(set(wasm) - {"confined", "limits"})
+    unknown = sorted(set(wasm) - {"confined", "limits", "tierRequired"})
     if unknown:
         raise PolicyError(
             source, 1,
             f"`wasm` names {', '.join(unknown)}, which this policy does not "
-            f"read; it reads `confined` and `limits`")
+            f"read; it reads `confined`, `limits` and `tierRequired`")
     wasm_confined = bool(wasm.get("confined"))
+    wasm_tier_required = bool(wasm.get("tierRequired"))
     wasm_fuel = wasm_memory_bytes = wasm_wall_seconds = None
     raw_limits = wasm.get("limits")
     if raw_limits is not None:
@@ -2191,6 +2204,7 @@ def _parse_json(text: str, source: str | None) -> Policy:
                   wasm_fuel=wasm_fuel,
                   wasm_memory_bytes=wasm_memory_bytes,
                   wasm_wall_seconds=wasm_wall_seconds,
+                  wasm_tier_required=wasm_tier_required,
                   pair_rules=tuple(pair_rules),
                   composition_pair_rules=tuple(composition_pair_rules),
                   only_rules=tuple(only_rules))

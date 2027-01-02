@@ -126,6 +126,10 @@ capability shell.*    may never be granted standing
 # not defaulted; with no policy at all the conservative defaults apply.
 wasm components confined
 wasm component limits fuel = 1000000000, memory = 64MiB, wall = 120s
+
+# refuse `revl run` on any tier whose confinement is not physical: only the
+# wasm tier may load the composition (issue #2729; never a silent fallback)
+wasm tier required
 ```
 
 The JSON form parses to the same policy:
