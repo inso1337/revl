@@ -33200,6 +33200,9 @@ fn binop_ty(op: &str, lt: String, rt: String) -> String {
         }
         return String::from("");
     }
+    if (((((op == "&") || (op == "|")) || (op == "^")) || (op == "<<")) || (op == ">>")) {
+        return String::from("Int32");
+    }
     return String::from("");
 }
 
