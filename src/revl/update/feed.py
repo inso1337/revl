@@ -155,7 +155,16 @@ class _NoCrossHostAuth(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new is not None and _host(new.full_url) != _host(req.full_url):
+        # P4-UPD-006 (#4470): the host comparison alone misses a same-host
+        # downgrade — https://feed.example.com redirecting to
+        # http://feed.example.com kept the bearer token and sent it in
+        # cleartext. Re-check the full token policy for the target URL as
+        # well; the host rule stays, so this only ever drops more headers,
+        # never fewer (a cross-host redirect to another allowlisted https
+        # host is still dropped, where the finding's literal fix would have
+        # kept it).
+        if new is not None and (_host(new.full_url) != _host(req.full_url)
+                                or not token_host_allowed(new.full_url)):
             try:
                 new.remove_header("Authorization")
             except KeyError:
