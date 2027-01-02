@@ -7564,7 +7564,7 @@ fn p_extern(ts: Vec<Token>, i: i64, pg: Prog) -> PStep {
         return PStep { pg: bad_prog(pg, spec_outside_fn_msg("an extern")), i: skip_line(&ts, k) };
     }
     let inv = if isAcq { declared_inverse_at(&ts, k) } else { String::from("") };
-    while ((((((((k < ts.revl_length()) && (!atw(&ts, k, "service"))) && (!atw(&ts, k, "component"))) && (!atw(&ts, k, "extern"))) && (!atw(&ts, k, "fn"))) && (!atw(&ts, k, "pub"))) && (!atw(&ts, k, "type"))) && (!atk(&ts, k, "eof"))) {
+    while ((((((((((((k < ts.revl_length()) && (!atw(&ts, k, "service"))) && (!atw(&ts, k, "component"))) && (!atw(&ts, k, "extern"))) && (!atw(&ts, k, "fn"))) && (!atw(&ts, k, "pub"))) && (!atw(&ts, k, "type"))) && (!at_qual_test(&ts, k))) && (!at_event(&ts, k))) && (!at_boot(&ts, k))) && (!atw(&ts, k, "test"))) && (!atk(&ts, k, "eof"))) {
         if atk(&ts, k, "{") {
             let e = close_brace(&ts, k);
             if (e == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
