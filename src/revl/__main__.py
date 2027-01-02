@@ -28,7 +28,6 @@ drop_cwd_entry()
 
 import importlib
 
-from .compiler import compile_files
 from .diagnostics import obligations, report
 from .errors import RevlError
 from .holes import render as render_holes
@@ -36,6 +35,22 @@ from .holes import render as render_holes
 from .cli.document import (  # noqa: F401 — _wiring_documents re-exported
     _RESOLVES_A_COMPOSITION, _composition_document, _wiring_documents)
 from .cli.parser import build_parser
+
+
+def __getattr__(name: str):
+    """Re-export `compile_files` lazily (issue #4393, PERF-44).
+
+    The top-level `from .compiler import compile_files` put the whole
+    compiler chain (~43 modules) on the load path of every `revl <cmd>`
+    spawn, including commands that never compile — the gap the #2196 fix
+    left. First attribute access imports `revl.compiler` and answers with
+    its object, so `from revl.__main__ import compile_files` and
+    `revl.__main__.compile_files` keep working; nothing is copied into this
+    namespace, as `revl/__init__.py`'s re-exports deliberate."""
+    if name == "compile_files":
+        from .compiler import compile_files
+        return compile_files
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _deferred(module: str, name: str):
@@ -209,7 +224,7 @@ def _run_policy(args) -> int:
     admits, refuses, or mutates: exit 0 clean, 1 when anything would be refused,
     2 on a parse/usage error."""
     from .audit_diff import audit_report  # noqa: PLC0415
-    from .compiler import compile_source  # noqa: PLC0415
+    from .compiler import compile_files, compile_source  # noqa: PLC0415
     from .policy import (PolicyError, explain, load_policy,  # noqa: PLC0415
                          render_explain)
 
@@ -409,6 +424,7 @@ def _run_simulate(args) -> int:
     clean; 2 on a usage, parse or read error."""
     if args.simulate_command == "swap":
         return _run_simulate_swap(args)
+    from .compiler import compile_files  # noqa: PLC0415 — issue #4393, lazy
     from .policy import PolicyError, component_realms, load_policy
     from .policy_diff import PolicyDiffError, diff, load_history, render, widened
 
@@ -540,6 +556,7 @@ def _run_emit(args) -> int:
     (docs/design/253-temporal-target.md §4). Wiring it as a target rather than a
     seventh runnable backend is what keeps it a variant, not a tier."""
     from .bundle import _emitter  # noqa: PLC0415 — lazy, the shared emitter loader
+    from .compiler import compile_files  # noqa: PLC0415 — issue #4393, lazy
 
     try:
         ir = compile_files(args.files)
@@ -993,6 +1010,7 @@ def _run_analyze(args) -> int:
     composition verdict: live, deadlock (naming the stranded activation), or
     bounded-inconclusive. Only a PROVEN deadlock exits nonzero — the check
     reports the cycle, it does not refuse admission (question 3)."""
+    from .compiler import compile_files  # noqa: PLC0415 — issue #4393, lazy
     from .liveness import analyze_document, render, to_json  # noqa: PLC0415 — lazy
 
     if args.ir:
@@ -1058,6 +1076,8 @@ def _compile_files_for(args, profile):
     every source the compile reads, the compiler's own digest and the
     admission flags, so a repeated call over unchanged sources skips parse,
     check, lower and emit. Every other command compiles cold, as before."""
+    from .compiler import compile_files  # noqa: PLC0415 — issue #4393, lazy
+
     if args.command == "test":
         from .compile_cache import compile_for_test  # noqa: PLC0415 — lazy
         return compile_for_test(args.files, profile, {
