@@ -8488,6 +8488,9 @@ static {
 // that cannot be made durable, fails class initialisation (issue #2345), so no
 // component body runs without its log. REVL_WAL_ALLOW_UNSYNCED=1 is the
 // explicit opt-out for a target that cannot fsync; it is stamped into the log.
+// The seq counter RESUMES from the existing log (revlWalResumeSeq, issue
+// #4421) instead of restarting at 0, so one file reused across runs keeps a
+// single monotonic seq space.
 private static void revlWalOpen() {
     String path = System.getenv("REVL_WAL");
     if (path == null || path.isEmpty()) {
@@ -8500,6 +8503,7 @@ private static void revlWalOpen() {
         throw new java.io.UncheckedIOException(
                 "revl: cannot open the write-ahead log REVL_WAL", open);
     }
+    revlWalSeq = revlWalResumeSeq(path);
     revlWalUnsynced = "1".equals(System.getenv("REVL_WAL_ALLOW_UNSYNCED"));
     String durability = "";
     if (revlWalUnsynced) {
@@ -8511,6 +8515,48 @@ private static void revlWalOpen() {
     if (revlWalUnsynced) {
         revlWalWrite("{\"record\":\"durability-opt-out\",\"fromSeq\":0}");
     }
+}
+
+// The seq a reopened WAL resumes from: one past the highest seq already on
+// disk, or 0 for a new or empty log (issue #4421; the py tier's _next_seq,
+// item 325, ported to the compiled sinks). A fresh sink that reset the counter
+// to 0 over a non-empty log collides in seq-space with the records the prior
+// opening wrote, and recover matches settling records by seq, so a duplicated
+// seq lets an uncommitted transaction's inverse be skipped as committed: a
+// CLEAN residue proof while residue remains. A torn final record (a real
+// kill -9 can leave one) is skipped, as the py reader tolerates it. The sink's
+// record shapes carry the top-level "seq" first, so the first match on a line
+// is the record's own.
+private static int revlWalResumeSeq(String path) {
+    int highest = -1;
+    try (java.io.BufferedReader reader = new java.io.BufferedReader(
+            new java.io.InputStreamReader(new java.io.FileInputStream(path),
+                    java.nio.charset.StandardCharsets.UTF_8))) {
+        String line;
+        while ((line = reader.readLine()) != null) {
+            int at = line.indexOf("\"seq\":");
+            if (at < 0) {
+                continue;
+            }
+            int digits = at + "\"seq\":".length();
+            int end = digits;
+            while (end < line.length() && Character.isDigit(line.charAt(end))) {
+                end++;
+            }
+            if (end == digits) {
+                continue;
+            }
+            try {
+                highest = Math.max(highest,
+                        Integer.parseInt(line.substring(digits, end)));
+            } catch (NumberFormatException tooLarge) {
+                // a seq past int range is not one this sink wrote
+            }
+        }
+    } catch (java.io.IOException absent) {
+        return 0;
+    }
+    return highest + 1;
 }
 
 // One durable JSON line: write, flush, and fsync (FileChannel.force(true))
