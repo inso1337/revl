@@ -33,7 +33,6 @@ def test_node_version_cached_per_process(monkeypatch):
     _reset_cache(monkeypatch)
 
     call_count = 0
-    real_run = run_ts._childproc.run
 
     class _FakeProbe:
         stdout = "v23.6.0\n"
@@ -61,7 +60,6 @@ def test_node_version_cache_stores_none(monkeypatch):
     _reset_cache(monkeypatch)
 
     call_count = 0
-    real_run = run_ts._childproc.run
 
     def counting_run(*args, **kwargs):
         nonlocal call_count
@@ -86,7 +84,6 @@ def test_ts_runtime_reason_uses_cached_version(monkeypatch):
     _reset_cache(monkeypatch)
 
     call_count = 0
-    real_run = run_ts._childproc.run
 
     class _FakeProbe:
         stdout = "v23.6.0\n"
