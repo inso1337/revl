@@ -209,6 +209,26 @@ def require_signed(document: dict, *, trust_unsigned: bool, keys=None,
     ``keyId`` and its ``notAfter``.
     """
     if trust_unsigned:
+        # The operator opt-out accepts a genuinely UNSIGNED release, but a
+        # present signature is still verified: an invalid one is a forgery,
+        # not an opt-out, and is refused rather than trusted. Only a document
+        # carrying no signature at all bypasses verification.
+        if document.get("signature"):
+            pinned = keys
+            if pinned is not None:
+                try:
+                    pinned = _entries(pinned)
+                except _Refused as refusal:
+                    raise UpdateError(
+                        "UPDATE_UNSIGNED",
+                        f"release manifest is not signed: {refusal}",
+                        fix=UNSIGNED_FIX)
+            ok, reason = verify_manifest(document, keys=pinned, now=now)
+            if not ok:
+                raise UpdateError(
+                    "UPDATE_UNSIGNED",
+                    f"release manifest is not signed: {reason}",
+                    fix=UNSIGNED_FIX)
         return None
     # Snapshot an explicit pin list so a one-shot iterable is not exhausted by
     # verification before the active entry is read for the return value.
