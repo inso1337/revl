@@ -265,6 +265,7 @@ WITHDRAW = "WITHDRAW"
 
 LINK_UNKNOWN_PEER = "unknown-peer"
 LINK_ADMITTING_AUTHORITY = "admitting-authority"
+LINK_REVOKING_AUTHORITY = "revoking-authority"
 LINK_CHARTER_SIGNATURE = "charter-signature"
 LINK_JOIN_SIGNATURE = "join-signature"
 LINK_POOL_IDENTITY = "pool-identity"
@@ -301,6 +302,7 @@ _CLOCK_SKEW_S = 30
 REFUSAL_LINKS: tuple[str, ...] = (
     LINK_UNKNOWN_PEER,
     LINK_ADMITTING_AUTHORITY,
+    LINK_REVOKING_AUTHORITY,
     LINK_CHARTER_SIGNATURE,
     LINK_JOIN_SIGNATURE,
     LINK_POOL_IDENTITY,
@@ -1753,7 +1755,7 @@ def withdraw(charter_record: Mapping[str, Any], peer_id: str, reason: str, *,
 
     if revoking_key_id not in charter.revoke_key_ids:
         return _refusal(
-            LINK_ADMITTING_AUTHORITY,
+            LINK_REVOKING_AUTHORITY,
             f"key {revoking_key_id} is not in the charter's revoke authority "
             f"({', '.join(charter.revoke_key_ids) or 'nobody'})",
             peer_id=peer_id)
