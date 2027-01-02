@@ -3490,6 +3490,11 @@ struct StreamState {
     released: bool,
     /// items a `take(n)` link still forwards
     remaining: usize,
+    /// §4.5's last-n backlog: `replay_cap` is the DECLARED `replay(<n>)`, 0
+    /// for the default of no backlog, and `backlog` holds the newest
+    /// `replay_cap` emitted items, oldest first.
+    replay_cap: usize,
+    backlog: Vec<String>,
 }
 
 /// One link of a derived-stream combinator chain (item 130 Slice 2, §1). The
@@ -3507,6 +3512,10 @@ struct StreamInner {
     /// the combinator this link applies, when it is one
     stage: Option<StreamStage>,
     st: std::sync::Mutex<StreamState>,
+    /// §4.5: serialises an emission against a late subscriber's replay on a
+    /// DECLARED provider only, so a live item can never overtake the
+    /// backlog; an undeclared provider never takes it.
+    emit_gate: std::sync::Mutex<()>,
 }
 
 /// The PROVIDER side: a source (`Stream.source()`) or the derived stream behind
@@ -3572,6 +3581,7 @@ impl Stream {
                 remaining,
                 ..Default::default()
             }),
+            emit_gate: std::sync::Mutex::new(()),
         });
         revl_stream_registry(|r| r.streams.push(inner.clone()));
         REVL_LIVE_HOST_RESOURCES.with(|c| c.set(c.get() + 1));
@@ -3622,6 +3632,16 @@ impl Stream {
         Self::make("source", Vec::new())
     }
 
+    /// `Stream.source() replay(<n>)` (design §4.5): a provider that holds the
+    /// newest `n` emitted items for a consumer that subscribes later. The
+    /// backlog is recorded on every emit, whether or not anyone is listening
+    /// (the py reference's `_hold`).
+    pub fn source_replay(replay_cap: usize) -> Self {
+        let s = Self::make("source", Vec::new());
+        s.inner.st.lock().unwrap().replay_cap = replay_cap;
+        s
+    }
+
     /// The fan-in behind `subscribe merge(a, b)` — one derived stream from two
     /// (design §1). NOT a bracket of its own: the merged stream is DERIVED,
     /// owned by the subscription opened on it, so multi-source teardown rides
@@ -3643,6 +3663,47 @@ impl Stream {
         Subscription::open(src.inner.clone(), policy, capacity)
     }
 
+    /// `subscribe <src> replay(<n>)` (design §4.5): the subscription
+    /// `subscribe` opens, followed by the newest `n` items the provider
+    /// holds, each traced `stream.replay <item>` and delivered through the
+    /// PROVIDER's own forward path before any live item. So a replayed item
+    /// takes the combinator chain, the declared buffer and the overflow
+    /// policy exactly as a live one does: the py reference's
+    /// `Stream.subscribe`, statement for statement.
+    ///
+    /// `src` may be a combinator chain; the backlog lives on the provider at
+    /// its root. The frontend refuses a replay on a `merge(a, b)` fan-in, so
+    /// the walk up the chain ends at one source. The subscribe and the replay
+    /// run under the provider's `emit_gate`, so a live emission on another
+    /// thread lands after the backlog, never inside it.
+    pub fn subscribe_replay(src: &Stream, n: usize, policy: &str,
+                            capacity: usize) -> Subscription {
+        let mut root = src.inner.clone();
+        loop {
+            let up = {
+                let st = root.st.lock().unwrap();
+                if root.kind == "stage" && st.up.len() == 1 {
+                    Some(st.up[0].clone())
+                } else {
+                    None
+                }
+            };
+            match up {
+                Some(u) => root = u,
+                None => break,
+            }
+        }
+        let _gate = root.emit_gate.lock().unwrap();
+        let sub = Subscription::open(src.inner.clone(), policy, capacity);
+        let held = root.st.lock().unwrap().backlog.clone();
+        let skip = held.len().saturating_sub(n);
+        for item in &held[skip..] {
+            revl_stream_record(format!("stream.replay {}", item));
+            root.forward(item);
+        }
+        sub
+    }
+
     /// Deliver one item to the single consumer (and into any merged stream fed
     /// by this provider). A no-op once terminal.
     ///
@@ -3653,8 +3714,31 @@ impl Stream {
     /// refusal is never silent, and the line matches the py reference and ts
     /// tiers byte for byte.
     pub fn emit(&self, item: String) -> bool {
-        if self.inner.st.lock().unwrap().state != 0u8 {
-            return false;
+        // §4.5: a DECLARED provider serialises an emission against a late
+        // subscriber's replay, so a live item can never overtake the
+        // backlog; an undeclared provider never takes the gate.
+        let declared = self.inner.st.lock().unwrap().replay_cap > 0;
+        let _gate = if declared {
+            Some(self.inner.emit_gate.lock().unwrap())
+        } else {
+            None
+        };
+        {
+            let mut st = self.inner.st.lock().unwrap();
+            if st.state != 0u8 {
+                return false;
+            }
+            if st.replay_cap > 0 {
+                // §4.5: the declared backlog is recorded BEFORE delivery and
+                // whether or not anyone is listening, since a consumer that
+                // subscribes LATER is the case replay exists for (the py
+                // reference's `_hold`).
+                st.backlog.push(item.clone());
+                if st.backlog.len() > st.replay_cap {
+                    let drop = st.backlog.len() - st.replay_cap;
+                    st.backlog.drain(0..drop);
+                }
+            }
         }
         let accepted = self.inner.forward(&item);
         if accepted {
@@ -4483,22 +4567,30 @@ def _refuse_unlowered_stream_surface(node, tier: str) -> None:
     window clock the whole PROCESS shares, which this tier does not have and
     which the thread-local design is a deliberate choice against.
 
-    §4.5's `replay(…)` is the other one, and it is refused for a reason of its
-    own rather than for the clock. Replay is a DURABILITY claim, and the half
-    that makes it worth anything is §4.9's: a durable cursor is what turns a
-    crashed subscription from residue into a re-issuable descriptor, and that
-    recovery surface is the WAL's, which lives on the py reference tier. A tier
-    that emitted a subscription while silently dropping the backlog would
-    deliver only live items and call it replay. Refused at the provider's
-    declaration as well as at the consumer's request, because a declared backlog
-    nothing holds is the same vacuous claim one end earlier."""
-    if node.get("replay"):
+    §4.5's last-n `replay(<n>)` is LOWERED now: `Stream::source_replay(n)`
+    holds the declared backlog and `Stream::subscribe_replay` delivers the
+    newest k of it through the provider's own forward path before any live
+    item, each traced `stream.replay <item>` — the py reference's
+    `Stream.subscribe`, statement for statement, and the same shape the go
+    (`StreamSubscribeReplay`) and java (`Stream.subscribeReplay`) tiers emit.
+
+    What is still refused is the durable `replay(from: "<name>")` cursor, for
+    a reason of its own rather than for the clock. A durable cursor is what
+    turns a crashed subscription from residue into a re-issuable descriptor
+    (§4.9), and that recovery surface is the WAL's, which lives on the py
+    reference tier. A tier that resumed an in-memory position and called it
+    durable would make a claim nothing backs. Refused at the provider's
+    declaration as well as at the consumer's request, and ahead of the
+    window, so a head carrying both names the same half every time."""
+    replay = node.get("replay")
+    if replay and "cursor" in replay:
         raise EmitError(
-            f"a stream `replay(…)` is not lowered on the {tier} tier; replay is "
-            "a durability claim — the provider holds the backlog, and a durable "
-            "cursor is what makes a crashed subscription reconstructible rather "
-            "than residue — and that recovery surface is the py reference "
-            "tier's (item 130 §4.5, §4.9) — try `--backend py`")
+            f"a durable stream `replay(from: …)` cursor is not lowered on the "
+            f"{tier} tier; a durable cursor is what makes a crashed subscription "
+            "reconstructible rather than residue, and that recovery surface is "
+            "the py reference tier's WAL (item 130 §4.5, §4.9). The last-n "
+            "`replay(<n>)` form does lower here; try `--backend py` for the "
+            "cursor")
     if node.get("drain") is not None:
         raise EmitError(
             f"a `drain` window is not lowered on the {tier} tier; the `block` "
@@ -7861,11 +7953,12 @@ def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
         # component dialect: `Pool.open(..)` -> `Pool::open(..)`.
         fn = node.get("fn")  # e.g. "Pool.open"
         if node.get("replay"):
-            # item 130 §4.5: a provider-side `replay(…)` declaration this tier
-            # cannot honour. Refused rather than dropped — a declared backlog
-            # nothing holds is the same vacuous durability claim the consumer's
-            # request would be, one end earlier.
+            # item 130 §4.5: a provider-side `replay(…)` declaration. The
+            # durable cursor is refused by name (the call below); the last-n
+            # form opens a source that holds that many items for a consumer
+            # that subscribes later.
             _refuse_unlowered_stream_surface(node, "cordis-rs")
+            return "Stream::source_replay(%d)" % int(node["replay"]["count"])
         host, _, method = fn.partition(".")
         rendered = [_render_expr(a, ctx, rename) for a in node.get("args") or []]
         return f"{host}::{_mname(method)}({', '.join(rendered)})"
@@ -7880,6 +7973,15 @@ def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
         capacity = int(node.get("buffer") or 0)
         stream = _stream_chain(node.get("stream") or {},
                                node.get("stages") or [], ctx, rename)
+        replay = node.get("replay")
+        if replay:
+            # §4.5: a last-n request opens through `subscribe_replay`, which
+            # delivers the provider's held backlog ahead of any live item (the
+            # cursor was refused just above). A replay-free subscription keeps
+            # the exact `Stream::subscribe` call.
+            return (f"Stream::subscribe_replay(&{stream}, "
+                    f"{int(replay['count'])}, {_string(policy)}, "
+                    f"{capacity}usize)")
         return (f"Stream::subscribe(&{stream}, {_string(policy)}, "
                 f"{capacity}usize)")
 

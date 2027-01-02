@@ -3953,4 +3953,5 @@ def test_stream_runtime_on_real_cordis_rs(tmp_path):
         encoding="utf-8")
     result = _cargo("test", tmp_path, "--", "--test-threads=1")
     assert result.returncode == 0, result.stderr + result.stdout
-    assert "24 passed" in result.stdout
+    # 24 pre-§4.5 cases + the 6 replay cases the backlog landing added
+    assert "30 passed" in result.stdout
