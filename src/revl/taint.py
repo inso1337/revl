@@ -2886,7 +2886,19 @@ class _FlowChecker:
         # a variable reference: whatever the binding carries
         var = self._var_name(node)
         if var is not None and kind in ("var", "name"):
-            return env.get(var, CLEAN)
+            if var in env:
+                return env[var]
+            if var in self.state_names:
+                # an activation-body binding read from a provide method
+                # (issue #4464): the method's own env does not carry it, and
+                # `_state_bindings` already classes an effect-acquired world
+                # (`let h = effect ...`, an IR `bind`) as live cross-method
+                # state, so its accumulated taint lives in the state world —
+                # the same table a `store.get(k)` call reads. Before this the
+                # read fell through to CLEAN and every flow out of an
+                # effect-acquired handle inside a method went unchecked.
+                return self.state_env.get(var, CLEAN)
+            return CLEAN
 
         # a component config read. Ordinarily trusted by construction, exactly
         # like a literal — the author wrote the field and the operator supplies
@@ -3654,6 +3666,36 @@ class _FlowChecker:
             self._note_fn_ref(stmt.get("name"), value)
             if _TRY_TEMP_RE.match(stmt["name"]):
                 self._try_text[stmt["name"]] = _cond_text(value)
+            return
+        if step == "let-effect":
+            # issue #4464: the bracket's binding carries the ACQUISITION's
+            # taint. A `let h = effect <acquire> undo ...` step used to fall
+            # to the generic child walk below, which visited the acquire
+            # expression but DISCARDED its result, so `h` read CLEAN in every
+            # later statement and each flow out of it — a `Secret[T]` handle
+            # to a trusted sink (G-SECRET-FLOW), an `Untrusted[T]` handle to
+            # an authority sink (G9) — went unchecked. The children are still
+            # walked exactly as that fallback walked them (the `undo` runs at
+            # teardown with the values it captured and keeps its own sink
+            # checks, with the binding not yet in `env`, as before); the only
+            # new behavior is the binding itself, set after the walk so the
+            # statements that follow the bracket see the acquisition's taint.
+            acquired = None
+            for key, value in stmt.items():
+                if key in ("step", "name", "kind", "bind"):
+                    continue
+                if isinstance(value, list):
+                    self._stmt(value, env)
+                elif isinstance(value, dict):
+                    if value.get("step") is not None:
+                        self._stmt(value, env)
+                    else:
+                        seen = self.taint_of(value, env)
+                        if key == "acquire":
+                            acquired = seen
+            bind = stmt.get("bind")
+            if isinstance(bind, str) and acquired is not None:
+                env[bind] = acquired
             return
         if step == "assign":
             # a `var` reassignment carries taint across the binding (and, inside a
