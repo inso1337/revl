@@ -162,7 +162,25 @@ def _resolve_probe(tmp: Path) -> tuple[bool, str | None]:
     return False, f"go build could not resolve stc-go: {detail[-1] if detail else '?'}"
 
 
+_UNSET = object()
+_go_reason_cache: "str | None | object" = _UNSET
+
+
 def go_runtime_reason() -> str | None:
+    """``None`` when the go tier can actually run here, else why it cannot.
+
+    Memoized per process: the toolchain availability is a property of the
+    machine, not of the document, so the resolve probe runs at most once.
+    """
+    global _go_reason_cache
+    if _go_reason_cache is not _UNSET:
+        return _go_reason_cache  # type: ignore[return-value]
+    result = _go_runtime_reason_uncached()
+    _go_reason_cache = result
+    return result
+
+
+def _go_runtime_reason_uncached() -> str | None:
     """``None`` when the go tier can actually run here, else why it cannot.
 
     The once-mode boot compiles the emitted module and the runner against the
