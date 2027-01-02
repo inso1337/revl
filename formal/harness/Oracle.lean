@@ -13,6 +13,7 @@ import RevL.Theorems.R4_NoResidue
 import RevL.Theorems.A9_ProvideKeyDeclared
 import RevL.Theorems.A2_NoAcquisitionAfterProvision
 import RevL.Theorems.G4_DeferredPosition
+import RevL.Theorems.G4_AcquirePosition
 import RevL.Theorems.G4_EmissionValue
 import RevL.Theorems.G4_ApprovalFloor
 import RevL.Theorems.G6_BindingUnique
@@ -63,13 +64,22 @@ proved model itself**, not from a private restatement of it (roadmap item
     over one scope's seed names and its bind/enter/leave events (the `BE`
     rows); `bindingRowB_iff` PROVES it equals `RevL.G6Binding.BindingOK`
     (G6 binding uniqueness, issue #1812);
-  * `G1 … access=` is `accessRowB`, which IS `RevL.G1Access.componentAccessB`
-    over the component's declared requirements (its `M` row), the names each
-    scope binds and the roots it uses (the `GAS`/`GAL`/`GAU` rows);
-    `accessRowB_iff` PROVES it equals `RevL.G1Access.ComponentAccessOK`,
-    `G1S … access=` is the same rule over one scope (`scopeAccessRowB_iff`)
-    and `G1R … class=` is the class the model gave one root
-    (`RevL.G1Access.classify`, G1 declared access, issues #1807 and #2744);
+  * `G1 … access=` is `componentEventsRowB`, which IS
+    `RevL.G1Access.componentEventsB` over the component's declared
+    requirements (its `M` row), the roots each scope uses (the `GAU` rows)
+    and each scope's sequential lexical walk (the `GEV` rows, block scope,
+    issue #3838); `componentEventsRowB_iff` PROVES it equals
+    `RevL.G1Access.ComponentEventsOK`, `G1S … access=` is the same rule over
+    one scope (`scopeEventsRowB_iff`) and `G1R … class=` is the class the
+    model gave one root (`RevL.G1Access.rootClass` over the stream's
+    in-view answers); the first two slices' deciders (`accessRowB`,
+    `scopeAccessRowB` over `GAL`/`GAU`) remain proved below as their record
+    (G1 declared access, issues #1807 and #2744);
+  * `GAQ … acquire=` is `acquirePositionRowB`, which IS
+    `RevL.G4AcquirePosition.acquirePositionB` over the file's bind sites in
+    provide-method bodies (the `GAP` rows); `acquirePositionRowB_iff` PROVES
+    it equals `RevL.G4AcquirePosition.AcquirePositionOK` (G4 acquire
+    position, issue #3838);
   * `A1 … async=` is `asyncRowB`, which IS `RevL.A1Async.siteB` over one
     site's kind and heads, the file's async names (the `AN` rows) and its
     `fn` call graph (the `FN` rows); `asyncRowB_iff` PROVES it equals
@@ -257,7 +267,17 @@ Fact rows in (tab-separated, one fact per line):
                                              issues #1807 and #2744)
   GAU <file> <comp> <scope> <root> <kind>    one root the scope uses, with what
                                              the file alone resolves it to
-  GAL <file> <comp> <scope> <name>           one name the scope itself binds
+  GAL <file> <comp> <scope> <name>           one name the scope's top level
+                                             binds (issue #3838)
+  GEV <file> <comp> <scope> <ord> <kind> <name>
+                                             one event of the scope's sequential
+                                             lexical walk: `enter`/`leave`/`bind`/
+                                             `use` (G1 block scope, issue #3838)
+  GAP <file> <comp> <scope> <ord> <head> <class>
+                                             one let-effect bind site inside a
+                                             provide-method body, with the
+                                             acquisition head's class (G4
+                                             acquire position, issue #3838)
   DR <file> <fn|test|component> <owner> <extern> <call|arrow|value>
                                              one reach of a `deferred` emission
                                              extern and where it sits: a call,
@@ -400,9 +420,10 @@ Verdict rows out:
                                                    one scope:
                                                    `RevL.G6Binding.bindingB`
   G1 <file> <comp> <access=ok|fail>                G1 declared access:
-                                                   `RevL.G1Access.componentAccessB`
-                                                   over the scopes' `GAS`,
-                                                   `GAU` and `GAL` rows
+                                                   `RevL.G1Access.componentEventsB`
+                                                   over the scopes' `GAU` and
+                                                   `GEV` rows (block scope,
+                                                   issue #3838)
   G1S <file> <comp> <scope> <access=ok|fail>       the same rule over one
                                                    scope
   G1R <file> <comp> <scope> <root> <class=...>     the class of one root in
@@ -410,6 +431,10 @@ Verdict rows out:
                                                    `callable`, `imported`,
                                                    `host`, `ctor`, `declared`
                                                    or `undeclared`
+  GAQ <file> <acquire=ok|fail>                     G4 acquire position over the
+                                                   file's `GAP` sites:
+                                                   `RevL.G4AcquirePosition.acquirePositionB`
+                                                   (issue #3838)
   G1C <file> <comp> <scope> <coverage=ok|fail>     G1 declared-access
                                                    coverage over one scope:
                                                    `RevL.G1Coverage.coversAccessBodyB`
@@ -1400,6 +1425,34 @@ structure DRRow where
   ext : String
   pos : String
 
+/-- One let-effect bind site inside a provide-method body (`GAP` row, issue
+#3838): the acquisition head and its acquire-position class. -/
+structure GAPRow where
+  path : String
+  comp : String
+  scope : String
+  head : String
+  cls : String
+
+def parseGAP (f : List String) : Option GAPRow :=
+  match f with
+  | ["GAP", path, comp, scope, _ord, head, cls] =>
+      some ⟨path, comp, scope, head, cls⟩
+  | _ => none
+
+/-- The model's class for one `GAP` row's spelling, or `none` for a class the
+model has no constructor for (a hard error in `main`). -/
+def headClassOf : String → Option RevL.G4AcquirePosition.HeadClass
+  | "spawn" => some .spawn
+  | "witnessed" => some .witnessed
+  | "host-result" => some .hostResult
+  | "other" => some .other
+  | _ => none
+
+/-- The model's site for one `GAP` row. -/
+def GAPRow.toSite (r : GAPRow) : Option RevL.G4AcquirePosition.Site :=
+  (headClassOf r.cls).map (fun c => ⟨r.head, c⟩)
+
 /-- One reach of an emission extern, or of a `fn` reaching one (`EVR` row),
 with the scope and position the model's `RevL.G4EmissionValue` rule reads. -/
 structure EVRRow where
@@ -1983,6 +2036,28 @@ theorem deferredOKB_iff (reaches : List RevL.G4Deferred.Reach) :
 
 end DeferredPosition
 
+/-! ## Deciding the G4 acquire-position rule (issue #3838)
+
+A `GAP` row is one let-effect bind site inside a provide-method body, with
+the acquisition head's class. The file verdict is the model's
+`RevL.G4AcquirePosition.acquirePositionB` over its sites; `acquirePositionRowB_iff`
+is the bridge: the printed `GAQ` Bool is the declarative `AcquirePositionOK`. -/
+
+section AcquirePosition
+
+/-- **The acquire-position decider**: the model's fold over a file's sites. -/
+def acquirePositionRowB (sites : List RevL.G4AcquirePosition.Site) : Bool :=
+  RevL.G4AcquirePosition.acquirePositionB sites
+
+/-- **The `GAQ` verdict is the model's rule**
+(`RevL.G4AcquirePosition.acquirePositionB_iff`). -/
+theorem acquirePositionRowB_iff (sites : List RevL.G4AcquirePosition.Site) :
+    acquirePositionRowB sites = true ↔
+      RevL.G4AcquirePosition.AcquirePositionOK sites :=
+  RevL.G4AcquirePosition.acquirePositionB_iff sites
+
+end AcquirePosition
+
 /-! ## Deciding the G4 emission value rule (issues #2842 and #2834)
 
 An `EVR` row is one reach of an emission extern, or of a `fn` reaching one.
@@ -2212,18 +2287,24 @@ THAT scope), what the file alone resolves it to (`callable`, `imported`,
 model's `RevL.G1Access.classify`, not the exporter's, and every root's class
 is printed (`G1R`) and compared as well as the verdict it feeds (`G1S`, `G1`).
 
-Three kinds of export row, deliberately not folded into one:
+Three kinds of export row for the per-scope reading, plus the event stream
+the verdict folds since issue #3838, deliberately not folded into one:
 
 * `GAS` is one scope of a component;
 * `GAU` is one root a scope uses, with what the FILE alone resolves it to
   (`none`, `callable`, `imported`, `host`, `ctor`, or `key` for an `intercept`
   target, which no binding shadows);
-* `GAL` is one name the scope itself binds.
+* `GAL` is one name the scope's TOP LEVEL binds (the surface the python-side
+  coverage ratchet pools);
+* `GEV` is one event of the scope's sequential lexical walk: `enter`,
+  `leave`, `bind`, `use`, which the verdict folds (block scope, issue #3838).
 
-`scopeAccessRowB_iff` bridges the printed per-scope verdict to
-`RevL.G1Access.ScopeAccessOK`, and `accessRowB_iff` the printed component
-verdict to `RevL.G1Access.ComponentAccessOK`; `className_inj` is what makes a
-printed class name the class. -/
+`scopeEventsRowB_iff` bridges the printed per-scope verdict to
+`RevL.G1Access.ScopeEventsOK`, and `componentEventsRowB_iff` the printed
+component verdict to `RevL.G1Access.ComponentEventsOK`; `className_inj` is
+what makes a printed class name the class. The first two slices' deciders
+(`scopeAccessRowB`, `accessRowB` over `GAL`/`GAU`) remain proved below as
+their record. -/
 
 section KeyAccess
 
@@ -2264,7 +2345,8 @@ def parseGAU (f : List String) : Option GAURow :=
       (parseFileKind kind).map fun k => ⟨path, comp, scope, root, k⟩
   | _ => none
 
-/-- One name a scope binds. -/
+/-- One name a scope binds at its top level (`GAL`; the full binding structure
+travels in the `GEV` stream below). -/
 structure GALRow where
   path : String
   comp : String
@@ -2275,6 +2357,46 @@ def parseGAL (f : List String) : Option GALRow :=
   match f with
   | ["GAL", path, comp, scope, name] => some ⟨path, comp, scope, name⟩
   | _ => none
+
+/-- One event of a scope's sequential lexical walk (issue #3838): a root
+read, a name bound, a block opened or closed. `ord` orders the stream. -/
+structure GEVRow where
+  path : String
+  comp : String
+  scope : String
+  ord : Nat
+  kind : String
+  name : String
+
+def parseGEV (f : List String) : Option GEVRow :=
+  match f with
+  | ["GEV", path, comp, scope, ord, kind, name] =>
+      match ord.toNat? with
+      | some n => some ⟨path, comp, scope, n, kind, name⟩
+      | none => none
+  | _ => none
+
+/-- The model's event for one `GEV` row, or `none` for a kind the model has
+no constructor for (a hard error in `main`, never a silently dropped event). -/
+def GEVRow.toEvent (r : GEVRow) : Option RevL.G1Access.AccessEvent :=
+  match r.kind with
+  | "enter" => some .enter
+  | "leave" => some .leave
+  | "bind" => some (.bind r.name)
+  | "use" => some (.use r.name)
+  | _ => none
+
+/-- The `GEV` rows of one scope, ordered by their `ord`. -/
+def insertByOrdGEV (r : GEVRow) : List GEVRow → List GEVRow
+  | [] => [r]
+  | x :: xs => if r.ord ≤ x.ord then r :: x :: xs else x :: insertByOrdGEV r xs
+
+def sortByOrdGEV (rs : List GEVRow) : List GEVRow := rs.foldr insertByOrdGEV []
+
+def scopeEvents (gev : List GEVRow) (p c s : String) :
+    List RevL.G1Access.AccessEvent :=
+  (sortByOrdGEV (gev.filter (fun (r : GEVRow) => r.path == p && r.comp == c && r.scope == s))).filterMap
+    GEVRow.toEvent
 
 /-- **Per-scope decider**: the model's judgment over one scope. -/
 def scopeAccessRowB (declared locals : List String)
@@ -2299,6 +2421,31 @@ theorem accessRowB_iff (declared : List String)
     accessRowB declared scopes = true ↔
       RevL.G1Access.ComponentAccessOK declared scopes :=
   RevL.G1Access.componentAccessB_iff declared scopes
+
+/-- **Per-scope decider over the event stream** (block scope, issue #3838):
+the model's fold of the scope's `GEV` events. -/
+def scopeEventsRowB (declared : List String) (uses : List RevL.G1Access.Use)
+    (events : List RevL.G1Access.AccessEvent) : Bool :=
+  RevL.G1Access.scopeEventsB declared uses events
+
+/-- **The per-scope verdict over the stream is the model's rule.** -/
+theorem scopeEventsRowB_iff (declared : List String) (uses : List RevL.G1Access.Use)
+    (events : List RevL.G1Access.AccessEvent) :
+    scopeEventsRowB declared uses events = true ↔
+      RevL.G1Access.ScopeEventsOK declared uses events :=
+  RevL.G1Access.scopeEventsB_iff declared uses events
+
+/-- **Component decider over the event streams** (block scope, issue #3838). -/
+def componentEventsRowB (declared : List String)
+    (scopes : List (List RevL.G1Access.Use × List RevL.G1Access.AccessEvent)) : Bool :=
+  RevL.G1Access.componentEventsB declared scopes
+
+/-- **The `G1` verdict over the streams is the model's rule.** -/
+theorem componentEventsRowB_iff (declared : List String)
+    (scopes : List (List RevL.G1Access.Use × List RevL.G1Access.AccessEvent)) :
+    componentEventsRowB declared scopes = true ↔
+      RevL.G1Access.ComponentEventsOK declared scopes :=
+  RevL.G1Access.componentEventsB_iff declared scopes
 
 /-- The spelling a class is printed under. -/
 def className : RevL.G1Access.RootClass → String
@@ -3076,31 +3223,34 @@ def bindingVerdicts (p : String) (berows : List BERow) : String := Id.run do
     out := out ++ s!"BU\t{p}\t{k.1}\t{k.2}\tbinding={buv}\n"
   return out
 
-/-- G1 verdicts (declared access, issues #1807 and #2744). One `G1R` per root a
-scope uses (its class, the model's `classify`), one `G1S` per scope (no root
-is undeclared) and one `G1` per component (every scope is admitted), all over
-the component's declared requirements (its `M` row), the names each scope binds
-and the roots it uses. -/
-def accessVerdicts (p : String) (fm : List MRow) (rs : G1ScopeRows) : String := Id.run do
+/-- G1 verdicts (declared access, issues #1807, #2744 and #3838). One `G1R`
+per root a scope uses (its class, the model's fold of the scope's `GEV`
+event stream (block scope, issue #3838), one `G1S` per scope (no root is
+undeclared) and one `G1` per component (every scope is admitted), all over
+the component's declared requirements (its `M` row), the roots each scope
+uses and the scope's event stream. `GAL` still lists the scope's top-level
+bindings; the verdict folds the stream, and `GAL` remains the surface the
+python-side coverage ratchet pools. -/
+def accessVerdicts (p : String) (fm : List MRow) (rs : G1ScopeRows)
+    (gev : List GEVRow) : String := Id.run do
   let mut out := ""
   let gas := rs.gas.filter (fun r => r.path == p)
   let gau := rs.gau.filter (fun r => r.path == p)
-  let gal := rs.gal.filter (fun r => r.path == p)
   for m in fm do
-    let mut scopes : List (List String × List RevL.G1Access.Use) := []
+    let mut scopes : List (List RevL.G1Access.Use × List RevL.G1Access.AccessEvent) := []
     for sc in gas.filter (fun r => r.comp == m.name) do
-      let locals := (gal.filter (fun r => r.comp == m.name && r.scope == sc.scope)).map
-        (·.name)
       let uses : List RevL.G1Access.Use :=
         (gau.filter (fun r => r.comp == m.name && r.scope == sc.scope)).map
           (fun r => (r.root, r.kind))
-      scopes := scopes ++ [(locals, uses)]
-      let ok := if scopeAccessRowB m.requires locals uses then "ok" else "fail"
+      let events := scopeEvents gev p m.name sc.scope
+      scopes := scopes ++ [(uses, events)]
+      let ok := if scopeEventsRowB m.requires uses events then "ok" else "fail"
       out := out ++ s!"G1S\t{p}\t{m.name}\t{sc.scope}\taccess={ok}\n"
       for u in uses do
-        let cls := className (RevL.G1Access.classify m.requires locals u.2 u.1)
+        let views := RevL.G1Access.viewsOf u.1 (RevL.G1Access.useViews events)
+        let cls := className (RevL.G1Access.rootClass m.requires u.2 u.1 views)
         out := out ++ s!"G1R\t{p}\t{m.name}\t{sc.scope}\t{u.1}\tclass={cls}\n"
-    let g1v := if accessRowB m.requires scopes then "ok" else "fail"
+    let g1v := if componentEventsRowB m.requires scopes then "ok" else "fail"
     out := out ++ s!"G1\t{p}\t{m.name}\taccess={g1v}\n"
   return out
 
@@ -3700,6 +3850,28 @@ def cardVerdicts (p : String) (rs : CardRows) : String := Id.run do
 
 end CardinalityBound
 
+/-- The `GEV`/`GAP` rows whose spelling the model has no constructor for:
+each is a hard error in `main`, never a silently dropped fact (issue #3838).
+Kept out of `main` so the elaboration budget holds. -/
+def unknownStreamRows (gevrows : List GEVRow) (gaprows : List GAPRow) : List String :=
+  let badGEV := gevrows.filter (fun r => (r.toEvent).isNone)
+  let badGAP := gaprows.filter (fun r => (r.toSite).isNone)
+  (if badGEV.isEmpty then []
+   else [s!"oracle: GEV rows of unknown kind: {badGEV.map (·.path)}"]) ++
+  (if badGAP.isEmpty then []
+   else [s!"oracle: GAP rows of unknown class: {badGAP.map (·.path)}"])
+
+/-- The `GAQ` verdicts (G4 acquire position, issue #3838), one per file that
+carries a bind site, emitted per the rows' own paths so a file with sites
+always gets its verdict: the model's rule over the file's `GAP` sites. -/
+def gaQVerdicts (gaprows : List GAPRow) : String := Id.run do
+  let mut out := ""
+  for q in (gaprows.map (·.path)).eraseDups do
+    let sites := (gaprows.filter (fun r => r.path == q)).filterMap (·.toSite)
+    let gqv := if acquirePositionRowB sites then "ok" else "fail"
+    out := out ++ s!"GAQ\t{q}\tacquire={gqv}\n"
+  return out
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | [inPath, outPath] =>
@@ -3720,6 +3892,7 @@ def main (args : List String) : IO UInt32 := do
     let prrows := fields.filterMap parsePR
     let harows := fields.filterMap parseHA
     let drrows := fields.filterMap parseDR
+    let gaprows := fields.filterMap parseGAP
     let evrows := fields.filterMap parseEVR
     let cfrows := fields.filterMap parseCF
     let cnrows := fields.filterMap parseCN
@@ -3738,6 +3911,7 @@ def main (args : List String) : IO UInt32 := do
     let axrows := fields.filterMap parseAX
     let berows := fields.filterMap parseBE
     let g1scopes := parseG1ScopeRows fields
+    let gevrows := fields.filterMap parseGEV
     let anrows := fields.filterMap parseAN
     let asrows := fields.filterMap parseAS
     let agrows := fields.filterMap parseAG
@@ -3870,6 +4044,10 @@ def main (args : List String) : IO UInt32 := do
     let unknownDR := drrows.filter (fun r => (reachOf r).isNone)
     if !unknownDR.isEmpty then
       IO.eprintln s!"oracle: DR rows of unknown scope or position: {unknownDR.map (·.path)}"
+      return 1
+    let streamErrors := unknownStreamRows gevrows gaprows
+    if !streamErrors.isEmpty then
+      for e in streamErrors do IO.eprintln e
       return 1
     let unknownEVR := evUnknownPaths evrows
     if !unknownEVR.isEmpty then
@@ -4089,7 +4267,7 @@ def main (args : List String) : IO UInt32 := do
       -- BU, G1, A1/A1S and PL/IC/MS verdicts (issues #1812, #1807, #1808,
       -- #1809), in helpers so `main` stays within the elaboration budget.
       out := out ++ bindingVerdicts p berows
-      out := out ++ accessVerdicts p fm g1scopes
+      out := out ++ accessVerdicts p fm g1scopes gevrows
       out := out ++ asyncVerdicts p fnrows anrows asrows agrows
       out := out ++ declVerdicts p fm brows psrows itrows mcrows
     -- A5 verdicts (compensation accompanies an emission, issue #2114),
@@ -4101,6 +4279,9 @@ def main (args : List String) : IO UInt32 := do
     -- `agree-G4` and a `missed-G4` the harness could not have seen.
     for q in (a5rows.rows.map (·.path)).eraseDups do
       out := out ++ a5Verdicts q a5rows
+    -- GAQ verdicts (G4 acquire position, issue #3838), emitted per the
+    -- rows' own paths so a file carrying a bind site always gets its verdict.
+    out := out ++ gaQVerdicts gaprows
     IO.FS.writeFile outPath out
     return 0
   | _ =>
@@ -4194,3 +4375,6 @@ runs, proved equivalent to the judgment the theorems are about. -/
 #print axioms RevLOracle.gcRowB_iff
 #print axioms RevLOracle.accessCoverageRowB_iff
 #print axioms RevLOracle.cardRowB_iff
+#print axioms RevLOracle.scopeEventsRowB_iff
+#print axioms RevLOracle.componentEventsRowB_iff
+#print axioms RevLOracle.acquirePositionRowB_iff

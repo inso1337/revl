@@ -1,0 +1,18 @@
+// G4 (issue #3838): the bound form is lifted for a `witnessed` extern only. An
+// `acquire` extern bound in a provide method stays refused: its handle would
+// need a request-scoped teardown the method body does not have.
+type H = { fd: Int }
+extern pure fn close_h(h: H) -> Unit = @py {
+    return
+}
+extern acquire fn open_h(k: Str) -> H undo close_h(result) = @py {
+    return {"fd": 1}
+}
+
+service W { fn put(k: Str) -> Int }
+component C provides w: W {
+  provide w { fn put(k) {
+      let h = effect open_h(k)
+      return h.fd
+  } }
+}

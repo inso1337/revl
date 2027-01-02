@@ -1,0 +1,25 @@
+// Issue #3838 (PR #3986): a witnessed extern call BOUND in a provide-method
+// body (`let r = effect put_w(k)`) is admitted by the reference lowerer, and
+// the py, ts and java tiers render it. THIS tier's emitter refuses the bind
+// by name rather than emit a call whose declared inverse is never registered;
+// the statement form (`effect put_w(k)`) is what this tier renders. The bind
+// carries the call's taint (src/revl/taint.py's let-effect arm), so the
+// refusal is emission-surface only, not a security gap. The java reference
+// refuses this document too, for its own reason (no @java body on the
+// externs), and the java port names that; the ts reference renders it.
+type E = { code: Str }
+extern pure fn unput(k: Str) -> Unit
+  = @py { return } = @ts { return; } = @rs { () } = @go { return }
+extern witnessed[store] fn put_w(k: Str) -> Result[Str, E] undo unput(result)
+  = @py { return Ok(k) }
+  = @ts { return { kind: "Ok", value: k }; }
+  = @rs { Ok(k) }
+  = @go { return RevlOk(k) }
+
+service W { emission fn put(k: Str) -> Result[Str, E] }
+component C provides w: W {
+  provide w { fn put(k) {
+      let r = effect put_w(k)
+      return r
+  } }
+}

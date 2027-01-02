@@ -1,0 +1,20 @@
+// G1 (issue #3838): a witnessed bind is a `let`, so it leaves scope where its
+// `if` arm ends. A read after the arm names nothing the method holds.
+type E = { code: Str }
+extern pure fn unput(k: Str) -> Unit = @py {
+    return
+}
+extern witnessed[store] fn put_w(k: Str) -> Result[Str, E]
+  undo unput(result) = @py {
+    return Ok(k)
+}
+
+service W { emission fn put(k: Str) -> Result[Str, E] }
+component C provides w: W {
+  provide w { fn put(k) {
+      if (k != "") {
+        let r = effect put_w(k)
+      }
+      return r
+  } }
+}

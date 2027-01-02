@@ -2528,6 +2528,20 @@ class _ComponentEmitter:
                     ext = self._witnessed_extern(mstep["acquire"])
                     out_lines.append(
                         self._method_witnessed_step(mstep, ext, mscope, mtypes, mwhere))
+                elif (mkind == "let-effect" and mstep.get("undo") is None
+                      and self._witnessed_extern(mstep.get("acquire")) is not None):
+                    # issue #3838: the bound form of the witnessed step above.
+                    # The statement form lowers; the bind is not rendered here,
+                    # so it is refused rather than emitted as a plain call whose
+                    # inverse is never registered.
+                    callee = mstep["acquire"].get("name")
+                    raise EmitError(
+                        f"{mwhere}: a witnessed effect bound to a name in a "
+                        f"provide method (`let {mstep.get('bind')} = effect "
+                        f"{callee}(...)`) is not rendered by the wasm tier: the "
+                        f"py, ts and java tiers render it, and this tier "
+                        f"renders the statement form (`effect {callee}(...)`)"
+                    )
                 elif mkind in ("effect", "let-effect"):
                     raise EmitError(
                         f"{mwhere}: method-time effects are not lowerable — the "

@@ -40,18 +40,21 @@ could not give.
 
 ## What this does not cover
 
-Binding is read per SCOPE, not per statement: a name bound anywhere in a scope
-counts as bound for every use in that scope, whatever the form that bound it:
-a `let` inside a nested `if`/`while`/`for` block, an arrow's parameter beyond
-its arrow, a `match` arm's binder beyond its arm. The checker refuses a bare
-use of an arrow parameter or of an arm binder outside its arrow or arm, and
-the exporter reads it as bound. An activation binding made before a `provide`
-block counts for that block's methods, and a name used before its binding is
-read as bound. For a call head the checker resolves a requirement or a host
-family BEFORE the local scope, so `classify`'s `bound` is the checker's reading
-in value position only; the verdict is the same either way. The corpus measures
-the reading against the checker in both directions (`missed-G1` and
-`formal-strict` are fatal).
+The per-scope deciders above (`classify`, `ScopeAccessOK`,
+`ComponentAccessOK`) are the first two slices' record: they read binding per
+SCOPE, pooling a scope's bindings, so a name bound anywhere in a scope counts
+as bound for every use in that scope. Since issue #3838 the oracle's verdict
+no longer rests on them: it folds the scope's `GEV` event stream, and the
+block-scope rule is stated in the section at the end of this module. They
+remain as the slices' proved record and as the surface the coverage ratchet
+re-decides with pooled bindings. What neither reading covers: a use in VALUE
+position never resolves a declared requirement in the checker (only a call
+head does), and the model's fall-through admits it; no corpus file fires
+that divergence. For a call head the checker resolves a requirement or a host
+family BEFORE the local scope, so `classify`'s `bound` is the checker's
+reading in value position only; the verdict is the same either way. The
+corpus measures the reading against the checker in both directions
+(`missed-G1` and `formal-strict` are fatal).
 -/
 
 namespace RevL.G1Access
@@ -294,5 +297,192 @@ theorem g1_scope_access_not_vacuous :
   refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> first
     | (rw [← scopeAccessB_iff]; decide)
     | (intro h; have := (scopeAccessB_iff _ _ _).mpr h; revert this; decide)
+
+/-! ### Block scope (issue #3838)
+
+The checker resolves a name WHERE IT IS READ, against the bindings in view
+there: a binding counts from its own statement onward, inside its own block
+and the blocks nested in it, and nowhere else. A `let` inside an `if` arm
+leaves scope when the arm ends, a use before its binding is refused, and an
+arrow's parameter or a `match` arm's binder binds inside its own block only.
+The per-scope reading above pooled a scope's bindings, which admitted the
+read-after-the-arm shape; no corpus file carried one until issue #3838's
+fixtures did, and the checker's refusal of
+`g1_witnessed_let_effect_read_after_if.rvl` was the fatal `missed-G1`.
+
+The export therefore walks each scope as an ordered event stream (the `GEV`
+rows) instead of pooling its bindings, and the rule is stated here over that
+stream. `GAL` still lists the scope's top-level bindings, the surface the
+coverage ratchet pools, but the verdict folds the stream: `enter` opens a
+block, `leave` closes it, `bind` adds a name to the top block, and a `use`
+is IN VIEW when its root sits in some block of the stack at that point. A
+bracket's own walk order is the checker's: the `setup` statements open a
+block whose bindings stay in view through the acquisition, the binding
+itself is registered after the acquisition and is in view in the site
+`undo` (the own-undo exemption).
+
+What this still does not cover: a use in VALUE position never resolves a
+declared requirement in the checker (only a call head does), and the model's
+fall-through admits it, the same divergence the per-scope reading carried,
+which no corpus file fires. For a call head the checker resolves a
+requirement or a host family before the local scope, so `bound` remains the
+checker's reading in value position only, with the same verdict either way. -/
+
+/-- One event of a scope's walk: a root read, a name bound, a block opened
+or closed. -/
+inductive AccessEvent where
+  | use (root : String)
+  | bind (name : String)
+  | enter
+  | leave
+  deriving Repr, DecidableEq
+
+/-- Whether `root` sits in some block of the stack. -/
+def inViewB (stack : List (List String)) (root : String) : Bool :=
+  stack.any (fun block => block.contains root)
+
+/-- The class of ONE use event: an `intercept` target (`key`) is never
+shadowed, a root in view at its use site is `bound`, and anything else falls
+through to what the file resolves it to or to the declared requirements. This
+is `classify` with the scope's pooled bindings replaced by this one use's
+in-view answer. -/
+def eventClass (declared : List String) (fk : FileKind) (root : String)
+    (inView : Bool) : RootClass :=
+  if fk == .key then
+    if root ∈ declared then .declared else .undeclared
+  else if inView then .bound
+  else
+    match fk with
+    | .none => if root ∈ declared then .declared else .undeclared
+    | .callable => .callable
+    | .imported => .imported
+    | .host => .host
+    | .ctor => .ctor
+    | .key => .undeclared
+
+/-- Fold a scope's event stream into the in-view answer of each use, in walk
+order. -/
+def useViews (events : List AccessEvent) : List (String × Bool) :=
+  go events [[]] []
+where
+  go : List AccessEvent → List (List String) → List (String × Bool) → List (String × Bool)
+    | [], _stack, acc => acc.reverse
+    | .enter :: rest, stack, acc => go rest ([] :: stack) acc
+    | .leave :: rest, _top :: stack, acc => go rest stack acc
+    | .leave :: rest, [], acc => go rest [] acc
+    | .bind name :: rest, top :: stack, acc => go rest ((name :: top) :: stack) acc
+    | .bind name :: rest, [], acc => go rest [[name]] acc
+    | .use root :: rest, stack, acc => go rest stack ((root, inViewB stack root) :: acc)
+
+/-- The in-view answers of one root's uses. -/
+def viewsOf (root : String) (views : List (String × Bool)) : List Bool :=
+  (views.filter (fun v => v.1 == root)).map (·.2)
+
+/-- The class of one root over its uses' in-view answers: `undeclared` when
+any use classifies so, `bound` when any use is in view, and otherwise the
+fall-through class its file kind and the declared requirements give it (a
+root with no use event takes the fall-through of a not-in-view use). -/
+def rootClass (declared : List String) (fk : FileKind) (root : String)
+    (views : List Bool) : RootClass :=
+  let classes := (if views.isEmpty then [false] else views).map
+    (fun v => eventClass declared fk root v)
+  if classes.contains .undeclared then .undeclared
+  else if classes.contains .bound then .bound
+  else match classes with
+    | c :: _ => c
+    | [] => .undeclared
+
+/-- **The per-scope rule over the event stream.** No root a scope uses
+classifies `undeclared` when its uses are read where the walk reads them. -/
+def ScopeEventsOK (declared : List String) (uses : List Use)
+    (events : List AccessEvent) : Prop :=
+  ∀ u ∈ uses, rootClass declared u.2 u.1 (viewsOf u.1 (useViews events)) ≠ .undeclared
+
+/-- The rule, as the decider the oracle runs. -/
+def scopeEventsB (declared : List String) (uses : List Use)
+    (events : List AccessEvent) : Bool :=
+  uses.all fun u =>
+    decide (rootClass declared u.2 u.1 (viewsOf u.1 (useViews events)) ≠ .undeclared)
+
+/-- **The per-scope verdict is the rule.** -/
+theorem scopeEventsB_iff (declared : List String) (uses : List Use)
+    (events : List AccessEvent) :
+    scopeEventsB declared uses events = true ↔ ScopeEventsOK declared uses events := by
+  simp [scopeEventsB, ScopeEventsOK, List.all_eq_true]
+
+/-- **A component is admitted when every scope is**, each scope carrying its
+uses and its event stream. -/
+def ComponentEventsOK (declared : List String)
+    (scopes : List (List Use × List AccessEvent)) : Prop :=
+  ∀ s ∈ scopes, ScopeEventsOK declared s.1 s.2
+
+/-- The component rule, as the decider the oracle runs. -/
+def componentEventsB (declared : List String)
+    (scopes : List (List Use × List AccessEvent)) : Bool :=
+  scopes.all fun s => scopeEventsB declared s.1 s.2
+
+theorem componentEventsB_iff (declared : List String)
+    (scopes : List (List Use × List AccessEvent)) :
+    componentEventsB declared scopes = true ↔ ComponentEventsOK declared scopes := by
+  simp only [componentEventsB, ComponentEventsOK, List.all_eq_true]
+  constructor
+  · intro h s hs
+    exact (scopeEventsB_iff _ _ _).mp (h s hs)
+  · intro h s hs
+    exact (scopeEventsB_iff _ _ _).mpr (h s hs)
+
+/-! ### The block-scope corpus shapes (issue #3838) -/
+
+/-- `g1_witnessed_let_effect_read_after_if.rvl`: `r` bound inside an `if`
+arm, read after the arm closed. The arm's block opens and closes around the
+bind, so the read after it sees nothing. -/
+def armBindReadAfter : List AccessEvent :=
+  [.enter, .bind "r", .leave, .use "r"]
+
+/-- The admitted twin: the same bind read inside the same arm. -/
+def armBindReadInside : List AccessEvent :=
+  [.enter, .bind "r", .use "r", .leave]
+
+/-- A use before its binding in the same block: refused. -/
+def useBeforeBind : List AccessEvent := [.use "r", .bind "r"]
+
+/-- A top-level binding read later inside a nested block: admitted. -/
+def topBindReadNested : List AccessEvent :=
+  [.bind "r", .enter, .use "r", .leave]
+
+/-- A binding in one arm read in the sibling arm: refused. -/
+def siblingArms : List AccessEvent :=
+  [.enter, .bind "r", .leave, .enter, .use "r", .leave]
+
+theorem block_fixtures_decided :
+    scopeEventsB [] [("r", .none)] armBindReadAfter = false
+    ∧ scopeEventsB [] [("r", .none)] armBindReadInside = true
+    ∧ scopeEventsB [] [("r", .none)] useBeforeBind = false
+    ∧ scopeEventsB [] [("r", .none)] topBindReadNested = true
+    ∧ scopeEventsB [] [("r", .none)] siblingArms = false
+    ∧ scopeEventsB ["r"] [("r", .none)] armBindReadAfter = true := by
+  decide
+
+/-- **The bite**: the same bind and use pooled into one block (the per-scope
+reading's shape) is admitted, and block-scoped it is refused; a declared
+requirement admits the read after the arm where the binding does not reach. -/
+theorem block_scope_bites :
+    scopeEventsB [] [("r", .none)] [.bind "r", .use "r"] = true
+    ∧ scopeEventsB [] [("r", .none)] armBindReadAfter = false
+    ∧ scopeEventsB ["r"] [("r", .none)] armBindReadAfter = true := by
+  decide
+
+/-- **Non-vacuity**: the block-scope rule both refuses and admits, and the
+refused shape differs from the admitted twin by where the read sits. -/
+theorem g1_block_scope_not_vacuous :
+    ¬ ScopeEventsOK [] [("r", .none)] armBindReadAfter
+    ∧ ScopeEventsOK [] [("r", .none)] armBindReadInside
+    ∧ ScopeEventsOK [] [("r", .none)] topBindReadNested := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro h
+    have := (scopeEventsB_iff _ _ _).mpr h
+    revert this; decide
+  · rw [← scopeEventsB_iff]; decide
+  · rw [← scopeEventsB_iff]; decide
 
 end RevL.G1Access
