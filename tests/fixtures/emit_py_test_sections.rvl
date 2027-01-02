@@ -50,3 +50,14 @@ fault test "the bump undo reverts" for Tally with { start: 1 } {
   fail at step 1
   assert no residue
 }
+
+// `assert_fails`, bare and with a `with` message, in a plain test body.
+extern pure fn refuse(x: Int) -> Int = @py { raise ValueError("refused") }
+
+test "a raising call" {
+  assert_fails refuse(1)
+}
+
+test "a raising call and its message" {
+  assert_fails refuse(2) with "refused"
+}
