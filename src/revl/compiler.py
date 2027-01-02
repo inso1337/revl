@@ -2824,9 +2824,17 @@ def _rewrite_stmt(stmt, val_renames, type_renames, bound: set[str]) -> None:
                 bound.add(pat.rest)
     elif isinstance(stmt, _ast.AssignStmt):
         _rewrite_expr(stmt.value, val_renames, type_renames, bound)
-    elif isinstance(stmt, (_ast.ExprStmt, _ast.AssertStmt, _ast.FailStmt,
-                           _ast.AwaitStmt)):
+    elif isinstance(stmt, (_ast.ExprStmt, _ast.AssertStmt, _ast.AwaitStmt)):
         _rewrite_expr(stmt.expr, val_renames, type_renames, bound)
+    elif isinstance(stmt, _ast.FailStmt):
+        # a `fail` carries its expression as `message`, not `expr` (the
+        # dataclass in parser.py), and every other walker reads it that way
+        # (lower.py's index-bound scan and the fail lowers). Grouped with the
+        # `.expr` statements, any walked body holding a `fail` crashed with
+        # AttributeError whenever this walk ran: the G1 private-type check
+        # (_refuse_foreign_private_types) and the module-privacy rename
+        # (_apply_module_privacy) both drive it.
+        _rewrite_expr(stmt.message, val_renames, type_renames, bound)
     elif isinstance(stmt, _ast.ReturnStmt):
         if stmt.expr is not None:
             _rewrite_expr(stmt.expr, val_renames, type_renames, bound)
