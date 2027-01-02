@@ -13,13 +13,14 @@
 // It compares HEAD with its merge base against `origin/main` (override with
 // REVL_RATCHET_BASE; REVL_RATCHET_HEAD names another head commit). Nothing in
 // the repo records a total: a committed moving number would conflict between
-// every two parallel PRs. tools/host_floor.json holds globs only.
+// every two parallel PRs. tools/host_floor.json holds class globs and exact
+// admissions for new files.
 //
 // What is counted, on tracked files:
 //   * lines of host-language files: a `host_suffixes` suffix, or any file
 //     whose first line is a `#!`. Each file is in one class: generated,
-//     vendored, floor-test, floor, oracle, reference, or debt (the default),
-//     first matching class wins;
+//     vendored, editor, floor-test, floor, oracle, reference, or debt (the
+//     default), first matching class wins;
 //   * host code inside extern bodies in `.rvl` files (`= @py { ... }` and the
 //     other tiers), measured with the self-host lexer, so moving a module
 //     into one extern body does not read as a reduction. A body counts
@@ -27,13 +28,14 @@
 //   * `.rvl` lines, reported and not gated.
 //
 // The rules:
-//   1. no new host file, except generated ones and floor or oracle files
+//   1. no new host file, except generated, editor, floor or oracle files
 //      listed by exact name in host_floor.json;
 //   2. no rename moves a debt file into another class;
 //   3. debt lines do not rise; floor-test lines do not rise;
 //   4. floor lines plus extern-body lines do not rise, net of debt removed;
 //   5. a reference file grows only when the same change edits its `.rvl` twin;
 //   6. no host path is a symbolic link.
+// Editor lines are reported and not gated under the explicit tooling exception.
 //
 // Host work is the three `emission` externs below: run `git`, read an
 // environment variable, print. They are called from the `test` block that
@@ -58,7 +60,7 @@ pub type Twin = { host: Str, rvl: Str }
 pub type Floor = { comment: List[Str], host_suffixes: List[Str],
                    floor: List[Str], floor_test: List[Str], oracle: List[Str],
                    reference: List[Str], generated: List[Str],
-                   vendored: List[Str], test_inputs: List[Str],
+                   vendored: List[Str], editor: List[Str], test_inputs: List[Str],
                    hand_written: List[Str], twins: List[Twin] }
 
 pub fn read_floor(text: Str) -> Result[Floor, DecodeError] {
@@ -138,6 +140,7 @@ pub fn class_of(f: Floor, path: Str) -> Str {
   let by_hand = listed_exactly(f.hand_written, path)
   if (!by_hand && any_match(f.generated, path)) { return "generated" }
   if (!by_hand && any_match(f.vendored, path)) { return "vendored" }
+  if (any_match(f.editor, path)) { return "editor" }
   if (any_match(f.floor_test, path)) { return "floor-test" }
   if (any_match(f.floor, path)) { return "floor" }
   if (any_match(f.oracle, path)) { return "oracle" }
@@ -369,11 +372,12 @@ fn arrives(f: Floor, c: Change, x: Facts) -> Bool {
   return c.status == "R" && class_of(f, c.old) != class_of(f, c.path)
 }
 
-// A new generated, floor or oracle file is listed by its exact path: a glob
-// classes the files that exist, it does not admit new ones.
+// A new generated, editor, floor or oracle file is listed by its exact path:
+// a glob classes the files that exist, it does not admit new ones.
 fn new_path_allowed(f: Floor, path: Str) -> Bool {
   let cls = class_of(f, path)
   if (cls == "generated") { return listed_exactly(f.generated, path) }
+  if (cls == "editor") { return listed_exactly(f.editor, path) }
   if (cls == "floor") { return listed_exactly(f.floor, path) }
   if (cls == "oracle") { return listed_exactly(f.oracle, path) }
   return false
@@ -388,7 +392,7 @@ pub fn judge(f: Floor, changes: List[Change], facts: Map[Str, Facts]) -> Verdict
     let cls = class_of(f, c.path)
     if (arrives(f, c, x) && !new_path_allowed(f, c.path)) {
       failures = failures.push(
-        `new host file outside the floor: ${c.path} (class ${cls}); write it in revl, or list it by exact name under floor or oracle in tools/host_floor.json with the reason`)
+        `new host file outside the allowed classes: ${c.path} (class ${cls}); write it in revl, or list it by exact name under generated, editor, floor or oracle in tools/host_floor.json with the reason`)
     }
     if (c.status == "R" && x.base_host && class_of(f, c.old) == "debt" && cls != "debt") {
       failures = failures.push(
@@ -431,7 +435,7 @@ pub fn judge(f: Floor, changes: List[Change], facts: Map[Str, Facts]) -> Verdict
       }
     }
   }
-  for (cls of ["debt", "floor", "floor-test", "oracle", "reference"]) {
+  for (cls of ["debt", "editor", "floor", "floor-test", "oracle", "reference"]) {
     let d = net(rows, cls)
     if (d < 0) { notes = notes.push(`${cls} host lines went down by ${0 - d}`) }
   }
@@ -475,7 +479,7 @@ fn line_of(label: Str, rs: List[Row]) -> Str {
 
 pub fn report(v: Verdict, base: Str, head: Str) -> Str {
   var out: List[Str] = [`host-line ratchet: ${head} against merge base ${base}`]
-  for (cls of ["debt", "floor", "floor-test", "oracle", "reference", "generated", "vendored", "rvl"]) {
+  for (cls of ["debt", "editor", "floor", "floor-test", "oracle", "reference", "generated", "vendored", "rvl"]) {
     var rs: List[Row] = []
     for (r of v.rows) { if (r.cls == cls) { rs = rs.push(r) } }
     if (rs.length() > 0) {
@@ -525,7 +529,7 @@ pub fn totals(f: Floor, grep_c: Str, shebangs: Str) -> Str {
     }
   }
   var out: List[Str] = ["host lines at head, per class (not gated, not recorded):"]
-  for (cls of ["debt", "floor", "floor-test", "oracle", "reference", "generated", "vendored"]) {
+  for (cls of ["debt", "editor", "floor", "floor-test", "oracle", "reference", "generated", "vendored"]) {
     out = out.push(pad("  ".concat(cls), 16).concat(
       `${get0(files, cls)} files  ${get0(lines, cls)} lines`))
   }
@@ -569,6 +573,7 @@ fn tiny_floor() -> Floor {
            generated: ["backends/*/golden/**", "backends/go/scenarios/emitted/**",
                        "tree-sitter-revl/src/tree_sitter/*.h"],
            vendored: ["forks/**", "**/node_modules/**"],
+           editor: ["editors/vscode/src/extension.ts"],
            test_inputs: ["tests/fixtures/**", "**/testdata/**", "backends/*/scenarios/**"],
            hand_written: ["backends/wasm/golden/regen_canonical.py"],
            twins: [{ host: "src/revl/lexer.py", rvl: "selfhost/lexer.rvl" }] }
@@ -628,6 +633,8 @@ test "classes: first match wins, debt is the default, tier globs keep their suff
   assert class_of(f, "src/revl/lexer.py") == "reference"
   assert class_of(f, "src/revl/cli.py") == "debt"
   assert class_of(f, "forks/stc-go/x.py") == "vendored"
+  assert class_of(f, "editors/vscode/src/extension.ts") == "editor"
+  assert class_of(f, "editors/vscode/src/unlisted.ts") == "debt"
 }
 
 test "generated globs are anchored to the real directories" {
@@ -683,10 +690,10 @@ test "a raised floor-test count fails" {
   assert ok_of([mod("backends/go/placement_runner/x_test.go", 0, 4)], no_facts())
 }
 
-test "a new host file outside the floor fails" {
+test "a new host file outside the allowed classes fails" {
   let bad = judge(tiny_floor(), [add("tools/new_tool.py", 0)], no_facts())
   assert !bad.ok
-  assert bad.failures[0].startsWith("new host file outside the floor: tools/new_tool.py")
+  assert bad.failures[0].startsWith("new host file outside the allowed classes: tools/new_tool.py")
 }
 
 test "a new floor or oracle file passes only when listed by exact name" {
@@ -694,6 +701,12 @@ test "a new floor or oracle file passes only when listed by exact name" {
   assert !ok_of([add("backends/go/placement_runner/new.go", 5), mod("src/revl/cli.py", 0, 5)], no_facts())
   assert !ok_of([add("tests/test_selfhost_x.py", 40)], no_facts())
   assert ok_of([add("backends/python/revl_listed.py", 40), mod("src/revl/cli.py", 0, 40)], no_facts())
+}
+
+test "a new editor file passes only when listed by exact name" {
+  assert ok_of([add("editors/vscode/src/extension.ts", 40)], no_facts())
+  assert ok_of([mod("editors/vscode/src/extension.ts", 40, 0)], no_facts())
+  assert !ok_of([add("editors/vscode/src/unlisted.ts", 40)], no_facts())
 }
 
 test "a lowered count passes and says so" {
@@ -756,11 +769,13 @@ test "a rename out of a class moves its lines" {
   assert v.failures.indexOf("debt host lines rose by 50") != 0 - 1
 }
 
-test "a rename of debt into floor or oracle is refused" {
+test "a rename of debt into editor, floor or oracle is refused" {
   let into = [ren("src/revl/a.py", "backends/python/revl_a.py")]
   assert !ok_of(into, with_texts(into, 0, lines_of(50, "x"), lines_of(50, "x")))
   let oracle = [ren("src/revl/childproc.py", "tests/test_selfhost_childproc.py")]
   assert !ok_of(oracle, with_texts(oracle, 0, lines_of(50, "x"), lines_of(50, "x")))
+  let editor = [ren("src/revl/a.py", "editors/vscode/src/extension.ts")]
+  assert !ok_of(editor, with_texts(editor, 0, lines_of(50, "x"), lines_of(50, "x")))
 }
 
 test "a .rvl renamed to a host path counts the host side in full" {

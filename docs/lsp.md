@@ -82,3 +82,15 @@ With the binary, build it with `cargo build --release` in `crates/revl-lsp/`
 and point the client at `target/release/revl-lsp`. `crates/revl-lsp/README.md`
 describes how the binary finds the reference front end and what it answers
 natively.
+
+### VS Code
+
+`editors/vscode/` contains a lightweight extension built on the official
+`vscode-languageclient` npm package. Run `npm ci && npm test` in that directory
+to install its pinned dependencies, compile it, and run its unit tests.
+
+The extension launches `python3 -P -m revl.lsp` by default. Set
+`revl.lsp.pythonPath` to use another interpreter with `revl` installed, or set
+`revl.lsp.serverPath` to the absolute path of a native `revl-lsp` binary. Both
+settings are machine-scoped and take effect after reloading the window. See
+`editors/vscode/README.md` for setup and development details.

@@ -1,0 +1,72 @@
+{
+  "name": "revl-language-client",
+  "displayName": "Revl",
+  "description": "A lightweight VS Code language client for Revl",
+  "version": "0.1.0",
+  "publisher": "inso1337",
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "revl",
+    "lsp"
+  ],
+  "activationEvents": [
+    "onLanguage:revl"
+  ],
+  "main": "./out/src/extension.js",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/inso1337/revl.git",
+    "directory": "editors/vscode"
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "revl",
+        "aliases": [
+          "Revl",
+          "revl"
+        ],
+        "extensions": [
+          ".rvl"
+        ]
+      }
+    ],
+    "configuration": {
+      "title": "Revl",
+      "properties": {
+        "revl.lsp.serverPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Absolute path to the native revl-lsp binary. When empty, the extension launches the Python reference server."
+        },
+        "revl.lsp.pythonPath": {
+          "type": "string",
+          "default": "python3",
+          "scope": "machine",
+          "description": "Python 3.11 or newer with revl installed. Used only when revl.lsp.serverPath is empty."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "typecheck": "tsc -p ./ --noEmit",
+    "test": "npm run compile && node --test out/test/*.test.js",
+    "vscode:prepublish": "npm run compile"
+  },
+  "dependencies": {
+    "vscode-languageclient": "12.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.2.0",
+    "@types/vscode": "1.91.0",
+    "typescript": "5.9.3"
+  }
+}
