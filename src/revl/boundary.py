@@ -315,6 +315,19 @@ def _boundary(ir: dict) -> dict:
             host |= {c for c in ref_caps if c != "*"}
             if "*" in ref_caps:
                 unknown_dispatch = True
+            elif ref in extern_class:
+                # issue #4345: `fn_caps_map` is seeded only from the
+                # emission/witnessed classes, so a `pure` or `acquire`
+                # extern handed to a dispatcher as a value looks up empty
+                # and its reach was dropped silently — the audit surface
+                # (and every consumer keying on it: audit --diff, the
+                # policy gate, the MCP sandbox, the erase report) reported
+                # the component as reaching no host code while the runtime
+                # ran the host body. The extern IS declared, so enumerate
+                # it by name exactly as a direct call enumerates it; the
+                # class/backends/inverse facts below read off
+                # `extern_class` either way.
+                host.add(ref)
 
         if unknown_dispatch:
             host.add(_UNKNOWN_DISPATCH)
