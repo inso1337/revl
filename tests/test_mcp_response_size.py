@@ -39,9 +39,9 @@ from revl.mcp import server  # noqa: F401,E402
 # (`count_tokens` over the text payload the agent receives).
 SCRIPTED_STEPS = ["ship-pass", "ship-refused", "plan"]
 CEILINGS = {
-    "ship-pass": 1488,
-    "ship-refused": 1041,
-    "plan": 1100,
+    "ship-pass": 1016,
+    "ship-refused": 810,
+    "plan": 792,
 }
 
 
@@ -121,6 +121,6 @@ def test_report_is_deterministic_and_aggregates_per_verb(rows):
     text = "\n".join(first)
     assert "| scripted call | verb | outcome | est. tokens | chars |" in text
     assert "### per verb" in text
-    # revl_ship is the one verb the session calls twice: median 1264.5, max 1488.
-    assert "| `revl_ship` | 2 | 1264.5 | 1488 | 2529 |" in text
-    assert "| `revl_plan` | 1 | 1100 | 1100 | 1100 |" in text
+    # revl_ship is the one verb the session calls twice: median 913, max 1016.
+    assert "| `revl_ship` | 2 | 913 | 1016 | 1826 |" in text
+    assert "| `revl_plan` | 1 | 792 | 792 | 792 |" in text

@@ -1021,7 +1021,8 @@ def _result_text(result: dict) -> str:
 
 def _payload_result(payload: dict) -> dict:
     """A revl verdict as a CallToolResult, the shape `revl mcp serve` uses."""
-    return {"content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+    return {"content": [{"type": "text",
+                         "text": json.dumps(payload, separators=(",", ":"))}],
             "isError": not payload.get("ok", False),
             "structuredContent": payload}
 

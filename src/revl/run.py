@@ -408,7 +408,8 @@ def _env_contract_problem(ir: dict, env: dict, config: dict,
 def _contract_violations(boot: dict, env: dict,
                          types: dict | None = None) -> list[str]:
     """Rules 2 and 4 over one name->value map: an undeclared key, a value of the
-    wrong declared type, and a value outside its declared bound.
+    wrong declared type, a value outside its declared bound, and an integer
+    outside the 64-bit range an `Int` field takes (`int_range_escape`).
 
     Split out from :func:`_env_contract_problem` because rule 1 (one door) is a
     CLI-shaped rule — it separates `--env` from `--config` — while these three
@@ -416,8 +417,7 @@ def _contract_violations(boot: dict, env: dict,
     MCP `revl_load` seam has a single config channel, so a boot component's entry
     there IS the environment injection and is checked with exactly these rules
     (`revl.mcp.session.Session._enforce_environment_contract`)."""
-    from .composition import INT_RANGE_TEXT, int_range_escape  # noqa: PLC0415
-
+    from .composition import INT64_RANGE_TEXT, int_range_escape  # noqa: PLC0415
     fields = {f["name"]: f for f in (boot.get("config") or [])}
     problems: list[str] = []
     name = boot["name"]
@@ -429,7 +429,7 @@ def _contract_violations(boot: dict, env: dict,
                 f" — {name} declares "
                 + (", ".join(sorted(fields)) if fields else "no fields")
             )
-    # rule 4 — declared bounds.
+    # rule 4 — declared bounds, and the range `Int` itself declares.
     for key in sorted(env):
         field = fields.get(key)
         if field is None:
@@ -444,12 +444,13 @@ def _contract_violations(boot: dict, env: dict,
             )
             continue
         # issue #4034: `Int` is 64-bit on every tier, at any depth of the value
-        where = int_range_escape(value, field.get("type"), key, types)
-        if where is not None:
-            at = "is" if where == key else f"holds an Int at `{where}`"
+        escape = int_range_escape(value, field.get("type"), key, types)
+        if escape is not None:
+            # Never the value: a contract field may be a credential.
+            at = "is" if escape == key else f"holds an Int at `{escape}`"
             problems.append(
                 f'"{key}" is declared {field.get("type")} and the injected value '
-                f"{at} outside {INT_RANGE_TEXT}"
+                f"{at} outside the 64-bit Int range {INT64_RANGE_TEXT}"
             )
             continue
         bound = field.get("bound")
@@ -579,6 +580,56 @@ def _config_externs(ir: dict) -> list[dict]:
     (item 379). Absent/empty for every composition that uses none, so the
     driver's config path is byte-identical there."""
     return [e for e in (ir.get("externs") or []) if e.get("config")]
+
+
+def package_statuses(ir: dict) -> list[tuple[str, str, str | None, str | None]]:
+    """Every declared host package (`packages [...]` on an extern), resolved
+    against the interpreter running revl, as `(extern, wanted, installed,
+    miss)` rows: `wanted` is the name plus its specifier, `installed` the
+    installed version or None, and `miss` the refusal line naming the package
+    and the extern, or None when the package is satisfied. A version
+    specifier is enforced only when the `packaging` library is importable.
+    This is the one reader of the IR `packages` key; `revl doctor` consumes it."""
+    import importlib.metadata as _md  # noqa: PLC0415
+    rows: list[tuple[str, str, str | None, str | None]] = []
+    for ext in ir.get("externs") or []:
+        for pkg in ext.get("packages") or []:
+            name, spec = pkg["name"], pkg.get("spec")
+            wanted = name + (spec or "")
+            lead = f"extern {ext['name']} needs package \"{wanted}\""
+            try:
+                installed = _md.version(name)
+            except _md.PackageNotFoundError:
+                rows.append((ext["name"], wanted, None,
+                             f"{lead}, which is not installed"))
+                continue
+            miss = None
+            if spec:
+                try:
+                    from packaging.specifiers import SpecifierSet  # noqa: PLC0415
+                except ImportError:
+                    SpecifierSet = None  # noqa: N806
+                if SpecifierSet is not None and installed not in SpecifierSet(spec):
+                    miss = f"{lead}, but {installed} is installed"
+            rows.append((ext["name"], wanted, installed, miss))
+    return rows
+
+
+def _missing_packages(ir: dict) -> list[str]:
+    """The refusal lines of the declared host packages this interpreter
+    cannot satisfy (see :func:`package_statuses`); empty when all are."""
+    return [miss for _e, _w, _i, miss in package_statuses(ir) if miss]
+
+
+def _packages_problem(ir: dict) -> str | None:
+    """The boot refusal for undeclared-but-missing host packages, or None."""
+    misses = _missing_packages(ir)
+    if not misses:
+        return None
+    rendered = "\n".join(f"  - {m}" for m in misses)
+    return ("missing host packages:\n" + rendered + "\n"
+            "  install them into the interpreter that runs revl "
+            f"({sys.executable}), then run again")
 
 
 def _resolve_extern_config(ir: dict, config: dict) -> dict:
@@ -1349,6 +1400,21 @@ def _failure_cause(err) -> str:
     return f"{name}: {text}" if text else name
 
 
+# issue #4025: one PRINTED host trace line cannot be kilobytes. A key, url or
+# item longer than this is cut where the console prints it, with the original
+# length shown, so a long-running program's stdout stays bounded. The event
+# itself is untouched — every other sink (the WAL, replay, the trace
+# observers) still receives it in full — and a short line is byte-identical.
+_HOST_TRACE_DETAIL_MAX = 300
+
+
+def _cap_host_trace_detail(detail: str) -> str:
+    if len(detail) <= _HOST_TRACE_DETAIL_MAX:
+        return detail
+    return (f"{detail[:_HOST_TRACE_DETAIL_MAX]}"
+            f"… [{len(detail)} chars total]")
+
+
 class _Driver:
     """Boots and holds one composition on a cordis.Context, with a compact
     trace, an interactive REPL, and a no-residue teardown. Modeled on
@@ -1363,7 +1429,7 @@ class _Driver:
                  secrets_may_be_absent: bool = False,
                  estop_latch: str | None = None, ambient: dict | None = None,
                  ambient_check=None, run_header: dict | None = None,
-                 receipts: dict | None = None):
+                 receipts: dict | None = None, quiet_trace: bool = False):
         self.ir = ir
         self.config = config
         # item 256 Slice 1: an optional caller-supplied secret store (name ->
@@ -1506,6 +1572,12 @@ class _Driver:
         # latch never stats anything, so nothing changes for an existing run.
         self.runtime.arm_estop_latch(estop_latch)
 
+        # issue #4025: `--quiet-trace` leaves the host trace out of stdout.
+        # The flag is honored in `_on_host` itself, not by withholding this
+        # install: a session re-installs this same bound method as its own
+        # sink (`Session._own_host_trace`), so every path that routes host
+        # events to the console must see the flag.
+        self.quiet_trace = bool(quiet_trace)
         self.runtime.set_trace(self._on_host)
         self.root.on("internal/status", self._on_fiber)
         self._baseline_hooks = self._hooks()
@@ -1611,8 +1683,18 @@ class _Driver:
         print(f"  {channel:<7}| {subject:<18}| {detail}".rstrip(), flush=True)
 
     def _on_host(self, event: str) -> None:
+        # issue #4025: `--quiet-trace` leaves the host trace out of stdout,
+        # so a long-running program's log holds its own output. Checked here
+        # rather than at the `set_trace` install because a session re-installs
+        # this same bound method (`Session._own_host_trace`).
+        if self.quiet_trace:
+            return
         head, _, rest = event.partition(" ")
-        self._log("host", head, rest)
+        # both fields are capped, so the bound on one printed line holds by
+        # construction and not only by today's call sites (which all
+        # interpolate the long value after the first space)
+        self._log("host", _cap_host_trace_detail(head),
+                  _cap_host_trace_detail(rest))
 
     def _log_failure(self, name: str, err) -> None:
         """Issue #3473: the moment a fiber settles FAILED, its cause goes to
@@ -3452,6 +3534,18 @@ def _load_run_attestation(path, ir: dict) -> dict:
 
 
 def run_command(args, hold_once: bool = False) -> int:
+    if getattr(args, "quiet_trace", False):
+        # issue #4025: the flag quiets THIS process's console sink. A
+        # --placement run or another --backend prints host events through its
+        # own runner, which does not honor it — refuse loudly rather than
+        # accept a flag that would silently change nothing.
+        if (getattr(args, "placement", None)
+                or getattr(args, "backend", "py") != "py"):
+            print("error: --quiet-trace leaves the host trace out of stdout on "
+                  "the single-process Python backend; a --placement run or "
+                  "another --backend prints through its own runner and does "
+                  "not honor it", file=sys.stderr)
+            return 2
     if getattr(args, "allow_unsynced_wal", False):
         if (not getattr(args, "wal", None) or getattr(args, "placement", None)
                 or getattr(args, "backend", "py") != "py"):
@@ -3697,6 +3791,14 @@ def run_command(args, hold_once: bool = False) -> int:
     if problem is not None:
         return _fail(problem, lifecycle.CONFIG)
 
+    # the declared host packages (`packages [...]` on an extern) are checked
+    # here, before any runtime is imported or anything activates, so a missing
+    # one refuses the boot naming the package and the extern instead of
+    # surfacing as a ModuleNotFoundError at the first call.
+    problem = _packages_problem(ir)
+    if problem is not None:
+        return _fail(problem, lifecycle.CONFIG)
+
     if backend in ("rust", "java", "ts", "wasm", "go"):
         # each non-py tier boots as a separate process over the bridge seam, not
         # in-process — the same driver contract, a different address space (and a
@@ -3803,7 +3905,8 @@ def run_command(args, hold_once: bool = False) -> int:
                              _model_host_check(args, model_hosts),
                              _policy_check(run_policy)),
                          run_header=run_header,
-                         receipts=receipts)
+                         receipts=receipts,
+                         quiet_trace=bool(getattr(args, "quiet_trace", False)))
     except UnsettledWalError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

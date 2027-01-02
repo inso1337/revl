@@ -700,6 +700,16 @@ extern emission fn send(sock: Socket, data: Bytes)
   IR carries `reach: {"caps": [...], "basis": "declared"}`, and only a consumer
   that already trusts the author's host body may narrow on it
   (docs/design/1729-extern-reach-declaration.md).
+- An extern may declare the host packages its bodies import, as a clause after
+  the return type (and after `reaches`, when both are written):
+  `extern pure fn transcribe(p: Str) -> Str packages ["faster-whisper>=1.0"] = @py { ... }`.
+  Each entry is a string holding a distribution name and an optional version
+  specifier; a name may appear once. The IR carries
+  `packages: [{"name": ..., "spec": ...}]` only when the clause is written.
+  `revl run` checks every declared package against the interpreter that runs
+  revl before any runtime is imported, and refuses the boot when one is not
+  installed or is outside its specifier, naming the package and the extern.
+  `revl doctor FILE...` reports one OK/MISSING row per declared package.
 - Inside a host block the model writes *real* TypeScript or Python. The
   place full fluency is wanted is exactly the place checking was never
   promised.

@@ -52,7 +52,8 @@ from ._paths import relpath_or_abs, stdlib_root
 from .admit_profile import AdmissionProfile
 from .errors import RevlError
 from .lower import _config_default_type
-from .typecheck import _CONFIG_DATA_CONTAINERS, _CONFIG_DATA_SCALARS, substitute
+from .typecheck import (_CONFIG_DATA_CONTAINERS, _CONFIG_DATA_SCALARS,
+                        _INT64_MAX, _INT64_MIN, substitute)
 from .parser import (SLO_IR_KEYS, Address, CompositionDecl, ExprField, ExprVar,
                      GrantDecl, IsolateStmt, LayerDecl, PlaceDecl, Postfix,
                      Program, RowDecl, parse_file)
@@ -60,8 +61,7 @@ from .synthesize import (
     HOST_SHIMS, OBSERVER_METHOD, cap_token, check_address, check_remotable,
     synthesize_provider)
 from .tls_pin import check_pin
-from .typecheck import (_INT64_MAX, _INT64_MIN, compatible, parse_type,
-                        substitute)
+from .typecheck import compatible, parse_type
 
 # The project's own origin. Reserved and unmintable by anyone else: a third
 # party's rows are scoped to its `[trucs]` key, never to `.` (426 §1.2).
@@ -477,6 +477,26 @@ def _check_claims(row: RowDecl, header: _Header, doc: str,
     return claims, extra
 
 
+INT64_RANGE_TEXT = "[-9223372036854775808, 9223372036854775807]"
+
+
+def int_out_of_range(value: object, declared: str | None) -> bool:
+    """True when `value` holds an integer outside the 64-bit range an `Int`
+    config field takes (docs/arithmetic.md), at any depth of the value.
+
+    The bool adapter over `int_range_escape`, the one canonical range check
+    (issue #4034): `Int` is 64-bit two's complement on every tier, and a
+    host-supplied value outside the bounds has no tier-independent meaning —
+    python reads it exactly, wasm reads an i64 bit pattern, and a JS number
+    rounds it past 2^53 — so it is refused before boot rather than seated,
+    the way an out-of-range literal is refused at compile time. A
+    non-integer (a bool, or an unevaluated expression node at admission
+    time) is not this check's case: the type check refuses it. The bounds
+    are the checker's own (`typecheck._INT64_MIN`/`_INT64_MAX`), so a literal
+    and a host value are held to one range."""
+    return int_range_escape(value, declared, "?") is not None
+
+
 def config_misfit(value: object, declared: str | None,
                   types: dict | None = None,
                   tagged: bool = True) -> str | None:
@@ -538,8 +558,10 @@ def unfit_config(document: dict, config: dict | None,
                  where: str, native: set | tuple = ()) -> RevlError | None:
     """The refusal for the first `null` or table the host `config` supplies to
     a component's or a config extern's field that takes none (issue #4253), or
-    None. The routes that do not run `_check_config` over the host table ask
-    this before anything starts. `native` names the units that run on ts."""
+    for an integer outside the 64-bit range an `Int` field takes
+    (`int_range_escape`), or None. The routes that do not run `_check_config`
+    over the host table ask this before anything starts. `native` names the
+    units that run on ts."""
     for kind in ("component", "extern"):
         for unit in document.get(f"{kind}s") or []:
             supplied = (config or {}).get(unit["name"])
@@ -558,6 +580,20 @@ def unfit_config(document: dict, config: dict | None,
                         f"`{found}`",
                         hint="a config typo is a refusal here, not a runtime "
                              "surprise (426 §3.2)")
+                escape = int_range_escape(supplied[name], declared, name,
+                                          document.get("types"))
+                if escape is not None:
+                    # Never the value: a config field may be a credential.
+                    at = "" if escape == name else f" at `{escape}`"
+                    return RevlError(
+                        where, 1,
+                        f"config field `{name}` of {kind} `{unit['name']}` is "
+                        f"declared `{declared}` but the host config supplies "
+                        f"an Int{at} outside the 64-bit Int range "
+                        f"{INT64_RANGE_TEXT}",
+                        hint="`Int` is 64-bit two's complement; a value beyond "
+                             "the bound reads differently per tier, so it is "
+                             "refused before boot (docs/arithmetic.md)")
     return None
 
 
@@ -610,11 +646,6 @@ def _row_value_type(value: object, declared: str | None,
         if got is not None and (elem is None or not compatible(elem, got)):
             return f"List[{got}]"
     return f"List[{elem or '?'}]"
-
-
-#: The sentence tail every out-of-range config `Int` refusal ends with.
-INT_RANGE_TEXT = ("the 64-bit Int range "
-                  f"[{_INT64_MIN}, {_INT64_MAX}] (docs/arithmetic.md)")
 
 
 def int_range_escape(value: object, declared: str | None, name: str,
@@ -712,16 +743,19 @@ def _check_config(row: RowDecl, header: _Header, doc: str,
                 f"`{actual}`",
                 hint="a config typo is a refusal here, not a runtime surprise "
                      "(426 §3.2)")
-        where = int_range_escape(value, cfg.type, name, types)
-        if where is not None:
-            at = "" if where == name else f" at `{where}`"
+        escape = int_range_escape(value, cfg.type, name, types)
+        if escape is not None:
+            # Never the value: a config field may be a credential.
+            at = "" if escape == name else f" at `{escape}`"
             raise RevlError(
                 doc, line,
-                f"config field `{name}` of {owner} is declared `{cfg.type}` "
-                f"and the {'host config' if rowless else 'composition'} "
-                f"supplies an Int{at} outside {INT_RANGE_TEXT}",
-                hint="the value reads differently per tier past that range, "
-                     "so it never reaches one (issue #4034)")
+                f"config field `{name}` of {owner} is declared "
+                f"`{cfg.type}` but the "
+                f"{'host config' if rowless else 'composition'} supplies "
+                f"an Int{at} outside the 64-bit Int range {INT64_RANGE_TEXT}",
+                hint="`Int` is 64-bit two's complement; a value beyond the "
+                     "bound reads differently per tier, so it is refused "
+                     "before boot (docs/arithmetic.md)")
         given[name] = value
     if rowless:
         missing = [cfg for name, cfg in header.config.items()
