@@ -399,6 +399,33 @@ test "the binder is the Int payload" {
   assert g(None) == 0
 }
 """, ["\tn := func() int64 {"], ["func() []any"]),
+    # issue #3982: a call to a fn with no result, as a statement, was emitted
+    # as `_ = check(1)` ("check(1) (no value) used as value"). A call to a fn
+    # that returns a value keeps the `_ =` discard.
+    "unit_fn_call_statement": ("""
+extern pure fn ping() = @go {}
+
+fn check(a: Int) {
+  assert a > 0
+}
+
+fn one() -> Int {
+  return 1
+}
+
+fn run() -> Int {
+  check(2)
+  one()
+  ping()
+  return 1
+}
+
+test "calls a Unit fn" {
+  check(1)
+  assert run() == 1
+}
+""", ["\tcheck(1)", "\tcheck(2)", "\t_ = one()", "\tping()"],
+        ["_ = check(", "_ = ping("]),
 }
 
 
