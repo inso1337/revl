@@ -7651,6 +7651,18 @@ class _V3Ctx:
             f"cannot infer Rust struct type for record destructuring {names!r}"
         )
 
+    def record_fields_for(self, type_name: str) -> dict:
+        """The declared fields of the record whose EMITTED name is `type_name`
+        (the spelling `record_type_for_names` returns), or {} when no declared
+        record answers to it. Maps the mangled ident back to the raw type name
+        the way `field_is_boxed` does, so a destructuring pattern can tell
+        which fields it leaves out (issue #4270)."""
+        for raw, spec in self.types.items():
+            if (spec.get("kind") == "record"
+                    and _ident(raw, "type name") == type_name):
+                return spec.get("fields") or {}
+        return {}
+
     def constructor(self, name: str, args: list[str]) -> str:
         adt = self.case_adt.get(name)
         if adt is not None:
@@ -8968,9 +8980,23 @@ def _v3_let_pattern(node: dict, ctx: _V3Ctx, out: list[str], indent: int) -> Non
         # The destructured value's type, when known, is target-type context for
         # a subset that several records admit (item 268).
         expected = _v3_infer_type(node.get("value"), ctx)
-        type_name = ctx.record_type_for_names(node.get("names") or [], expected)
-        fields = ", ".join(names)
-        out.append(f"{pad}{keyword} {type_name} {{ {fields} }} = {value};")
+        raw_names = node.get("names") or []
+        type_name = ctx.record_type_for_names(raw_names, expected)
+        # issue #4270: a pattern naming a proper subset of the record's fields
+        # needs `..` for the rest (rust E0027 otherwise), and a `var` pattern
+        # attaches `mut` to each binding — `let mut R { a, b } = r` is refused
+        # ("`mut` must be attached to each individual binding"). A pattern
+        # naming every field, not mutable, emits exactly as before; an
+        # unresolvable record type keeps the old spelling (no `..` guessed).
+        declared = ctx.record_fields_for(type_name)
+        omitted = [f for f in declared if f not in raw_names]
+        if node.get("mutable"):
+            fields = ", ".join(f"mut {n}" for n in names)
+        else:
+            fields = ", ".join(names)
+        if omitted:
+            fields += ", .."
+        out.append(f"{pad}let {type_name} {{ {fields} }} = {value};")
     elif pattern == "list":
         tmp = f"_revl_list_{indent}_{len(out)}"
         out.append(f"{pad}let {tmp} = {value};")
@@ -11369,9 +11395,40 @@ def _revl_record_preamble() -> list[str]:
         "static REVL_WAL_SINK: std::sync::OnceLock<Option<std::sync::Mutex<RevlWal>>>",
         "    = std::sync::OnceLock::new();",
         "",
+        "/// The seq a reopened WAL resumes from: one past the highest seq",
+        "/// already on disk, or 0 for a new or empty log (issue #4421; the py",
+        "/// tier's _next_seq, item 325, ported to the compiled sinks). A fresh",
+        "/// sink that reset seq to 0 over a non-empty log collides in seq-space",
+        "/// with the records the prior opening wrote, and recover matches",
+        "/// settling records by seq, so a duplicated seq lets an uncommitted",
+        "/// transaction's inverse be skipped as committed: a CLEAN residue proof",
+        "/// while residue remains. A torn final record (a real kill -9 can leave",
+        "/// one) is skipped, as the py reader tolerates it.",
+        "fn revl_wal_resume_seq(path: &str) -> u64 {",
+        "    let data = match std::fs::read(path) {",
+        "        Ok(d) => d,",
+        "        Err(_) => return 0,",
+        "    };",
+        "    let mut highest: i64 = -1;",
+        "    for line in data.split(|b| *b == b'\\n') {",
+        "        let entry: serde_json::Value = match serde_json::from_slice(line) {",
+        "            Ok(v) => v,",
+        "            Err(_) => continue,",
+        "        };",
+        "        if let Some(seq) = entry.get(\"seq\").and_then(|s| s.as_u64()) {",
+        "            if seq as i64 > highest {",
+        "                highest = seq as i64;",
+        "            }",
+        "        }",
+        "    }",
+        "    (highest + 1) as u64",
+        "}",
+        "",
         "/// Wire the sink to `REVL_WAL` (unset -> no-op recording) and stamp the",
         "/// header the first time it is touched. Opened append-only so a producer",
-        "/// process writes one continuous log.",
+        "/// process writes one continuous log; the seq counter RESUMES from the",
+        "/// existing log (revl_wal_resume_seq) instead of restarting at 0, so one",
+        "/// file reused across runs keeps a single monotonic seq space.",
         "fn revl_wal_sink() -> Option<&'static std::sync::Mutex<RevlWal>> {",
         "    REVL_WAL_SINK",
         "        .get_or_init(|| {",
@@ -11386,7 +11443,8 @@ def _revl_record_preamble() -> list[str]:
         '                Err(e) => panic!("revl: cannot open the write-ahead log REVL_WAL: {e}"),',
         "            };",
         '            let unsynced = std::env::var("REVL_WAL_ALLOW_UNSYNCED").ok().as_deref() == Some("1");',
-        "            let mut wal = RevlWal { file, seq: 0, seqs: Vec::new(), unsynced };",
+        "            let seq = revl_wal_resume_seq(&path);",
+        "            let mut wal = RevlWal { file, seq, seqs: Vec::new(), unsynced };",
         "            let mut header = serde_json::json!({",
         '                "record": "header", "walVersion": 1, "generation": 1,',
         '                "guarantee": REVL_WAL_GUARANTEE,',
