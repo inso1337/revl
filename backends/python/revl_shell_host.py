@@ -457,8 +457,12 @@ def _run_one(table: Table, cmd: dict) -> dict:
         child._expire()                         # the timer did not land: force it
         child.poll_until(time.monotonic() + CLOSE_GRACE_S)
     # `run` owns the whole group for its whole life: what the leader left
-    # behind is killed before the outcome is returned.
-    _killpg(child.pgid, _signal.SIGKILL)
+    # behind is killed before the outcome is returned. Probe first: the leader
+    # is reaped, so the pgid may have been recycled by the OS — an unconditional
+    # SIGKILL could hit an unrelated process that now holds the group id
+    # (issue #4486, P7-05). The close path probes the same way.
+    if _group_alive(child.pgid):
+        _killpg(child.pgid, _signal.SIGKILL)
     child.settle(DRAIN_GRACE_S)
     table.forget(child)
     return _ok(child.outcome())
