@@ -295,7 +295,7 @@ def _run_audit(args, ir: dict) -> int:
              # issue #3851: the route table. Must match audit_report
              # byte-for-byte (test_version_is_additive_body_unchanged), so it
              # is the same call. Additive, present only when a route exists.
-             **_routes_surface(ir)})
+             **_routes_surface(ir, boundary)})
         if runtime_ceilings is not None:
             document["runtime_ceilings"] = runtime_ceilings
         if participant_surface is not None:
@@ -448,7 +448,7 @@ def _run_audit(args, ir: dict) -> int:
     # JSON `routes` key, so the human view answers "what can POST /notes
     # reach" without reading the IR.
     from ..audit_diff import _routes_surface as _routes_plain  # noqa: PLC0415
-    routes = _routes_plain(ir).get("routes") or []
+    routes = _routes_plain(ir, boundary).get("routes") or []
     if routes:
         print("\nroutes:")
         for r in routes:
